@@ -28,6 +28,7 @@
     "client.RenderSectionMixin",
     "client.RenderTargetMixin",
     "client.SectionCompilerMixin",
+    "client.SectionUploadMixin",
     "client.ShaderInstanceAccessor",
     "client.ShaderInstanceMixin",
     "client.ShaderProgramInvoker",

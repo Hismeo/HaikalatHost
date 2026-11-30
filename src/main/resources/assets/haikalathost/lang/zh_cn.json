@@ -1,0 +1,11 @@
+{
+  "haikalathost.configuration.title": "Haikalat Host 设置",
+  "haikalathost.configuration.section.haikalathost.client.toml": "客户端设置",
+  "haikalathost.configuration.terrain": "地形",
+  "haikalathost.configuration.sharedLayout": "共享地形顶点布局",
+  "haikalathost.configuration.multiDraw": "间接多重绘制",
+  "haikalathost.configuration.instances": "对相同网格使用实例化",
+  "haikalathost.configuration.layerLists": "过滤空地形图层",
+  "haikalathost.configuration.directUpload": "区块缓冲直接上传",
+  "haikalathost.configuration.sourceReuse": "复用已验证的地形源缓冲"
+}

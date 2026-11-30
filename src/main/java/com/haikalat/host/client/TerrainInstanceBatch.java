@@ -23,7 +23,6 @@ import java.util.Map;
 
 /** Render-thread cache for opaque sections whose complete baked geometry is identical. */
 final class TerrainInstanceBatch implements AutoCloseable {
-    static final boolean ENABLED = Boolean.parseBoolean(System.getProperty("haikalathost.terrainInstances", "true"));
     static final int INSTANCE_ATTRIBUTE = 7;
     static final int TRANSLATION_ATTRIBUTE = INSTANCE_ATTRIBUTE + 3;
     static final int LIGHTMAP_ATTRIBUTE = INSTANCE_ATTRIBUTE + 4;
@@ -46,7 +45,7 @@ final class TerrainInstanceBatch implements AutoCloseable {
 
     static void remember(int source, ByteBuffer vertices, int vertexCount, int indexCount) {
         int length = vertices.remaining();
-        if (!ENABLED || length == 0 || length > MAX_MESH_BYTES || indexCount < 6 || indexCount % 6 != 0
+        if (!ClientTerrainConfig.options().instances() || length == 0 || length > MAX_MESH_BYTES || indexCount < 6 || indexCount % 6 != 0
                 || vertexCount != indexCount / 6 * 4 || (long) vertexCount * STRIDE != length) {
             return;
         }

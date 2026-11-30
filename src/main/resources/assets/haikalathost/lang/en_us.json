@@ -1,0 +1,11 @@
+{
+  "haikalathost.configuration.title": "Haikalat Host Settings",
+  "haikalathost.configuration.section.haikalathost.client.toml": "Client settings",
+  "haikalathost.configuration.terrain": "Terrain",
+  "haikalathost.configuration.sharedLayout": "Shared terrain vertex layout",
+  "haikalathost.configuration.multiDraw": "Indirect multi-draw",
+  "haikalathost.configuration.instances": "Instance identical meshes",
+  "haikalathost.configuration.layerLists": "Filter empty terrain layers",
+  "haikalathost.configuration.directUpload": "Direct section uploads",
+  "haikalathost.configuration.sourceReuse": "Reuse confirmed terrain source storage"
+}

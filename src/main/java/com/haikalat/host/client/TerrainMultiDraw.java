@@ -34,7 +34,6 @@ import java.util.WeakHashMap;
 
 /** Submits ordered stock terrain draws from shared vertex and index buffers. All access is render-thread only. */
 public final class TerrainMultiDraw {
-    static final boolean ENABLED = Boolean.parseBoolean(System.getProperty("haikalathost.terrainMultiDraw", "true"));
     private static final String STOCK_VERTEX_HASH = "e5ff19e08740d63b03e02b0bfa2ef970f53e47ad44c4ee1c390c670b8edadfa7";
     private static final String OFFSET_ATTRIBUTE = "HaikalatSectionOffset";
     private static final String INSTANCE_TRANSLATION = "HaikalatInstanceTranslation";
@@ -85,13 +84,15 @@ public final class TerrainMultiDraw {
     private static long nextSweep;
     private static long nextReport;
     private static final long[] totals = new long[16];
+    private static long sourceVertexBytes, sourceVertexNs, sourceIndexBytes, sourceIndexNs;
+    private static int directSectionUploads;
 
     private TerrainMultiDraw() {}
 
     public static InputStream patchStockTerrain(String name, String sourcePack, InputStream original,
                                                 ResourceProvider resources) throws IOException {
         String shaderName = name.startsWith("minecraft:") ? name.substring("minecraft:".length()) : name;
-        if (!ENABLED || !"vanilla".equals(sourcePack) || !isStockTerrain(shaderName)
+        if (!ClientTerrainConfig.options().multiDraw() || !"vanilla".equals(sourcePack) || !isStockTerrain(shaderName)
                 || !GL.getCapabilities().OpenGL45 || !GL.getCapabilities().GL_ARB_explicit_attrib_location
                 || !fromVanilla(resources, coreResource(name, ".json"))
                 || !fromVanilla(resources, coreResource(name, ".fsh"))
@@ -108,7 +109,7 @@ public final class TerrainMultiDraw {
                         + ";\nlayout(location = 7) in vec3 " + OFFSET_ATTRIBUTE + ";")
                 .replace("Position + ChunkOffset", "Position + (" + BATCH_UNIFORM + " != 0 ? "
                         + OFFSET_ATTRIBUTE + " : ChunkOffset)");
-        if (TerrainInstanceBatch.ENABLED && !"rendertype_translucent".equals(shaderName)) {
+        if (ClientTerrainConfig.options().instances() && !"rendertype_translucent".equals(shaderName)) {
             source = source.replace("in ivec2 UV2;", "in ivec2 UV2;\nlayout(location = "
                             + TerrainInstanceBatch.LIGHTMAP_ATTRIBUTE + ") in vec2 " + INSTANCE_LIGHTMAP + ";\nlayout(location = "
                             + TerrainInstanceBatch.TRANSLATION_ATTRIBUTE + ") in vec3 " + INSTANCE_TRANSLATION + ";")
@@ -149,7 +150,7 @@ public final class TerrainMultiDraw {
     }
 
     public static void registerStockShader(ShaderInstance shader, ResourceProvider resources, String stockName) {
-        if (!ENABLED || !isStockTerrain(stockName) || !GL.getCapabilities().OpenGL45
+        if (!ClientTerrainConfig.options().multiDraw() || !isStockTerrain(stockName) || !GL.getCapabilities().OpenGL45
                 || !fromVanilla(resources, coreResource(shader.getName(), ".json"))
                 || !fromVanilla(resources, coreResource(shader.getVertexProgram().getName(), ".vsh"))
                 || !fromVanilla(resources, coreResource(shader.getFragmentProgram().getName(), ".fsh"))
@@ -174,7 +175,7 @@ public final class TerrainMultiDraw {
         if (enabled < 0 || attribute < DefaultVertexFormat.BLOCK.getElements().size()) {
             return null;
         }
-        boolean instancing = TerrainInstanceBatch.ENABLED
+        boolean instancing = ClientTerrainConfig.options().instances()
                 && GL20C.glGetAttribLocation(program, INSTANCE_TRANSLATION) == TerrainInstanceBatch.TRANSLATION_ATTRIBUTE
                 && GL20C.glGetAttribLocation(program, INSTANCE_LIGHTMAP) == TerrainInstanceBatch.LIGHTMAP_ATTRIBUTE;
         return new ShaderBinding(program, enabled, attribute, instancing);
@@ -210,10 +211,33 @@ public final class TerrainMultiDraw {
         }
         if (REPORT_STATS && (nextReport == 0 || now - nextReport >= 0)) {
             if (nextReport != 0) {
-                System.out.println("TERRAIN_STATS " + System.currentTimeMillis() + " " + Arrays.toString(totals));
+                long timestamp = System.currentTimeMillis();
+                System.out.println("TERRAIN_STATS " + timestamp + " " + Arrays.toString(totals));
+                System.out.println("TERRAIN_STORAGE " + timestamp + " " + VERTEX_ARENA.takeProfile().log("v")
+                        + " " + INDEX_ARENA.takeProfile().log("i") + " sourceVertex=" + sourceVertexBytes
+                        + " sourceVertexNs=" + sourceVertexNs + " sourceIndex=" + sourceIndexBytes + " sourceIndexNs=" + sourceIndexNs
+                        + " directSectionUploads=" + directSectionUploads
+                        + " sourceRetainedSlack=" + TerrainSourceStorage.retainedSlackBytes());
+                sourceVertexBytes = sourceVertexNs = sourceIndexBytes = sourceIndexNs = 0;
+                directSectionUploads = 0;
                 Arrays.fill(totals, 0);
             }
             nextReport = now + 1_000_000_000L;
+        }
+    }
+
+    public static boolean profileUploads() { return REPORT_STATS; }
+
+    public static void reportDirectSectionUpload() { directSectionUploads++; }
+
+    /** Wall time of the actual Blaze3D upload invocation, not GPU elapsed time. */
+    public static void reportSourceUpload(boolean index, int bytes, long nanos) {
+        if (index) {
+            sourceIndexBytes += bytes;
+            sourceIndexNs += nanos;
+        } else {
+            sourceVertexBytes += bytes;
+            sourceVertexNs += nanos;
         }
     }
 
@@ -457,7 +481,7 @@ public final class TerrainMultiDraw {
     }
 
     public static void rememberVertices(int source, ByteBuffer vertices, int vertexCount, int indexCount) {
-        if (ENABLED) {
+        if (ClientTerrainConfig.options().multiDraw()) {
             TerrainInstanceBatch.remember(source, vertices, vertexCount, indexCount);
         }
     }
@@ -489,39 +513,46 @@ public final class TerrainMultiDraw {
         return INDEX_ARENA.size();
     }
 
-    public static void clearGeometry() {
-        for (Layer layer : Layer.values()) {
-            layer.instances.close();
-        }
-        TerrainInstanceBatch.clearGeometry();
-        FACE_RANGES.clear();
-        FACE_VIEW.valid = false;
-        if (layout != null && layoutArenaVersion != -1) {
-            GL45C.glVertexArrayVertexBuffer(layout.id(), 0, 0, 0L, 0);
-        }
-        VERTEX_ARENA.clear();
-        INDEX_ARENA.clear();
-        geometryVersion++;
-        sortedIndexVersion++;
-        layoutArenaVersion = -1;
+    /** A read-only description for lifecycle checks. Does not query or bind GL state. */
+    static OwnedGeometry ownedGeometry() {
+        int[] indirect = Arrays.stream(Layer.values()).mapToInt(layer -> layer.cache.buffer).toArray();
+        return new OwnedGeometry(layout == null ? 0 : layout.id(), VERTEX_ARENA.buffer(), INDEX_ARENA.buffer(),
+                indirect, draws == null ? 0 : draws.capacity());
     }
 
-    static void close() {
+    record OwnedGeometry(int layout, int vertexArena, int indexArena, int[] indirect, int nativeScratchBytes) {}
+
+    public static void clearGeometry() {
+        // Release the VAO before the stores it can reference, including last world's indirect
+        // command storage. Keep linked stock shaders, which outlive the world.
         if (layout != null) {
             layout.close();
             layout = null;
         }
         for (Layer layer : Layer.values()) {
+            layer.instances.close();
             layer.cache.close();
         }
-        clearGeometry();
+        TerrainInstanceBatch.clearGeometry();
+        TerrainSourceStorage.clear();
+        FACE_RANGES.clear();
+        FACE_VIEW.valid = false;
+        VERTEX_ARENA.clear();
+        INDEX_ARENA.clear();
         if (draws != null) {
             MemoryUtil.memFree(draws);
             draws = null;
         }
-        SHADERS.clear();
+        geometryVersion++;
+        sortedIndexVersion++;
+        layoutArenaVersion = -1;
         layoutAttribute = -1;
         layoutDrawBuffer = 0;
+    }
+
+    static void close() {
+        clearGeometry();
+        SHADERS.clear();
     }
 
     public enum Layer {
@@ -544,6 +575,7 @@ public final class TerrainMultiDraw {
         private long version;
         private long indexVersion;
         private long lastTouched;
+        private long retryGrowthAt;
         private int fallbackSections;
         private int vertexCapacity;
         private int vertexFragmentation;
@@ -556,6 +588,7 @@ public final class TerrainMultiDraw {
 
         void resetCounts() {
             fallbackSections = vertexCapacity = vertexFragmentation = indexCapacity = indexFragmentation = invalidSources = culledQuads = 0;
+            retryGrowthAt = Long.MAX_VALUE;
         }
 
         void failed(int reason, boolean vertex) {
@@ -569,12 +602,19 @@ public final class TerrainMultiDraw {
                     if (vertex) vertexFragmentation++;
                     else indexFragmentation++;
                 }
+                case TerrainBufferArena.STORAGE_UNAVAILABLE -> {
+                    if (vertex) vertexCapacity++;
+                    else indexCapacity++;
+                    var arena = vertex ? VERTEX_ARENA : INDEX_ARENA;
+                    retryGrowthAt = Math.min(retryGrowthAt, arena.retryGrowthAt());
+                }
                 default -> invalidSources++;
             }
         }
 
         boolean matches(int[] stream, int length, long sortedVersion) {
-            return invalidSources == 0 && length == size && version == geometryVersion && indexVersion == sortedVersion
+            return invalidSources == 0 && epoch < retryGrowthAt && length == size
+                    && version == geometryVersion && indexVersion == sortedVersion
                     && faceViewValid == FACE_VIEW.valid
                     && (!faceViewValid || (faceX == FACE_VIEW.x && faceY == FACE_VIEW.y && faceZ == FACE_VIEW.z))
                     && Arrays.equals(stream, 0, length, commands, 0, size);

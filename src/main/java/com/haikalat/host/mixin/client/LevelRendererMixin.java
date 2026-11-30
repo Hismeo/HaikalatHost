@@ -1,6 +1,7 @@
 package com.haikalat.host.mixin.client;
 
 import com.haikalat.host.client.HostRenderSupport;
+import com.haikalat.host.client.ClientTerrainConfig;
 import com.haikalat.host.client.TerrainDrawBatch;
 import com.haikalat.host.client.TerrainLayerMask;
 import com.haikalat.host.client.TerrainMultiDraw;
@@ -35,8 +36,6 @@ import java.util.List;
 abstract class LevelRendererMixin {
     @Shadow @Final private ObjectArrayList<RenderSection> visibleSections;
 
-    @Unique private static final boolean haikalathost$filterLayers = Boolean.parseBoolean(
-            System.getProperty("haikalathost.terrainLayerLists", "true"));
     @Unique private static final boolean haikalathost$checkLayers = Boolean.getBoolean("haikalathost.checkTerrainLayerLists");
     @Unique private final List<ObjectArrayList<RenderSection>> haikalathost$visibleLayers = List.of(
             new ObjectArrayList<>(), new ObjectArrayList<>(), new ObjectArrayList<>(),
@@ -55,7 +54,7 @@ abstract class LevelRendererMixin {
     @Inject(method = "renderLevel", at = @At(value = "INVOKE", shift = At.Shift.AFTER,
             target = "Lnet/minecraft/client/renderer/LevelRenderer;compileSections(Lnet/minecraft/client/Camera;)V"))
     private void haikalathost$collectVisibleLayers(CallbackInfo ci) {
-        if (!HostRenderSupport.isEnabled() || !haikalathost$filterLayers) return;
+        if (!HostRenderSupport.isEnabled() || !ClientTerrainConfig.options().layerLists()) return;
         haikalathost$clearLayerLists();
         // Section uploads are drained by compileSections before creating this frame's lists.
         for (int i = 0; i < visibleSections.size(); i++) {

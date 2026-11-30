@@ -29,7 +29,6 @@ public final class TerrainDrawBatch {
     static final int DRAW = 3;
     static final int BIND_SEQUENTIAL_SECTION = 4;
 
-    private static final boolean SHARED_LAYOUT = Boolean.parseBoolean(System.getProperty("haikalathost.sharedTerrainLayout", "true"));
     private static final boolean REPORT_STATS = Boolean.getBoolean("haikalathost.terrainStats");
     // Store primitive command operands once per layer without allocating a Runnable per section.
     private static int[] stream = new int[1024];
@@ -55,7 +54,7 @@ public final class TerrainDrawBatch {
         program = shader.getId();
         Uniform chunkOffset = shader.CHUNK_OFFSET;
         chunkOffsetLocation = chunkOffset == null ? -1 : chunkOffset.getLocation();
-        useSharedLayout = SHARED_LAYOUT && shader.getVertexFormat() == DefaultVertexFormat.BLOCK
+        useSharedLayout = ClientTerrainConfig.options().sharedLayout() && shader.getVertexFormat() == DefaultVertexFormat.BLOCK
                 && GL.getCapabilities().OpenGL45;
         multiDrawLayer = batchLayer;
         multiDrawShader = batchLayer != null && useSharedLayout && chunkOffsetLocation >= 0
@@ -65,7 +64,7 @@ public final class TerrainDrawBatch {
     }
 
     public static void beginStockLayer(ShaderInstance shader, TerrainMultiDraw.Layer layer) {
-        if (layer != null && (!TerrainMultiDraw.ENABLED || TerrainMultiDraw.shader(shader) != null)) {
+        if (layer != null && (!ClientTerrainConfig.options().multiDraw() || TerrainMultiDraw.shader(shader) != null)) {
             begin(shader, layer);
         }
     }

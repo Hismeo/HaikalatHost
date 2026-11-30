@@ -27,6 +27,17 @@ abstract class RenderSectionMixin implements TerrainSectionAccess {
     @Shadow @Final private Map<RenderType, VertexBuffer> buffers;
     @Unique @Nullable private SectionPos haikalathost$sectionPos;
 
+    @Inject(method = "<init>", at = @At("RETURN"))
+    private void haikalathost$identifyStockBuffers(CallbackInfo ci) {
+        if (!HostRenderSupport.isEnabled()) return;
+        for (var entry : buffers.entrySet()) {
+            VertexBuffer buffer = entry.getValue();
+            if (buffer != null && buffer.getClass() == VertexBuffer.class && TerrainLayerMask.index(entry.getKey()) >= 0) {
+                ((TerrainVertexBufferAccess) buffer).haikalathost$markSectionBuffer();
+            }
+        }
+    }
+
     @Inject(method = "setOrigin", at = @At("RETURN"))
     private void haikalathost$refreshSectionPos(int x, int y, int z, CallbackInfo ci) {
         // ViewArea calls setOrigin when it reuses a render section at another position.
