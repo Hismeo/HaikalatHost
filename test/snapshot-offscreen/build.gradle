@@ -1,0 +1,71 @@
+plugins {
+    id 'net.fabricmc.fabric-loom' version '1.14.10'
+}
+
+version = '1.0.0+26.4-snapshot-10'
+group = 'com.haikalat.benchmark'
+
+repositories {
+    maven { url = uri('https://maven.fabricmc.net/') }
+    mavenCentral()
+}
+
+dependencies {
+    minecraft 'com.mojang:minecraft:26.4-snapshot-10'
+    implementation 'net.fabricmc:fabric-loader:0.20.1'
+}
+
+java {
+    toolchain.languageVersion = JavaLanguageVersion.of(25)
+}
+
+tasks.withType(JavaCompile).configureEach {
+    options.encoding = 'UTF-8'
+    options.release = 25
+}
+
+def backend = providers.gradleProperty('backend').orElse('vulkan').get()
+if (!(backend in ['opengl', 'vulkan'])) {
+    throw new GradleException('backend must be opengl or vulkan')
+}
+def runPath = "build/runs/${backend}"
+loom {
+    runs {
+        client {
+            runDir runPath
+            vmArg '-Dsnapshotbench.offscreen=true'
+            vmArg '-Dsnapshotbench.exit=true'
+            vmArg "-Dsnapshotbench.backend=${backend}"
+            ['width', 'height', 'sections', 'quadsPerSide', 'warmup', 'warmupMs', 'frames', 'rounds', 'batch'].each { name ->
+                def value = providers.gradleProperty(name).orNull
+                if (value != null) {
+                    vmArg "-Dsnapshotbench.${name}=${value}"
+                }
+            }
+            programArg '--disableMultiplayer'
+        }
+    }
+}
+
+def prepareRun = tasks.register('prepareBenchmarkRun') {
+    def options = layout.projectDirectory.file("${runPath}/options.txt")
+    def content = """version:5130
+preferredGraphicsBackend:"${backend}"
+onboardAccessibility:false
+fullscreen:false
+enableVsync:false
+inactivityFpsLimit:"minimized"
+pauseOnLostFocus:false
+soundCategory_master:0.0
+"""
+    inputs.property('benchmarkOptions', content)
+    outputs.file(options)
+    doLast {
+        options.asFile.parentFile.mkdirs()
+        options.asFile.setText(content, 'UTF-8')
+    }
+}
+
+tasks.named('runClient').configure {
+    dependsOn(prepareRun)
+}

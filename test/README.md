@@ -2,8 +2,42 @@
 
 在项目根目录执行。当前主机使用 Java 21 和支持 OpenGL 4.6 core 的显卡驱动。
 
+### Create Aeronautics 载具兼容性
+
+测试使用打包后的 Host 和两个独立的正式客户端。对照组只加载测试模组、Create Aeronautics 1.3.3、Create 6.0.10 和 Sable 2.0.6。实验组额外加载 Host。两组使用 Minecraft 1.21.1 和 NeoForge 21.1.267。Aeronautics 1.3.3 的模组元数据要求 NeoForge 至少为 21.1.247。
+
+在 Windows 上，先用 Prism 准备好这个游戏版本、加载器和游戏资源，再从项目根目录运行。将 `$mods` 指向存有上述三个正式版 JAR 的目录。
+
 ```powershell
-$env:JAVA_HOME = 'D:\java\zulu21'
+.\gradlew.bat build
+$mods = 'C:\path\to\instance\.minecraft\mods'
+$setup = @('--prism', "$env:APPDATA\PrismLauncher", '--mods', $mods, '--java-home', $env:JAVA_HOME,
+           '--host-jar', 'build/libs/haikalathost-1.0-alpha-mc1.21.1-neoforge.jar')
+python test/aeronautics/prepare.py @setup
+.\test\aeronautics\run-clients.ps1 -JavaHome $env:JAVA_HOME
+```
+
+`prepare.py` 默认准备精美画质的对照组和 Host 组。运行 `python test/aeronautics/prepare.py @setup --graphics FABULOUS` 可准备极佳画质，再用 `.\test\aeronautics\run-clients.ps1 -JavaHome $env:JAVA_HOME -Cases 'control-fabulous','host-fabulous'` 执行。
+
+每次启动会新建一个相同种子的创造世界。测试组装一架带安山螺旋桨、创造马达、浮空水晶和淡蓝色染色玻璃的 11 方块载具，固定相机，用 Sable 物理速度驱动横移。客户端检查载具的插值位置、两侧船翼像素的横移和两端的螺旋桨转速。每侧船翼都有同色的裸露方块和玻璃覆盖方块，按载具姿态投影取样，验证玻璃透出底色并产生染色。Host 组还检查世界投影和深度附件、HUD 正交投影，以及最终画面中两个独立的青色标记。`build/reports/aeronautics-compat` 的各组目录保存装配与移动截图、`result.json` 和游戏日志。
+
+### 阶段交接回归
+
+```powershell
+$env:JAVA_HOME = 'C:\path\to\jdk-21'
+.\gradlew.bat runStageCheck --offline
+```
+
+测试先用真实 OpenGL 程序模拟地形着色器替换、原地重新链接和合批输入缺失，确认 Host 刷新绑定并能回退及恢复合批。测试客户端在 `build/stage-check` 下创建并复用专用存档，依次运行精美和极佳画质，完成后自动退出。在真实的 `AFTER_PARTICLES` 事件中，测试模组将经 `PoseStack` 变换的红色半透明四边形写入共享缓冲，再切换消费批次的矩阵。Host 在该物体前后绘制蓝色特效，回读颜色和深度以检查混合顺序和遮挡。
+
+区块上传检查执行真实上传任务，逐字节回读顶点和排序索引，覆盖初次配置、原地更新、仅重排索引、切回共享索引，以及其它 VAO 的 EBO 不受影响。离屏 `terrain-face-ranges` 另验证分配尚未确认、逻辑长度不同于 GL 容量、切片失效及未分配存储的回退。
+
+同一份模型快照用于嵌套阴影 Pass 和主 FBO 上的正交 HUD，下一帧会检查旧句柄已失效。测试也会让原生 GL 回调和批次提交分别抛错，核对恢复后的视口、深度状态、矩阵栈顶和已应用的矩阵。`build/stage-check/logs/latest.log` 分别记录两种画质的 `Stage check passed`。
+
+### 离屏地形基准
+
+```powershell
+$env:JAVA_HOME = 'C:\path\to\jdk-21'
 .\gradlew.bat renderBenchmark --offline
 ```
 
@@ -39,3 +73,14 @@ $env:JAVA_HOME = 'D:\java\zulu21'
 区段编译完成后缓存非空图层位掩码。每帧从原版可见区段生成同序的图层列表，半透明层从列表末端遍历。`-Dhaikalathost.terrainLayerLists=false` 可切回原版可见列表。
 
 `-Dhaikalathost.terrainStats=true` 在客户端日志中每秒输出 `TERRAIN_STATS`。依次记录提交批次、区段总数、回退区段、含回退的批次、全回退的批次、间接多重绘制调用次数、顶点容量回退、顶点碎片回退、索引容量回退、索引碎片回退、小批次回退区段、数据不匹配的回退区段、回收顶点副本、回收索引副本、实例化区段和跳过的四边形。回退原因按实际绘制区段计数，包含复用缓存提交计划的帧。
+
+`TERRAIN_STORAGE` 记录顶点与索引的 `SizeQueries` / `KnownSizes`，以及跳过预绑定的 `directSectionUploads` 和保留的额外源缓冲字节数 `sourceRetainedSlack`。对同一个 JAR，可分别加 `-Dhaikalathost.terrainDirectUpload=false` 和 `-Dhaikalathost.terrainSourceReuse=false` 做消融；不把启用统计或额外计时探针的数据当作未插桩的 FPS 验收。
+
+
+### 独立客户端帧时间与生命周期
+
+`live-performance/` 用固定存档和窗口设置比较独立的原版渲染、多个 Host JAR 及可选的独立 Sodium，并采集逐帧、GPU 时间戳及系统显存样本。入口见 `live-performance/README.md`。
+
+`runStageCheck` 默认执行精美/极佳的画面与承接断言；用 `JAVA_TOOL_OPTIONS` 给测试客户端加 `-Dhaikalathost.stageLifecycleCheck=true`，可继续验证窗口缩放、资源重载、双向维度切换、切换存档和正常退出。可另外加 `-Dhaikalathost.checkTerrainLayerLists=true`，检查过滤后的列表和原版顺序逐项一致（不要用于性能对比）。
+
+在生命周期测试中也可加 `-Dhaikalathost.stageGeometryCheck=true` 检查真实存档承接：等待旧世界确实分配地形存储，在主菜单中检查旧 VAO、GPU 缓冲和 Native scratch 的释放，再确认新存档会重建所需存储。该选项需要启用默认地形合批，不参加性能计时。

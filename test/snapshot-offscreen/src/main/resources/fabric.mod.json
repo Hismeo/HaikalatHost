@@ -1,0 +1,14 @@
+{
+  "schemaVersion": 1,
+  "id": "snapshot_offscreen_benchmark",
+  "version": "1.0.0+26.4-snapshot-10",
+  "name": "Snapshot Off-screen Benchmark",
+  "description": "Measures baked terrain draws to an off-screen color and depth target.",
+  "environment": "client",
+  "mixins": ["snapshot-offscreen.mixins.json"],
+  "depends": {
+    "fabricloader": ">=0.20.1",
+    "minecraft": "=26.4-alpha.10",
+    "java": ">=25"
+  }
+}

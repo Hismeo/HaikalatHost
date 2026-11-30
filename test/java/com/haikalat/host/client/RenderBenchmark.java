@@ -1,5 +1,6 @@
 package com.haikalat.host.client;
 
+import com.kaleblangley.haikalat.backend.buffer.GlBuffer;
 import com.mojang.blaze3d.systems.RenderSystem;
 import com.mojang.blaze3d.vertex.DefaultVertexFormat;
 import com.mojang.blaze3d.vertex.VertexBuffer;
@@ -13,6 +14,8 @@ import net.minecraft.server.packs.resources.ResourceProvider;
 import org.lwjgl.glfw.GLFW;
 import org.lwjgl.glfw.GLFWErrorCallback;
 import org.lwjgl.opengl.GL;
+import org.lwjgl.opengl.GL45C;
+import org.lwjgl.system.MemoryStack;
 
 import java.io.BufferedWriter;
 import java.io.ByteArrayInputStream;
@@ -185,11 +188,32 @@ public final class RenderBenchmark {
         checkGl();
         System.out.printf("  ordered translucent fallback | 1 of %d sections | %d triangles | RGBA/depth match%n",
                 scene.meshes(), actual);
+        verifyGeometryRelease();
+    }
+
+    private static void verifyGeometryRelease() {
+        var old = TerrainMultiDraw.ownedGeometry();
+        if (old.layout() == 0 || old.vertexArena() == 0 || old.indexArena() == 0 || old.nativeScratchBytes() == 0
+                || old.indirect()[TerrainMultiDraw.Layer.TRANSLUCENT.ordinal()] == 0) {
+            throw new IllegalStateException("The release fixture did not own all expected resources");
+        }
         TerrainMultiDraw.clearGeometry();
+        var released = TerrainMultiDraw.ownedGeometry();
+        if (released.layout() != 0 || released.vertexArena() != 0 || released.indexArena() != 0
+                || released.nativeScratchBytes() != 0 || Arrays.stream(released.indirect()).anyMatch(id -> id != 0)
+                || org.lwjgl.opengl.GL30C.glIsVertexArray(old.layout())
+                || glIsBuffer(old.vertexArena()) || glIsBuffer(old.indexArena())
+                || Arrays.stream(old.indirect()).anyMatch(id -> id != 0 && glIsBuffer(id))) {
+            throw new IllegalStateException("Terrain world release retained an owned resource");
+        }
+        checkGl();
+        System.out.println("  terrain release closed the VAO, vertex/index replicas, indirect stores and native scratch");
     }
 
     private static void verifyTerrainFaceRanges(ResourceProvider pack, BenchmarkTarget target) throws IOException {
         verifyArenaAllocation();
+        verifyRejectedArenaGrowth();
+        verifyTerrainSourceStorage();
         try (var scene = BakedRenderScene.create("terrain-face-ranges", pack, 16, 1)) {
             RenderSystem.enableCull();
             int vanilla = countPrimitives(scene, target, Renderer.VANILLA);
@@ -243,6 +267,106 @@ public final class RenderBenchmark {
         } finally {
             arena.clear();
             glDeleteBuffers(sources);
+        }
+    }
+
+    private static void verifyRejectedArenaGrowth() {
+        int[] attempts = {0};
+        int[] rejected = {0};
+        var arena = new TerrainBufferArena(Integer.BYTES, 4, 16, bytes -> {
+            int destination = org.lwjgl.opengl.GL45C.glCreateBuffers();
+            if (++attempts[0] == 2) {
+                // A real name with no storage models the recoverable part of a refused reservation.
+                rejected[0] = destination;
+            } else {
+                org.lwjgl.opengl.GL45C.glNamedBufferData(destination, bytes, GL_STATIC_DRAW);
+            }
+            return destination;
+        });
+        int[] sources = new int[2];
+        org.lwjgl.opengl.GL45C.glCreateBuffers(sources);
+        try {
+            org.lwjgl.opengl.GL45C.glNamedBufferData(sources[0], new int[]{1, 2, 3, 4}, GL_STATIC_DRAW);
+            org.lwjgl.opengl.GL45C.glNamedBufferData(sources[1], new int[]{5, 6, 7, 8}, GL_STATIC_DRAW);
+            if (arena.copy(sources[0], 4, 1) != 0) throw new IllegalStateException("First replica failed");
+            int oldName = arena.buffer();
+            long oldVersion = arena.storageVersion();
+            int[] first = new int[4];
+            if (arena.copy(sources[1], 4, 1) != TerrainBufferArena.STORAGE_UNAVAILABLE
+                    || arena.buffer() != oldName || arena.storageVersion() != oldVersion || arena.size() != 1
+                    || glIsBuffer(rejected[0])) {
+                throw new IllegalStateException("Rejected growth modified ownership or committed a nonexistent store");
+            }
+            org.lwjgl.opengl.GL45C.glGetNamedBufferSubData(oldName, 0, first);
+            if (!Arrays.equals(first, new int[]{1, 2, 3, 4})
+                    || arena.copy(sources[1], 4, arena.retryGrowthAt() - 1) != TerrainBufferArena.STORAGE_UNAVAILABLE
+                    || attempts[0] != 2) {
+                throw new IllegalStateException("Rejected growth lost content or ignored the retry cooldown");
+            }
+            if (arena.copy(sources[1], 4, arena.retryGrowthAt()) != 4 || attempts[0] != 3
+                    || arena.size() != 2 || arena.storageVersion() != oldVersion + 1 || glIsBuffer(oldName)) {
+                throw new IllegalStateException("Arena did not recover one time when the retry became eligible");
+            }
+            int[] grown = new int[8];
+            org.lwjgl.opengl.GL45C.glGetNamedBufferSubData(arena.buffer(), 0, grown);
+            if (!Arrays.equals(grown, new int[]{1, 2, 3, 4, 5, 6, 7, 8})) {
+                throw new IllegalStateException("Recovery did not preserve both slices");
+            }
+            checkGl();
+            System.out.println("  rejected arena growth, cooldown, retained bytes and later recovery verified");
+        } finally {
+            arena.clear();
+            glDeleteBuffers(sources);
+        }
+    }
+
+    private static void verifyTerrainSourceStorage() {
+        var arena = new TerrainBufferArena(Integer.BYTES, 4, 16);
+        try (var source = GlBuffer.arrayBuffer(GL_STATIC_DRAW);
+             var unallocated = GlBuffer.arrayBuffer(GL_STATIC_DRAW);
+             var stack = MemoryStack.stackPush()) {
+            int name = source.id();
+            var data = stack.malloc(4 * Integer.BYTES);
+            data.putInt(1).putInt(2).putInt(3).putInt(4).flip();
+            source.upload(data);
+            TerrainSourceStorage.allocated(name, data.remaining());
+            if (TerrainSourceStorage.knownBytes(name) != -1 || TerrainSourceStorage.tryUpdate(source, data)
+                    || arena.copy(name, 4, 1) != 0 || TerrainSourceStorage.knownBytes(name) != data.remaining()) {
+                throw new IllegalStateException("The source was trusted before its real GL size was checked");
+            }
+
+            arena.invalidate(name);
+            TerrainSourceStorage.discardPayload(name);
+            if (arena.copy(name, 4, 2) != TerrainBufferArena.INVALID_SOURCE) {
+                throw new IllegalStateException("A render section reuse exposed its previous payload");
+            }
+            data.clear().putInt(5).putInt(6).flip();
+            if (!TerrainSourceStorage.tryUpdate(source, data) || TerrainSourceStorage.knownBytes(name) != 8
+                    || TerrainSourceStorage.retainedSlackBytes() != 8
+                    || GL45C.glGetNamedBufferParameteri(name, GL_BUFFER_SIZE) != 16
+                    || arena.copy(name, 4, 2) != TerrainBufferArena.INVALID_SOURCE || arena.copy(name, 2, 2) != 0) {
+                throw new IllegalStateException("Confirmed source extent was not separated from the current payload");
+            }
+            int[] readback = new int[2];
+            GL45C.glGetNamedBufferSubData(arena.buffer(), 0L, readback);
+            if (!Arrays.equals(readback, new int[]{5, 6})) {
+                throw new IllegalStateException("Replica does not contain the latest uploaded bytes");
+            }
+            // Moving to an untracked path must not use the previous logical size. Allocation refusal
+            // must not turn a requested size into proof of usable GL storage either.
+            arena.invalidate(name);
+            TerrainSourceStorage.forget(name);
+            TerrainSourceStorage.allocated(unallocated.id(), 16);
+            if (TerrainSourceStorage.retainedSlackBytes() != 0 || arena.copy(name, 2, 3) != TerrainBufferArena.INVALID_SOURCE
+                    || arena.copy(unallocated.id(), 4, 3) != TerrainBufferArena.INVALID_SOURCE
+                    || TerrainSourceStorage.knownBytes(unallocated.id()) != -1) {
+                throw new IllegalStateException("Unknown or refused storage was not validated by GL");
+            }
+            checkGl();
+            System.out.println("  terrain source verification, in-bounds update, logical size and untracked/refused fallback verified");
+        } finally {
+            arena.clear();
+            TerrainSourceStorage.clear();
         }
     }
 
