@@ -96,10 +96,25 @@ sourceSets {
         compileClasspath += sourceSets.main.output.classesDirs
         runtimeClasspath += sourceSets.main.output.classesDirs
     }
+    stageCheck {
+        java.srcDirs = ['test/stage-check/java']
+        resources.srcDirs = ['test/stage-check/resources']
+        compileClasspath += sourceSets.main.output
+    }
 }
 neoForge.addModdingDependenciesTo(sourceSets.renderBenchmark)
+neoForge.addModdingDependenciesTo(sourceSets.stageCheck)
 dependencies {
     renderBenchmarkImplementation(haikalat) { transitive = false }
+}
+
+def hostMod = neoForge.mods.getByName(mod_id)
+def checkMod = neoForge.mods.create('stagecheck') { sourceSet(sourceSets.stageCheck) }
+neoForge.runs.configureEach { loadedMods = [hostMod] }
+neoForge.runs.create('stageCheck') {
+    client()
+    loadedMods = [hostMod, checkMod]
+    gameDirectory = layout.buildDirectory.dir('stage-check')
 }
 
 tasks.register('renderBenchmark', JavaExec) {

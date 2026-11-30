@@ -1,0 +1,1104 @@
+{
+  "baseline": {
+    "scenes": [
+      {
+        "id": "terrain_entities",
+        "ticks": 240,
+        "anchor": true,
+        "actions": [
+          {
+            "at": 2,
+            "command": "weather clear"
+          },
+          {
+            "at": 2,
+            "command": "time set day"
+          },
+          {
+            "at": 3,
+            "command": "summon minecraft:cow -4 200 0 {NoAI:1b,Tags:[\"compat_fixture\"],CustomName:'\"Host compatibility\"'}"
+          },
+          {
+            "at": 3,
+            "command": "summon minecraft:cow -4 200 2 {NoAI:1b,Tags:[\"compat_fixture\"],CustomName:'\"Host compatibility\"'}"
+          },
+          {
+            "at": 3,
+            "command": "summon minecraft:cow -4 200 4 {NoAI:1b,Tags:[\"compat_fixture\"],CustomName:'\"Host compatibility\"'}"
+          },
+          {
+            "at": 3,
+            "command": "summon minecraft:cow 0 200 0 {NoAI:1b,Tags:[\"compat_fixture\"],CustomName:'\"Host compatibility\"'}"
+          },
+          {
+            "at": 3,
+            "command": "summon minecraft:cow 0 200 2 {NoAI:1b,Tags:[\"compat_fixture\"],CustomName:'\"Host compatibility\"'}"
+          },
+          {
+            "at": 3,
+            "command": "summon minecraft:cow 0 200 4 {NoAI:1b,Tags:[\"compat_fixture\"],CustomName:'\"Host compatibility\"'}"
+          },
+          {
+            "at": 3,
+            "command": "summon minecraft:cow 4 200 0 {NoAI:1b,Tags:[\"compat_fixture\"],CustomName:'\"Host compatibility\"'}"
+          },
+          {
+            "at": 3,
+            "command": "summon minecraft:cow 4 200 2 {NoAI:1b,Tags:[\"compat_fixture\"],CustomName:'\"Host compatibility\"'}"
+          },
+          {
+            "at": 3,
+            "command": "summon minecraft:cow 4 200 4 {NoAI:1b,Tags:[\"compat_fixture\"],CustomName:'\"Host compatibility\"'}"
+          }
+        ],
+        "expectRendered": [
+          "minecraft:cow"
+        ]
+      }
+    ]
+  },
+  "immediatelyfast": {
+    "scenes": [
+      {
+        "id": "entities_text",
+        "ticks": 240,
+        "anchor": true,
+        "actions": [
+          {
+            "at": 2,
+            "command": "weather clear"
+          },
+          {
+            "at": 2,
+            "command": "time set day"
+          },
+          {
+            "at": 3,
+            "command": "summon minecraft:cow -4 200 0 {NoAI:1b,Tags:[\"compat_fixture\"],CustomName:'\"Host compatibility\"'}"
+          },
+          {
+            "at": 3,
+            "command": "summon minecraft:cow -4 200 2 {NoAI:1b,Tags:[\"compat_fixture\"],CustomName:'\"Host compatibility\"'}"
+          },
+          {
+            "at": 3,
+            "command": "summon minecraft:cow -4 200 4 {NoAI:1b,Tags:[\"compat_fixture\"],CustomName:'\"Host compatibility\"'}"
+          },
+          {
+            "at": 3,
+            "command": "summon minecraft:cow 0 200 0 {NoAI:1b,Tags:[\"compat_fixture\"],CustomName:'\"Host compatibility\"'}"
+          },
+          {
+            "at": 3,
+            "command": "summon minecraft:cow 0 200 2 {NoAI:1b,Tags:[\"compat_fixture\"],CustomName:'\"Host compatibility\"'}"
+          },
+          {
+            "at": 3,
+            "command": "summon minecraft:cow 0 200 4 {NoAI:1b,Tags:[\"compat_fixture\"],CustomName:'\"Host compatibility\"'}"
+          },
+          {
+            "at": 3,
+            "command": "summon minecraft:cow 4 200 0 {NoAI:1b,Tags:[\"compat_fixture\"],CustomName:'\"Host compatibility\"'}"
+          },
+          {
+            "at": 3,
+            "command": "summon minecraft:cow 4 200 2 {NoAI:1b,Tags:[\"compat_fixture\"],CustomName:'\"Host compatibility\"'}"
+          },
+          {
+            "at": 3,
+            "command": "summon minecraft:cow 4 200 4 {NoAI:1b,Tags:[\"compat_fixture\"],CustomName:'\"Host compatibility\"'}"
+          }
+        ],
+        "expectRendered": [
+          "minecraft:cow"
+        ]
+      },
+      {
+        "id": "block_entities_maps",
+        "ticks": 240,
+        "anchor": true,
+        "actions": [
+          {
+            "at": 2,
+            "command": "weather clear"
+          },
+          {
+            "at": 2,
+            "command": "time set day"
+          },
+          {
+            "at": 3,
+            "command": "fill -4 200 0 4 200 0 minecraft:chest"
+          },
+          {
+            "at": 4,
+            "op": "map"
+          },
+          {
+            "at": 5,
+            "command": "setblock 0 201 5 minecraft:oak_sign{front_text:{messages:['{\"text\":\"Host rendering\"}','{\"text\":\"Text / map\"}','{\"text\":\"0123456789\"}','{\"text\":\"Pipeline\"}']}}"
+          }
+        ]
+      },
+      {
+        "id": "inventory_gui",
+        "ticks": 240,
+        "anchor": true,
+        "actions": [
+          {
+            "at": 2,
+            "command": "weather clear"
+          },
+          {
+            "at": 2,
+            "command": "time set day"
+          },
+          {
+            "at": 3,
+            "command": "summon minecraft:cow -4 200 0 {NoAI:1b,Tags:[\"compat_fixture\"],CustomName:'\"Host compatibility\"'}"
+          },
+          {
+            "at": 3,
+            "command": "summon minecraft:cow -4 200 2 {NoAI:1b,Tags:[\"compat_fixture\"],CustomName:'\"Host compatibility\"'}"
+          },
+          {
+            "at": 3,
+            "command": "summon minecraft:cow -4 200 4 {NoAI:1b,Tags:[\"compat_fixture\"],CustomName:'\"Host compatibility\"'}"
+          },
+          {
+            "at": 3,
+            "command": "summon minecraft:cow 0 200 0 {NoAI:1b,Tags:[\"compat_fixture\"],CustomName:'\"Host compatibility\"'}"
+          },
+          {
+            "at": 3,
+            "command": "summon minecraft:cow 0 200 2 {NoAI:1b,Tags:[\"compat_fixture\"],CustomName:'\"Host compatibility\"'}"
+          },
+          {
+            "at": 3,
+            "command": "summon minecraft:cow 0 200 4 {NoAI:1b,Tags:[\"compat_fixture\"],CustomName:'\"Host compatibility\"'}"
+          },
+          {
+            "at": 3,
+            "command": "summon minecraft:cow 4 200 0 {NoAI:1b,Tags:[\"compat_fixture\"],CustomName:'\"Host compatibility\"'}"
+          },
+          {
+            "at": 3,
+            "command": "summon minecraft:cow 4 200 2 {NoAI:1b,Tags:[\"compat_fixture\"],CustomName:'\"Host compatibility\"'}"
+          },
+          {
+            "at": 3,
+            "command": "summon minecraft:cow 4 200 4 {NoAI:1b,Tags:[\"compat_fixture\"],CustomName:'\"Host compatibility\"'}"
+          }
+        ],
+        "client": [
+          {
+            "at": 90,
+            "op": "inventory"
+          },
+          {
+            "at": 175,
+            "op": "close"
+          }
+        ]
+      }
+    ]
+  },
+  "entityculling": {
+    "scenes": [
+      {
+        "id": "occluded_entities",
+        "ticks": 240,
+        "anchor": true,
+        "actions": [
+          {
+            "at": 2,
+            "command": "weather clear"
+          },
+          {
+            "at": 2,
+            "command": "time set day"
+          },
+          {
+            "at": 3,
+            "command": "summon minecraft:cow -4 200 0 {NoAI:1b,Tags:[\"compat_fixture\"],CustomName:'\"Host compatibility\"'}"
+          },
+          {
+            "at": 3,
+            "command": "summon minecraft:cow -4 200 2 {NoAI:1b,Tags:[\"compat_fixture\"],CustomName:'\"Host compatibility\"'}"
+          },
+          {
+            "at": 3,
+            "command": "summon minecraft:cow -4 200 4 {NoAI:1b,Tags:[\"compat_fixture\"],CustomName:'\"Host compatibility\"'}"
+          },
+          {
+            "at": 3,
+            "command": "summon minecraft:cow 0 200 0 {NoAI:1b,Tags:[\"compat_fixture\"],CustomName:'\"Host compatibility\"'}"
+          },
+          {
+            "at": 3,
+            "command": "summon minecraft:cow 0 200 2 {NoAI:1b,Tags:[\"compat_fixture\"],CustomName:'\"Host compatibility\"'}"
+          },
+          {
+            "at": 3,
+            "command": "summon minecraft:cow 0 200 4 {NoAI:1b,Tags:[\"compat_fixture\"],CustomName:'\"Host compatibility\"'}"
+          },
+          {
+            "at": 3,
+            "command": "summon minecraft:cow 4 200 0 {NoAI:1b,Tags:[\"compat_fixture\"],CustomName:'\"Host compatibility\"'}"
+          },
+          {
+            "at": 3,
+            "command": "summon minecraft:cow 4 200 2 {NoAI:1b,Tags:[\"compat_fixture\"],CustomName:'\"Host compatibility\"'}"
+          },
+          {
+            "at": 3,
+            "command": "summon minecraft:cow 4 200 4 {NoAI:1b,Tags:[\"compat_fixture\"],CustomName:'\"Host compatibility\"'}"
+          },
+          {
+            "at": 3,
+            "command": "fill -5 200 -2 5 204 -2 minecraft:stone"
+          }
+        ]
+      },
+      {
+        "id": "visible_entities",
+        "ticks": 240,
+        "anchor": true,
+        "actions": [
+          {
+            "at": 2,
+            "command": "weather clear"
+          },
+          {
+            "at": 2,
+            "command": "time set day"
+          },
+          {
+            "at": 3,
+            "command": "fill -5 200 -2 5 204 -2 minecraft:air"
+          },
+          {
+            "at": 3,
+            "command": "summon minecraft:cow -4 200 0 {NoAI:1b,Tags:[\"compat_fixture\"],CustomName:'\"Host compatibility\"'}"
+          },
+          {
+            "at": 3,
+            "command": "summon minecraft:cow -4 200 2 {NoAI:1b,Tags:[\"compat_fixture\"],CustomName:'\"Host compatibility\"'}"
+          },
+          {
+            "at": 3,
+            "command": "summon minecraft:cow -4 200 4 {NoAI:1b,Tags:[\"compat_fixture\"],CustomName:'\"Host compatibility\"'}"
+          },
+          {
+            "at": 3,
+            "command": "summon minecraft:cow 0 200 0 {NoAI:1b,Tags:[\"compat_fixture\"],CustomName:'\"Host compatibility\"'}"
+          },
+          {
+            "at": 3,
+            "command": "summon minecraft:cow 0 200 2 {NoAI:1b,Tags:[\"compat_fixture\"],CustomName:'\"Host compatibility\"'}"
+          },
+          {
+            "at": 3,
+            "command": "summon minecraft:cow 0 200 4 {NoAI:1b,Tags:[\"compat_fixture\"],CustomName:'\"Host compatibility\"'}"
+          },
+          {
+            "at": 3,
+            "command": "summon minecraft:cow 4 200 0 {NoAI:1b,Tags:[\"compat_fixture\"],CustomName:'\"Host compatibility\"'}"
+          },
+          {
+            "at": 3,
+            "command": "summon minecraft:cow 4 200 2 {NoAI:1b,Tags:[\"compat_fixture\"],CustomName:'\"Host compatibility\"'}"
+          },
+          {
+            "at": 3,
+            "command": "summon minecraft:cow 4 200 4 {NoAI:1b,Tags:[\"compat_fixture\"],CustomName:'\"Host compatibility\"'}"
+          }
+        ],
+        "expectRendered": [
+          "minecraft:cow"
+        ]
+      }
+    ]
+  },
+  "particlerain": {
+    "scenes": [
+      {
+        "id": "rain_splash",
+        "ticks": 240,
+        "anchor": true,
+        "actions": [
+          {
+            "at": 1,
+            "command": "fill -32 200 -24 32 200 40 minecraft:air replace minecraft:snow"
+          },
+          {
+            "at": 1,
+            "command": "fill -32 199 -24 32 199 40 minecraft:smooth_stone"
+          },
+          {
+            "at": 2,
+            "command": "weather rain 1000000"
+          },
+          {
+            "at": 2,
+            "command": "fillbiome -32 192 -32 32 224 32 minecraft:plains"
+          },
+          {
+            "at": 3,
+            "command": "fill -5 199 0 5 199 5 minecraft:water"
+          }
+        ],
+        "minParticles": 10,
+        "verify": "weather_rain"
+      },
+      {
+        "id": "snow",
+        "ticks": 240,
+        "anchor": true,
+        "actions": [
+          {
+            "at": 1,
+            "command": "fill -32 200 -24 32 200 40 minecraft:air replace minecraft:snow"
+          },
+          {
+            "at": 1,
+            "command": "fill -32 199 -24 32 199 40 minecraft:smooth_stone"
+          },
+          {
+            "at": 2,
+            "command": "weather rain 1000000"
+          },
+          {
+            "at": 2,
+            "command": "fillbiome -32 192 -32 32 224 32 minecraft:snowy_plains"
+          }
+        ],
+        "minParticles": 10,
+        "verify": "weather_snow"
+      },
+      {
+        "id": "sandstorm",
+        "ticks": 240,
+        "anchor": true,
+        "actions": [
+          {
+            "at": 1,
+            "command": "fill -32 198 -24 32 198 40 minecraft:smooth_stone"
+          },
+          {
+            "at": 1,
+            "command": "fill -32 200 -24 32 200 40 minecraft:air replace minecraft:snow"
+          },
+          {
+            "at": 1,
+            "command": "fill -32 199 -24 32 199 40 minecraft:sand"
+          },
+          {
+            "at": 2,
+            "command": "weather rain 1000000"
+          },
+          {
+            "at": 2,
+            "command": "fillbiome -32 192 -32 32 224 32 minecraft:desert"
+          }
+        ],
+        "minParticles": 10,
+        "verify": "weather_sand"
+      }
+    ]
+  },
+  "skinlayers3d": {
+    "scenes": [
+      {
+        "id": "skin_outer_layers",
+        "ticks": 240,
+        "anchor": true,
+        "actions": [
+          {
+            "at": 2,
+            "command": "weather clear"
+          },
+          {
+            "at": 2,
+            "command": "time set day"
+          }
+        ],
+        "camera": "THIRD_PERSON_FRONT",
+        "expectRendered": [
+          "minecraft:player"
+        ]
+      },
+      {
+        "id": "skin_armor",
+        "ticks": 240,
+        "anchor": true,
+        "actions": [
+          {
+            "at": 2,
+            "command": "weather clear"
+          },
+          {
+            "at": 2,
+            "command": "time set day"
+          },
+          {
+            "at": 3,
+            "command": "item replace entity @s armor.chest with minecraft:diamond_chestplate"
+          },
+          {
+            "at": 3,
+            "command": "item replace entity @s armor.head with minecraft:diamond_helmet"
+          }
+        ],
+        "camera": "THIRD_PERSON_FRONT",
+        "expectRendered": [
+          "minecraft:player"
+        ]
+      }
+    ]
+  },
+  "notenoughanimations": {
+    "scenes": [
+      {
+        "id": "third_person_eating",
+        "ticks": 240,
+        "anchor": true,
+        "actions": [
+          {
+            "at": 2,
+            "command": "weather clear"
+          },
+          {
+            "at": 2,
+            "command": "time set day"
+          },
+          {
+            "at": 3,
+            "command": "item replace entity @s weapon.mainhand with minecraft:golden_apple 64"
+          }
+        ],
+        "camera": "THIRD_PERSON_FRONT",
+        "use": true,
+        "expectRendered": [
+          "minecraft:player"
+        ],
+        "verify": "animation_use"
+      },
+      {
+        "id": "third_person_drinking",
+        "ticks": 240,
+        "anchor": true,
+        "actions": [
+          {
+            "at": 2,
+            "command": "weather clear"
+          },
+          {
+            "at": 2,
+            "command": "time set day"
+          },
+          {
+            "at": 3,
+            "command": "item replace entity @s weapon.mainhand with minecraft:potion[potion_contents={potion:\"minecraft:healing\"}]"
+          }
+        ],
+        "camera": "THIRD_PERSON_FRONT",
+        "use": true,
+        "expectRendered": [
+          "minecraft:player"
+        ],
+        "verify": "animation_use"
+      },
+      {
+        "id": "third_person_map",
+        "ticks": 240,
+        "anchor": true,
+        "actions": [
+          {
+            "at": 2,
+            "command": "weather clear"
+          },
+          {
+            "at": 2,
+            "command": "time set day"
+          },
+          {
+            "at": 3,
+            "op": "map"
+          }
+        ],
+        "camera": "THIRD_PERSON_FRONT",
+        "expectRendered": [
+          "minecraft:player"
+        ]
+      }
+    ]
+  },
+  "tacz": {
+    "scenes": [
+      {
+        "id": "ak47_combat",
+        "ticks": 420,
+        "anchor": true,
+        "pitch": 3,
+        "shoot": true,
+        "actions": [
+          {
+            "at": 2,
+            "command": "weather clear"
+          },
+          {
+            "at": 2,
+            "command": "time set day"
+          },
+          {
+            "at": 3,
+            "command": "summon minecraft:ravager 0 200 4 {NoAI:1b,Tags:[\"compat_fixture\"]}"
+          },
+          {
+            "at": 5,
+            "op": "hook",
+            "name": "gun_equip",
+            "gun": "tacz:ak47"
+          }
+        ],
+        "client": [
+          {
+            "at": 30,
+            "op": "hook",
+            "name": "gun_draw"
+          },
+          {
+            "at": 60,
+            "op": "hook",
+            "name": "gun_aim"
+          },
+          {
+            "at": 210,
+            "op": "hook",
+            "name": "gun_unaim"
+          },
+          {
+            "at": 225,
+            "op": "hook",
+            "name": "gun_reload"
+          },
+          {
+            "at": 350,
+            "op": "hook",
+            "name": "gun_inspect"
+          }
+        ],
+        "verify": "gun",
+        "expectRendered": [
+          "minecraft:ravager"
+        ]
+      },
+      {
+        "id": "m4a1_ads",
+        "ticks": 420,
+        "anchor": true,
+        "pitch": 3,
+        "shoot": true,
+        "actions": [
+          {
+            "at": 2,
+            "command": "weather clear"
+          },
+          {
+            "at": 2,
+            "command": "time set day"
+          },
+          {
+            "at": 3,
+            "command": "summon minecraft:ravager 0 200 4 {NoAI:1b,Tags:[\"compat_fixture\"]}"
+          },
+          {
+            "at": 5,
+            "op": "hook",
+            "name": "gun_equip",
+            "gun": "tacz:m4a1",
+            "scope": "tacz:scope_acog_ta31"
+          }
+        ],
+        "client": [
+          {
+            "at": 30,
+            "op": "hook",
+            "name": "gun_draw"
+          },
+          {
+            "at": 60,
+            "op": "hook",
+            "name": "gun_aim"
+          },
+          {
+            "at": 210,
+            "op": "hook",
+            "name": "gun_unaim"
+          },
+          {
+            "at": 225,
+            "op": "hook",
+            "name": "gun_reload"
+          },
+          {
+            "at": 350,
+            "op": "hook",
+            "name": "gun_inspect"
+          }
+        ],
+        "verify": "gun",
+        "expectRendered": [
+          "minecraft:ravager"
+        ]
+      }
+    ]
+  },
+  "cobblemon": {
+    "scenes": [
+      {
+        "id": "level100_alpha_models",
+        "ticks": 300,
+        "anchor": true,
+        "pitch": 0,
+        "actions": [
+          {
+            "at": 2,
+            "command": "weather clear"
+          },
+          {
+            "at": 2,
+            "command": "time set day"
+          },
+          {
+            "at": 5,
+            "op": "hook",
+            "name": "pokemon_models"
+          }
+        ],
+        "verify": "cobblemon_models",
+        "expectRendered": [
+          "cobblemon:pokemon"
+        ]
+      },
+      {
+        "id": "level100_alpha_pve_battle",
+        "ticks": 1000,
+        "anchor": false,
+        "actions": [
+          {
+            "at": 5,
+            "op": "hook",
+            "name": "pokemon_battle"
+          },
+          {
+            "at": 90,
+            "command": "tp @s -5 204 -11 -20 13"
+          }
+        ],
+        "verify": "cobblemon_battle",
+        "expectRendered": [
+          "cobblemon:pokemon"
+        ]
+      }
+    ]
+  },
+  "eternal_starlight": {
+    "scenes": [
+      {
+        "id": "starlight_golem_arena_combat",
+        "ticks": 1100,
+        "anchor": true,
+        "actions": [
+          {
+            "at": 5,
+            "op": "hook",
+            "name": "eternal_boss",
+            "boss": "starlight_golem",
+            "template": "eternal_starlight:golem_forge/room/boss"
+          },
+          {
+            "at": 500,
+            "op": "hook",
+            "name": "boss_weaken"
+          },
+          {
+            "at": 700,
+            "op": "hook",
+            "name": "boss_weaken"
+          }
+        ],
+        "verify": "boss",
+        "expectRendered": [
+          "eternal_starlight:starlight_golem"
+        ]
+      },
+      {
+        "id": "permafrost_arena_combat",
+        "ticks": 1100,
+        "anchor": true,
+        "actions": [
+          {
+            "at": 5,
+            "op": "hook",
+            "name": "eternal_boss",
+            "boss": "permafrost",
+            "template": "eternal_starlight:golem_forge/room/permafrost"
+          },
+          {
+            "at": 500,
+            "op": "hook",
+            "name": "boss_weaken"
+          },
+          {
+            "at": 700,
+            "op": "hook",
+            "name": "boss_weaken"
+          }
+        ],
+        "verify": "boss",
+        "expectRendered": [
+          "eternal_starlight:permafrost"
+        ]
+      },
+      {
+        "id": "lunar_monstrosity_arena_combat",
+        "ticks": 1100,
+        "anchor": true,
+        "actions": [
+          {
+            "at": 5,
+            "op": "hook",
+            "name": "eternal_boss",
+            "boss": "lunar_monstrosity"
+          },
+          {
+            "at": 500,
+            "op": "hook",
+            "name": "boss_weaken"
+          },
+          {
+            "at": 700,
+            "op": "hook",
+            "name": "boss_weaken"
+          }
+        ],
+        "verify": "boss",
+        "expectRendered": [
+          "eternal_starlight:lunar_monstrosity"
+        ]
+      }
+    ]
+  },
+  "confluence": {
+    "scenes": [
+      {
+        "id": "functional_dungeon_altar",
+        "ticks": 400,
+        "anchor": true,
+        "actions": [
+          {
+            "at": 5,
+            "op": "hook",
+            "name": "confluence_altar"
+          },
+          {
+            "at": 80,
+            "op": "hook",
+            "name": "altar_use"
+          }
+        ],
+        "verify": "boss"
+      },
+      {
+        "id": "destroyer_device",
+        "ticks": 1200,
+        "anchor": true,
+        "actions": [
+          {
+            "at": 5,
+            "op": "hook",
+            "name": "confluence_boss",
+            "bosses": [
+              "confluence:the_destroyer"
+            ],
+            "device": "confluence:earthshaker_device"
+          },
+          {
+            "at": 700,
+            "op": "hook",
+            "name": "boss_weaken"
+          }
+        ],
+        "verify": "boss",
+        "expectRendered": [
+          "confluence:the_destroyer"
+        ]
+      },
+      {
+        "id": "twins_lighthouse",
+        "ticks": 1200,
+        "anchor": true,
+        "actions": [
+          {
+            "at": 5,
+            "op": "hook",
+            "name": "confluence_boss",
+            "bosses": [
+              "confluence:retinazer",
+              "confluence:spazmatism"
+            ],
+            "device": "confluence:dual_flash_lighthouse"
+          },
+          {
+            "at": 700,
+            "op": "hook",
+            "name": "boss_weaken"
+          }
+        ],
+        "verify": "boss",
+        "expectRendered": [
+          "confluence:retinazer",
+          "confluence:spazmatism"
+        ]
+      },
+      {
+        "id": "skeletron_prime",
+        "ticks": 1000,
+        "anchor": true,
+        "actions": [
+          {
+            "at": 5,
+            "op": "hook",
+            "name": "confluence_boss",
+            "bosses": [
+              "confluence:skeletron_prime"
+            ]
+          },
+          {
+            "at": 700,
+            "op": "hook",
+            "name": "boss_weaken"
+          }
+        ],
+        "verify": "boss",
+        "expectRendered": [
+          "confluence:skeletron_prime"
+        ]
+      },
+      {
+        "id": "lunatic_cultist_ritual",
+        "ticks": 1800,
+        "anchor": true,
+        "actions": [
+          {
+            "at": 5,
+            "op": "hook",
+            "name": "confluence_boss",
+            "bosses": [
+              "confluence:lunatic_cultist"
+            ]
+          },
+          {
+            "at": 700,
+            "op": "hook",
+            "name": "boss_weaken"
+          }
+        ],
+        "verify": "boss",
+        "expectRendered": [
+          "confluence:lunatic_cultist"
+        ]
+      }
+    ]
+  },
+  "oritech": {
+    "scenes": [
+      {
+        "id": "running_multilayer_reactor_gui",
+        "ticks": 500,
+        "anchor": true,
+        "actions": [
+          {
+            "at": 5,
+            "op": "hook",
+            "name": "oritech_build",
+            "machine": "reactor"
+          },
+          {
+            "at": 180,
+            "op": "hook",
+            "name": "oritech_gui"
+          },
+          {
+            "at": 340,
+            "op": "hook",
+            "name": "oritech_close"
+          }
+        ],
+        "verify": "oritech"
+      },
+      {
+        "id": "octagonal_accelerator_gui",
+        "ticks": 1400,
+        "anchor": true,
+        "actions": [
+          {
+            "at": 5,
+            "op": "hook",
+            "name": "oritech_build",
+            "machine": "accelerator"
+          },
+          {
+            "at": 1100,
+            "op": "hook",
+            "name": "oritech_gui"
+          },
+          {
+            "at": 1260,
+            "op": "hook",
+            "name": "oritech_close"
+          }
+        ],
+        "verify": "oritech"
+      },
+      {
+        "id": "soul_enchanter_vanilla_wither_structure",
+        "ticks": 1400,
+        "anchor": true,
+        "actions": [
+          {
+            "at": 5,
+            "op": "hook",
+            "name": "oritech_build",
+            "machine": "arcane"
+          },
+          {
+            "at": 380,
+            "op": "hook",
+            "name": "oritech_enchant"
+          },
+          {
+            "at": 490,
+            "op": "hook",
+            "name": "oritech_gui"
+          },
+          {
+            "at": 650,
+            "op": "hook",
+            "name": "oritech_close"
+          },
+          {
+            "at": 680,
+            "op": "hook",
+            "name": "oritech_wither"
+          }
+        ],
+        "verify": "oritech",
+        "expectRendered": [
+          "minecraft:wither"
+        ]
+      }
+    ]
+  },
+  "combined": {
+    "scenes": [
+      {
+        "id": "simultaneous_prime_reactor_pokemon_scoped_gun_rain",
+        "ticks": 1100,
+        "anchor": true,
+        "shoot": true,
+        "actions": [
+          {
+            "at": 5,
+            "op": "hook",
+            "name": "confluence_boss",
+            "bosses": [
+              "confluence:skeletron_prime"
+            ]
+          },
+          {
+            "at": 10,
+            "op": "hook",
+            "name": "oritech_build",
+            "machine": "reactor"
+          },
+          {
+            "at": 20,
+            "op": "hook",
+            "name": "pokemon_models"
+          },
+          {
+            "at": 30,
+            "op": "hook",
+            "name": "gun_equip",
+            "gun": "tacz:m4a1",
+            "scope": "tacz:scope_acog_ta31"
+          },
+          {
+            "at": 35,
+            "op": "hook",
+            "name": "combined_enable"
+          },
+          {
+            "at": 40,
+            "command": "fillbiome -32 192 -32 32 224 32 minecraft:plains"
+          },
+          {
+            "at": 40,
+            "command": "weather rain 1000000"
+          },
+          {
+            "at": 450,
+            "op": "hook",
+            "name": "oritech_gui"
+          },
+          {
+            "at": 610,
+            "op": "hook",
+            "name": "oritech_close"
+          },
+          {
+            "at": 700,
+            "op": "hook",
+            "name": "boss_weaken"
+          }
+        ],
+        "client": [
+          {
+            "at": 45,
+            "op": "hook",
+            "name": "gun_draw"
+          },
+          {
+            "at": 65,
+            "op": "hook",
+            "name": "gun_aim"
+          },
+          {
+            "at": 210,
+            "op": "hook",
+            "name": "gun_unaim"
+          },
+          {
+            "at": 225,
+            "op": "hook",
+            "name": "gun_reload"
+          },
+          {
+            "at": 320,
+            "op": "hook",
+            "name": "gun_inspect"
+          }
+        ],
+        "verify": "combined",
+        "expectRendered": [
+          "confluence:skeletron_prime",
+          "cobblemon:pokemon"
+        ],
+        "minParticles": 10
+      }
+    ]
+  }
+}
