@@ -1,5 +1,6 @@
 package com.haikalat.host.mixin.client;
 
+import com.haikalat.host.client.HostRenderSupport;
 import com.haikalat.host.client.CloudMeshCulling;
 import com.llamalad7.mixinextras.injector.wrapoperation.Operation;
 import com.llamalad7.mixinextras.injector.wrapoperation.WrapOperation;
@@ -26,7 +27,7 @@ abstract class CloudRendererMixin {
 
     @WrapOperation(method = "renderClouds", at = @At(value = "INVOKE", target = "Lcom/mojang/blaze3d/vertex/VertexBuffer;upload(Lcom/mojang/blaze3d/vertex/MeshData;)V"))
     private void haikalathost$captureCloudBounds(VertexBuffer buffer, MeshData mesh, Operation<Void> original) {
-        haikalathost$cloudCulling.captureBounds(buffer, mesh);
+        if (HostRenderSupport.isEnabled()) haikalathost$cloudCulling.captureBounds(buffer, mesh);
         original.call(buffer, mesh);
     }
 
@@ -36,7 +37,7 @@ abstract class CloudRendererMixin {
                                                @Local(argsOnly = true) PoseStack pose,
                                                @Local(argsOnly = true, ordinal = 1) Matrix4f projection,
                                                @Share("cloudOutside") LocalBooleanRef outside) {
-        boolean culled = haikalathost$cloudCulling.isOutside(buffer, pose.last().pose(), projection);
+        boolean culled = HostRenderSupport.isEnabled() && haikalathost$cloudCulling.isOutside(buffer, pose.last().pose(), projection);
         outside.set(culled);
         if (culled) {
             BufferUploader.invalidate();

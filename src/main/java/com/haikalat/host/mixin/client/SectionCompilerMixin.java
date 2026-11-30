@@ -1,5 +1,6 @@
 package com.haikalat.host.mixin.client;
 
+import com.haikalat.host.client.HostRenderSupport;
 import com.haikalat.host.client.TerrainFaceRanges;
 import com.haikalat.host.client.TerrainMeshAccess;
 import net.minecraft.client.renderer.RenderType;
@@ -15,7 +16,7 @@ abstract class SectionCompilerMixin {
             + "Lcom/mojang/blaze3d/vertex/VertexSorting;Lnet/minecraft/client/renderer/SectionBufferBuilderPack;"
             + "Ljava/util/List;)Lnet/minecraft/client/renderer/chunk/SectionCompiler$Results;", at = @At("RETURN"))
     private void haikalathost$bakeFaceRanges(CallbackInfoReturnable<SectionCompiler.Results> ci) {
-        if (!TerrainFaceRanges.ENABLED) return;
+        if (!TerrainFaceRanges.ENABLED || !HostRenderSupport.isEnabled()) return;
         for (var entry : ci.getReturnValue().renderedLayers.entrySet()) {
             RenderType type = entry.getKey();
             if (type == RenderType.solid() || type == RenderType.cutout() || type == RenderType.cutoutMipped()) {

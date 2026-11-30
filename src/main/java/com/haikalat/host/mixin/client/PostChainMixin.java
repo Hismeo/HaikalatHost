@@ -1,5 +1,6 @@
 package com.haikalat.host.mixin.client;
 
+import com.haikalat.host.client.HostRenderSupport;
 import com.haikalat.host.client.PostPipeline;
 import com.mojang.blaze3d.pipeline.RenderTarget;
 import com.mojang.blaze3d.systems.RenderSystem;
@@ -28,6 +29,7 @@ abstract class PostChainMixin {
 
     @Inject(method = "process", at = @At("HEAD"), cancellable = true)
     private void haikalathost$process(float partialTicks, CallbackInfo ci) {
+        if (!HostRenderSupport.isEnabled()) return;
         RenderSystem.assertOnRenderThread();
         time += partialTicks;
         while (time > 20.0F) {

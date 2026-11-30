@@ -1,5 +1,6 @@
 package com.haikalat.host.mixin.client;
 
+import com.haikalat.host.client.HostRenderSupport;
 import com.haikalat.host.client.TerrainMultiDraw;
 import com.llamalad7.mixinextras.injector.wrapoperation.Operation;
 import com.llamalad7.mixinextras.injector.wrapoperation.WrapOperation;
@@ -31,7 +32,7 @@ abstract class ShaderInstanceMixin {
                                                               String sourcePack, GlslPreprocessor preprocessor,
                                                               Operation<Program> original,
                                                               @Local(argsOnly = true) ResourceProvider resources) throws IOException {
-        InputStream source = type == Program.Type.VERTEX
+        InputStream source = HostRenderSupport.isEnabled() && type == Program.Type.VERTEX
                 ? TerrainMultiDraw.patchStockTerrain(name, sourcePack, input, resources) : input;
         return original.call(type, name, source, sourcePack, preprocessor);
     }
@@ -41,7 +42,12 @@ abstract class ShaderInstanceMixin {
     private void haikalathost$registerStockTerrain(ResourceProvider resources, ResourceLocation location,
                                                   VertexFormat format, CallbackInfo ci) {
         ShaderInstance shader = (ShaderInstance) (Object) this;
-        TerrainMultiDraw.registerStockShader(shader, resources, shader.getName());
+        if (HostRenderSupport.isEnabled()) TerrainMultiDraw.registerStockShader(shader, resources, shader.getName());
+    }
+
+    @Inject(method = "updateLocations", at = @At("RETURN"))
+    private void haikalathost$refreshTerrainBindings(CallbackInfo ci) {
+        if (HostRenderSupport.isEnabled()) TerrainMultiDraw.refreshStockShader((ShaderInstance) (Object) this);
     }
 
     @WrapOperation(method = "apply", at = @At(value = "INVOKE",
@@ -49,6 +55,6 @@ abstract class ShaderInstanceMixin {
     private int haikalathost$useLinkedSamplerLocation(int program, CharSequence name, Operation<Integer> original,
                                                      @Local(ordinal = 1) int samplerIndex) {
         // Minecraft resolves these locations when it links each shader, including after reload.
-        return samplerLocations.get(samplerIndex);
+        return HostRenderSupport.isEnabled() ? samplerLocations.get(samplerIndex) : original.call(program, name);
     }
 }

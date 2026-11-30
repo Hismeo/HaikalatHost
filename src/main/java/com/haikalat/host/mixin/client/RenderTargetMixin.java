@@ -1,7 +1,7 @@
 package com.haikalat.host.mixin.client;
 
+import com.haikalat.host.client.HostRenderSupport;
 import com.haikalat.host.client.Blaze3dCommands;
-import com.kaleblangley.haikalat.backend.GlCapabilityContract;
 import com.kaleblangley.haikalat.backend.framebuffer.Framebuffer;
 import com.kaleblangley.haikalat.backend.framebuffer.FramebufferDescriptor;
 import com.mojang.blaze3d.pipeline.RenderTarget;
@@ -40,12 +40,12 @@ abstract class RenderTargetMixin {
 
     @Inject(method = "createBuffers", at = @At("HEAD"), cancellable = true)
     private void haikalathost$createBuffers(int width, int height, boolean clearError, CallbackInfo ci) {
+        if (!HostRenderSupport.isEnabled()) return;
         RenderSystem.assertOnRenderThreadOrInit();
         int limit = RenderSystem.maxSupportedTextureSize();
         if (width <= 0 || height <= 0 || width > limit || height > limit) {
             throw new IllegalArgumentException("Render target size outside GL limits: " + width + "x" + height);
         }
-        GlCapabilityContract.requireCurrent();
         var depth = FramebufferDescriptor.DepthAttachment.none();
         if (useDepth) {
             depth = isStencilEnabled() ? new FramebufferDescriptor.DepthAttachment(
@@ -89,6 +89,7 @@ abstract class RenderTargetMixin {
 
     @Inject(method = "copyDepthFrom", at = @At("HEAD"), cancellable = true)
     private void haikalathost$copyDepthFrom(RenderTarget other, CallbackInfo ci) {
+        if (haikalathost$framebuffer == null) return;
         Blaze3dCommands.copyDepth(other.frameBufferId, frameBufferId, other.width, other.height, width, height);
         ci.cancel();
     }

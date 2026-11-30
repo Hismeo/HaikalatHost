@@ -1,5 +1,6 @@
 package com.haikalat.host.mixin.client;
 
+import com.haikalat.host.client.HostRenderSupport;
 import com.haikalat.host.client.CubicColorSampler;
 import com.llamalad7.mixinextras.injector.wrapmethod.WrapMethod;
 import com.llamalad7.mixinextras.injector.wrapoperation.Operation;
@@ -11,6 +12,6 @@ import org.spongepowered.asm.mixin.Mixin;
 abstract class CubicSamplerMixin {
     @WrapMethod(method = "gaussianSampleVec3")
     private static Vec3 haikalathost$sampleColor(Vec3 position, CubicSampler.Vec3Fetcher fetcher, Operation<Vec3> original) {
-        return CubicColorSampler.sample(position, fetcher);
+        return HostRenderSupport.isEnabled() ? CubicColorSampler.sample(position, fetcher) : original.call(position, fetcher);
     }
 }

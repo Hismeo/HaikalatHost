@@ -1,5 +1,6 @@
 package com.haikalat.host.mixin.client;
 
+import com.haikalat.host.client.HostRenderSupport;
 import com.mojang.blaze3d.pipeline.MainTarget;
 import com.mojang.blaze3d.pipeline.RenderTarget;
 import com.mojang.blaze3d.systems.RenderSystem;
@@ -13,6 +14,7 @@ import org.spongepowered.asm.mixin.injection.callback.CallbackInfo;
 abstract class MainTargetMixin {
     @Inject(method = "createFrameBuffer", at = @At("HEAD"), cancellable = true)
     private void haikalathost$createMainTarget(int width, int height, CallbackInfo ci) {
+        if (!HostRenderSupport.initializeMainTarget()) return;
         int limit = RenderSystem.maxSupportedTextureSize();
         if (width <= 0 || height <= 0 || width > limit || height > limit) {
             width = MainTarget.DEFAULT_WIDTH;

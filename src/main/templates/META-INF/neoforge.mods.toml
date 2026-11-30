@@ -21,5 +21,13 @@ versionRange="[${minecraft_version}]"
 ordering="NONE"
 side="BOTH"
 
+[[dependencies.${mod_id}]]
+modId="sodium"
+type="incompatible"
+versionRange="[0,)"
+ordering="NONE"
+side="CLIENT"
+reason="Haikalat Host and Sodium replace the same terrain rendering pipeline. Install only one."
+
 [[mixins]]
 config="haikalathost.mixins.json"

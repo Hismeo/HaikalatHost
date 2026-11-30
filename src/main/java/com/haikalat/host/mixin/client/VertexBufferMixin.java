@@ -1,6 +1,7 @@
 package com.haikalat.host.mixin.client;
 
 import com.haikalat.host.client.CloudMeshCulling;
+import com.haikalat.host.client.HostRenderSupport;
 import com.haikalat.host.client.TerrainDrawBatch;
 import com.haikalat.host.client.TerrainMeshAccess;
 import com.haikalat.host.client.TerrainVertexBufferAccess;
@@ -11,6 +12,7 @@ import com.llamalad7.mixinextras.injector.wrapoperation.WrapOperation;
 import com.llamalad7.mixinextras.sugar.Local;
 import com.kaleblangley.haikalat.backend.buffer.GlBuffer;
 import com.kaleblangley.haikalat.backend.vertex.VertexArray;
+import com.mojang.blaze3d.platform.GlStateManager;
 import com.mojang.blaze3d.systems.RenderSystem;
 import com.mojang.blaze3d.vertex.DefaultVertexFormat;
 import com.mojang.blaze3d.vertex.MeshData;
@@ -82,18 +84,21 @@ abstract class VertexBufferMixin implements TerrainVertexBufferAccess {
 
     @Redirect(method = "<init>", at = @At(value = "INVOKE", target = "Lcom/mojang/blaze3d/platform/GlStateManager;_glGenBuffers()I", ordinal = 0))
     private int haikalathost$allocateVertices(VertexBuffer.Usage usage) {
+        if (!HostRenderSupport.isEnabled()) return GlStateManager._glGenBuffers();
         haikalathost$vertices = GlBuffer.arrayBuffer(haikalathost$usage(usage));
         return haikalathost$vertices.id();
     }
 
     @Redirect(method = "<init>", at = @At(value = "INVOKE", target = "Lcom/mojang/blaze3d/platform/GlStateManager;_glGenBuffers()I", ordinal = 1))
     private int haikalathost$allocateIndices(VertexBuffer.Usage usage) {
+        if (!HostRenderSupport.isEnabled()) return GlStateManager._glGenBuffers();
         haikalathost$indices = GlBuffer.elementArrayBuffer(haikalathost$usage(usage));
         return haikalathost$indices.id();
     }
 
     @Redirect(method = "<init>", at = @At(value = "INVOKE", target = "Lcom/mojang/blaze3d/platform/GlStateManager;_glGenVertexArrays()I"))
     private int haikalathost$allocateLayout() {
+        if (!HostRenderSupport.isEnabled()) return GlStateManager._glGenVertexArrays();
         haikalathost$vertexArray = new VertexArray();
         return haikalathost$vertexArray.id();
     }
@@ -102,6 +107,10 @@ abstract class VertexBufferMixin implements TerrainVertexBufferAccess {
             target = "Lcom/mojang/blaze3d/systems/RenderSystem;glBufferData(ILjava/nio/ByteBuffer;I)V"))
     private void haikalathost$uploadVertices(int target, ByteBuffer vertices, int bufferUsage, Operation<Void> original,
                                             @Local(argsOnly = true) MeshData.DrawState state) {
+        if (!HostRenderSupport.isEnabled()) {
+            original.call(target, vertices, bufferUsage);
+            return;
+        }
         TerrainMultiDraw.invalidate(vertexBufferId);
         original.call(target, vertices, bufferUsage);
         if (usage == VertexBuffer.Usage.STATIC && state.format() == DefaultVertexFormat.BLOCK
@@ -119,30 +128,37 @@ abstract class VertexBufferMixin implements TerrainVertexBufferAccess {
         }
     }
 
-    @Redirect(method = {
+    @WrapOperation(method = {
             "uploadIndexBuffer(Lcom/mojang/blaze3d/vertex/ByteBufferBuilder$Result;)V",
             "uploadIndexBuffer(Lcom/mojang/blaze3d/vertex/MeshData$DrawState;Ljava/nio/ByteBuffer;)Lcom/mojang/blaze3d/systems/RenderSystem$AutoStorageIndexBuffer;"
     }, at = @At(value = "INVOKE", target = "Lcom/mojang/blaze3d/systems/RenderSystem;glBufferData(ILjava/nio/ByteBuffer;I)V"), require = 2)
-    private void haikalathost$uploadIndices(int target, ByteBuffer indices, int usage) {
-        TerrainMultiDraw.invalidateIndices(indexBufferId);
-        haikalathost$indices.upload(indices);
+    private void haikalathost$uploadIndices(int target, ByteBuffer indices, int usage, Operation<Void> original) {
+        if (HostRenderSupport.isEnabled()) TerrainMultiDraw.invalidateIndices(indexBufferId);
+        original.call(target, indices, usage);
     }
 
     @Redirect(method = "close", at = @At(value = "INVOKE", target = "Lcom/mojang/blaze3d/systems/RenderSystem;glDeleteBuffers(I)V", ordinal = 0))
     private void haikalathost$releaseVertices(int id) {
-        TerrainMultiDraw.invalidate(id);
-        haikalathost$vertices.close();
+        if (HostRenderSupport.isEnabled()) {
+            TerrainMultiDraw.invalidate(id);
+        }
+        if (haikalathost$vertices == null) RenderSystem.glDeleteBuffers(id);
+        else haikalathost$vertices.close();
     }
 
     @Redirect(method = "close", at = @At(value = "INVOKE", target = "Lcom/mojang/blaze3d/systems/RenderSystem;glDeleteBuffers(I)V", ordinal = 1))
     private void haikalathost$releaseIndices(int id) {
-        TerrainMultiDraw.invalidateIndices(id);
-        haikalathost$indices.close();
+        if (HostRenderSupport.isEnabled()) {
+            TerrainMultiDraw.invalidateIndices(id);
+        }
+        if (haikalathost$indices == null) RenderSystem.glDeleteBuffers(id);
+        else haikalathost$indices.close();
     }
 
     @Redirect(method = "close", at = @At(value = "INVOKE", target = "Lcom/mojang/blaze3d/systems/RenderSystem;glDeleteVertexArrays(I)V"))
     private void haikalathost$releaseLayout(int id) {
-        haikalathost$vertexArray.close();
+        if (haikalathost$vertexArray == null) RenderSystem.glDeleteVertexArrays(id);
+        else haikalathost$vertexArray.close();
     }
 
     @Unique

@@ -1,5 +1,6 @@
 package com.haikalat.host.mixin.client;
 
+import com.haikalat.host.client.HostRenderSupport;
 import com.haikalat.host.client.TerrainLayerMask;
 import com.haikalat.host.client.TerrainSectionAccess;
 import com.haikalat.host.client.TerrainVertexBufferAccess;
@@ -29,12 +30,12 @@ abstract class RenderSectionMixin implements TerrainSectionAccess {
     @Inject(method = "setOrigin", at = @At("RETURN"))
     private void haikalathost$refreshSectionPos(int x, int y, int z, CallbackInfo ci) {
         // ViewArea calls setOrigin when it reuses a render section at another position.
-        haikalathost$sectionPos = SectionPos.of(origin);
+        if (HostRenderSupport.isEnabled()) haikalathost$sectionPos = SectionPos.of(origin);
     }
 
     @Inject(method = "setCompiled", at = @At("HEAD"))
     private void haikalathost$publishMask(CompiledSection compiled, CallbackInfo ci) {
-        ((TerrainLayerMask) compiled).haikalathost$publishLayerMask();
+        if (HostRenderSupport.isEnabled()) ((TerrainLayerMask) compiled).haikalathost$publishLayerMask();
     }
 
     @Inject(method = "reset", at = @At("RETURN"))

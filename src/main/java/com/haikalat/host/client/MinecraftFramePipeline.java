@@ -56,7 +56,9 @@ public final class MinecraftFramePipeline implements AutoCloseable {
     }
 
     private void drawFrame() {
-        gameRenderer.render(deltaTracker, renderLevel);
+        try (var frame = FrameMatrices.enter()) {
+            gameRenderer.render(deltaTracker, renderLevel);
+        }
     }
 
     @Override

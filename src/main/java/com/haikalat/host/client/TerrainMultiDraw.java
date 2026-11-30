@@ -144,7 +144,8 @@ public final class TerrainMultiDraw {
     }
 
     static ShaderBinding shader(ShaderInstance shader) {
-        return SHADERS.get(shader);
+        ShaderBinding binding = SHADERS.get(shader);
+        return binding != null && binding.program() == shader.getId() ? binding : null;
     }
 
     public static void registerStockShader(ShaderInstance shader, ResourceProvider resources, String stockName) {
@@ -156,14 +157,27 @@ public final class TerrainMultiDraw {
             return;
         }
         // A fragment can also read ChunkOffset. Only known stock programs can use the per-instance offset.
-        int enabled = GL20C.glGetUniformLocation(shader.getId(), BATCH_UNIFORM);
-        int attribute = GL20C.glGetAttribLocation(shader.getId(), OFFSET_ATTRIBUTE);
-        if (enabled >= 0 && attribute >= DefaultVertexFormat.BLOCK.getElements().size()) {
-            boolean instancing = TerrainInstanceBatch.ENABLED
-                    && GL20C.glGetAttribLocation(shader.getId(), INSTANCE_TRANSLATION) == TerrainInstanceBatch.TRANSLATION_ATTRIBUTE
-                    && GL20C.glGetAttribLocation(shader.getId(), INSTANCE_LIGHTMAP) == TerrainInstanceBatch.LIGHTMAP_ATTRIBUTE;
-            SHADERS.put(shader, new ShaderBinding(enabled, attribute, instancing));
+        SHADERS.put(shader, linkBinding(shader.getId()));
+    }
+
+    public static void refreshStockShader(ShaderInstance shader) {
+        // Render mods can replace or relink the program on an existing ShaderInstance.
+        // A null binding keeps the shader eligible when a later variant restores the batching inputs.
+        if (SHADERS.containsKey(shader)) {
+            SHADERS.put(shader, linkBinding(shader.getId()));
         }
+    }
+
+    private static ShaderBinding linkBinding(int program) {
+        int enabled = GL20C.glGetUniformLocation(program, BATCH_UNIFORM);
+        int attribute = GL20C.glGetAttribLocation(program, OFFSET_ATTRIBUTE);
+        if (enabled < 0 || attribute < DefaultVertexFormat.BLOCK.getElements().size()) {
+            return null;
+        }
+        boolean instancing = TerrainInstanceBatch.ENABLED
+                && GL20C.glGetAttribLocation(program, INSTANCE_TRANSLATION) == TerrainInstanceBatch.TRANSLATION_ATTRIBUTE
+                && GL20C.glGetAttribLocation(program, INSTANCE_LIGHTMAP) == TerrainInstanceBatch.LIGHTMAP_ATTRIBUTE;
+        return new ShaderBinding(program, enabled, attribute, instancing);
     }
 
     private static ResourceLocation coreResource(String name, String extension) {
@@ -599,6 +613,6 @@ public final class TerrainMultiDraw {
         }
     }
 
-    record ShaderBinding(int enabledUniform, int offsetAttribute, boolean instancing) {}
+    record ShaderBinding(int program, int enabledUniform, int offsetAttribute, boolean instancing) {}
 
 }

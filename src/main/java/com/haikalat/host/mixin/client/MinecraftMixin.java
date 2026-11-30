@@ -1,5 +1,6 @@
 package com.haikalat.host.mixin.client;
 
+import com.haikalat.host.client.HostRenderSupport;
 import com.haikalat.host.client.FramePresentation;
 import com.haikalat.host.client.MinecraftFramePipeline;
 import com.haikalat.host.client.PostPipeline;
@@ -21,6 +22,10 @@ abstract class MinecraftMixin {
 
     @Redirect(method = "runTick", at = @At(value = "INVOKE", target = "Lnet/minecraft/client/renderer/GameRenderer;render(Lnet/minecraft/client/DeltaTracker;Z)V"))
     private void haikalathost$renderFrame(GameRenderer renderer, DeltaTracker delta, boolean world) {
+        if (!HostRenderSupport.isEnabled()) {
+            renderer.render(delta, world);
+            return;
+        }
         if (haikalathost$pipeline == null) {
             haikalathost$pipeline = new MinecraftFramePipeline();
         }
@@ -30,6 +35,10 @@ abstract class MinecraftMixin {
 
     @Redirect(method = "runTick", at = @At(value = "INVOKE", target = "Lcom/mojang/blaze3d/pipeline/RenderTarget;blitToScreen(II)V"))
     private void haikalathost$presentFrame(RenderTarget source, int width, int height) {
+        if (!HostRenderSupport.isEnabled()) {
+            source.blitToScreen(width, height);
+            return;
+        }
         Minecraft game = (Minecraft) (Object) this;
         FramePresentation.blit(source, width, height, game.gameRenderer.blitShader);
     }
@@ -37,6 +46,7 @@ abstract class MinecraftMixin {
     @Redirect(method = "close", at = @At(value = "INVOKE", target = "Lcom/mojang/blaze3d/platform/Window;close()V"), require = 1, allow = 2)
     private void haikalathost$closeWindow(Window window) {
         try {
+            if (!HostRenderSupport.isEnabled()) return;
             if (haikalathost$pipeline != null) {
                 haikalathost$pipeline.close();
                 haikalathost$pipeline = null;
