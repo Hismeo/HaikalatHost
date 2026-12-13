@@ -1,0 +1,106 @@
+import java.util.zip.ZipFile
+
+final String coreVersion = '0.29.2'
+final String coreRevision = 'a86a5bce524dba2d5c9d5596f0bdacba0bc14933'
+final File coreJar = file(providers.gradleProperty('haikalatJar')
+        .getOrElse("../learnopengl/build/libs/haikalat-${coreVersion}.jar"))
+
+final def verifyHaikalat = tasks.register('verifyHaikalat') {
+    group = 'verification'
+    description = 'Verify the embedded Haikalat version, revision and required resources.'
+    inputs.property('corePath', coreJar.absolutePath)
+    inputs.files(fileTree(coreJar.parentFile) { include coreJar.name })
+    doLast {
+        if (!coreJar.isFile()) {
+            throw new GradleException("Missing $coreJar. Build v$coreVersion in learnopengl or set -PhaikalatJar=<file>.")
+        }
+        new ZipFile(coreJar).withCloseable { zip ->
+            def metadata = new Properties()
+            def stamp = zip.getEntry('haikalat-build.properties')
+            if (stamp != null) zip.getInputStream(stamp).withCloseable { metadata.load(it) }
+            if (metadata.engineVersion != coreVersion || metadata.buildRevision != coreRevision) {
+                throw new GradleException("Expected Haikalat $coreVersion ($coreRevision) in $coreJar, found $metadata")
+            }
+            def service = 'META-INF/services/com.kaleblangley.haikalat.core.command.CommandPlayback'
+            if (zip.getEntry('META-INF/LICENSE') == null || zip.getEntry(service) == null) {
+                throw new GradleException("Haikalat JAR is missing its license or CommandPlayback provider: $coreJar")
+            }
+            def hostLibraries = ['it/unimi/dsi/fastutil/', 'org/lwjgl/', 'org/joml/']
+            if (zip.entries().any { entry -> hostLibraries.any { entry.name.startsWith(it) } }) {
+                throw new GradleException("Haikalat must be the thin JAR. Minecraft provides platform libraries: $coreJar")
+            }
+        }
+    }
+}
+
+dependencies { compileOnly files(coreJar) }
+tasks.named('compileJava') { dependsOn verifyHaikalat }
+
+// Core is part of the mod's transforming module in both ModDev and the production JAR.
+// This also keeps its own ServiceLoader provider and resources together with its consumer.
+tasks.named('processResources', ProcessResources) {
+    dependsOn verifyHaikalat
+    from(zipTree(coreJar)) {
+        exclude 'META-INF/MANIFEST.MF', 'META-INF/*.SF', 'META-INF/*.RSA', 'META-INF/*.DSA'
+        rename { name -> name == 'LICENSE' ? 'LICENSE-haikalat' : name }
+    }
+}
+
+final File surface = file('gradle/haikalat-api.allowlist')
+final File apiDir = file(providers.gradleProperty('haikalatApiDir')
+        .getOrElse('../learnopengl/docs/architecture/public-api'))
+final def upstream = fileTree(apiDir) { include '*.allowlist'; exclude 'stable-baseline.allowlist' }
+final def hostArtifact = tasks.named('jar', Jar).flatMap { it.archiveFile }
+final def verifyHostArtifact = tasks.register('verifyHostArtifact') {
+    group = 'verification'
+    description = 'Verify public Core linkage and isolation of the production mod JAR.'
+    inputs.file(hostArtifact)
+    inputs.file(surface)
+    inputs.files(upstream)
+    doLast {
+        def allowed = surface.readLines('UTF-8').findAll { it && !it.startsWith('#') } as Set
+        if (!allowed.every { it ==~ /(?:stable|advanced) com\.kaleblangley\.haikalat\.[\w.]+/ }) {
+            throw new GradleException("Only stable and advanced Core types are allowed in $surface")
+        }
+        if (!upstream.isEmpty()) {
+            def published = upstream.files.collectMany { it.readLines('UTF-8') } as Set
+            def unknown = allowed - published
+            if (unknown) throw new GradleException("Core API classifications do not match $apiDir: $unknown")
+        }
+        def types = allowed.collect { it.split(' ')[1] } as Set
+        new ZipFile(hostArtifact.get().asFile).withCloseable { zip ->
+            def entries = zip.entries().toList()
+            def names = entries.collect { it.name } as Set
+            if (entries.size() != names.size()) throw new GradleException('Duplicate mod archive entries')
+            def service = 'META-INF/services/com.kaleblangley.haikalat.core.command.CommandPlayback'
+            def required = [service, 'META-INF/LICENSE-haikalat', 'haikalat-build.properties',
+                            'META-INF/neoforge.mods.toml', 'haikalathost.mixins.json',
+                            'com/haikalat/host/HaikalatHost.class']
+            if (!names.containsAll(required)) throw new GradleException("Missing mod files: ${required - names}")
+            def providers = zip.getInputStream(zip.getEntry(service)).withCloseable { it.readLines('UTF-8') }
+                    .collect { it.split('#', 2)[0].trim() }.findAll { it }
+            if (!providers || !providers.every { names.contains(it.replace('.', '/') + '.class') }) {
+                throw new GradleException("Missing CommandPlayback implementation: $providers")
+            }
+            def forbidden = ['it/unimi/dsi/fastutil/', 'org/lwjgl/', 'org/joml/', 'org/openjdk/jmh/',
+                             'com/haikalat/benchmark/', 'com/haikalat/check/', 'org/junit/',
+                             'META-INF/services/com.haikalat.benchmark.']
+            def leaks = names.findAll { name -> forbidden.any { name.startsWith(it) } }
+            if (leaks) throw new GradleException("Platform or test dependencies leaked into the mod: ${leaks.take(10)}")
+
+            // Type names in class constants and method descriptors use slash-separated ASCII.
+            // Inspect Host bytecode only; Core is allowed to reference its own implementation.
+            def references = [] as Set
+            entries.findAll { it.name.startsWith('com/haikalat/host/') && it.name.endsWith('.class') }.each { entry ->
+                String constants = zip.getInputStream(entry).withCloseable { it.getText('ISO-8859-1') }
+                constants.eachMatch(/com\/kaleblangley\/haikalat\/[\w\/]+/) { raw ->
+                    references.add(raw.replace('/', '.'))
+                }
+            }
+            if (references != types) {
+                throw new GradleException("Unexpected Core references: ${references - types}; unused: ${types - references}")
+            }
+        }
+    }
+}
+tasks.named('check') { dependsOn verifyHostArtifact }

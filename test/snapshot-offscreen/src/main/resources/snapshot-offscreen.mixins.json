@@ -1,7 +1,0 @@
-{
-  "required": true,
-  "package": "com.haikalat.benchmark.snapshot.mixin",
-  "compatibilityLevel": "JAVA_25",
-  "client": ["MinecraftMixin"],
-  "injectors": { "defaultRequire": 1 }
-}

@@ -1,0 +1,98 @@
+package com.haikalat.host.mixin;
+
+import com.haikalat.host.frontend.blaze3d.TerrainBufferAccess;
+import com.haikalat.host.frontend.scene.SectionAccess;
+import com.haikalat.host.integration.HostOptions;
+import com.mojang.blaze3d.vertex.VertexBuffer;
+import net.minecraft.client.renderer.RenderType;
+import net.minecraft.client.renderer.chunk.SectionRenderDispatcher;
+import net.minecraft.client.renderer.chunk.SectionRenderDispatcher.CompiledSection;
+import net.minecraft.core.BlockPos;
+import net.minecraft.core.SectionPos;
+import org.spongepowered.asm.mixin.Mixin;
+import org.spongepowered.asm.mixin.Shadow;
+import org.spongepowered.asm.mixin.Unique;
+import org.spongepowered.asm.mixin.injection.At;
+import org.spongepowered.asm.mixin.injection.Inject;
+import org.spongepowered.asm.mixin.injection.callback.CallbackInfo;
+
+import java.util.Arrays;
+import java.util.Objects;
+
+@Mixin(SectionRenderDispatcher.RenderSection.class)
+abstract class RenderSectionMixin implements SectionAccess {
+    @Shadow public abstract VertexBuffer getBuffer(RenderType type);
+    @Unique private SectionPos haikalatHost$coordinates;
+    @Unique private CompiledSection haikalatHost$compiled;
+    @Unique private VertexBuffer[] haikalatHost$buffers;
+    @Unique private int haikalatHost$resolvedLayers;
+
+    @Override
+    public VertexBuffer haikalatHost$buffer(CompiledSection compiled, RenderType layer, int slot) {
+        // Vanilla populates hasBlocks before setCompiled publishes the mesh. An upload or
+        // sort on the same VBO still has an independent, live backing revision.
+        if (compiled != haikalatHost$compiled) {
+            haikalatHost$compiled = compiled;
+            haikalatHost$resolvedLayers = 0;
+            if (haikalatHost$buffers == null) haikalatHost$buffers = new VertexBuffer[4];
+        }
+        int bit = 1 << slot;
+        if ((haikalatHost$resolvedLayers & bit) == 0) {
+            haikalatHost$buffers[slot] = compiled.isEmpty(layer) ? null : Objects.requireNonNull(getBuffer(layer));
+            haikalatHost$resolvedLayers |= bit;
+        }
+        return haikalatHost$buffers[slot];
+    }
+
+    @Override
+    public SectionPos haikalatHost$coordinates(BlockPos origin) {
+        SectionPos cached = haikalatHost$coordinates;
+        // RenderSection.setOrigin calls reset before mutating the position.
+        if (cached == null) haikalatHost$coordinates = cached = SectionPos.of(origin);
+        return cached;
+    }
+
+    @Inject(method = "<init>", at = @At("RETURN"))
+    private void haikalatHost$trackTerrain(CallbackInfo ci) {
+        if (HostOptions.terrainEnabled() && ((Object) this).getClass() == SectionRenderDispatcher.RenderSection.class) {
+            haikalatHost$track(RenderType.solid());
+            if (HostOptions.TERRAIN.cutouts()) {
+                haikalatHost$track(RenderType.cutoutMipped());
+                haikalatHost$track(RenderType.cutout());
+            }
+            if (HostOptions.TERRAIN.translucent()) haikalatHost$track(RenderType.translucent());
+        }
+    }
+
+    @Inject(method = "reset", at = @At("HEAD"))
+    private void haikalatHost$retireTerrain(CallbackInfo ci) {
+        if (((Object) this).getClass() != SectionRenderDispatcher.RenderSection.class) return;
+        // ViewArea can repurpose this section without closing its vanilla buffers.
+        haikalatHost$coordinates = null;
+        haikalatHost$compiled = null;
+        haikalatHost$resolvedLayers = 0;
+        if (haikalatHost$buffers != null) Arrays.fill(haikalatHost$buffers, null);
+        haikalatHost$retire(RenderType.solid());
+        if (HostOptions.TERRAIN.cutouts()) {
+            haikalatHost$retire(RenderType.cutoutMipped());
+            haikalatHost$retire(RenderType.cutout());
+        }
+        if (HostOptions.TERRAIN.translucent()) haikalatHost$retire(RenderType.translucent());
+    }
+
+    @Unique
+    private void haikalatHost$track(RenderType layer) {
+        VertexBuffer buffer = getBuffer(layer);
+        if (buffer instanceof TerrainBufferAccess access && buffer.getClass() == VertexBuffer.class) {
+            access.haikalatHost$trackTerrainGeometry(layer == RenderType.translucent());
+        }
+    }
+
+    @Unique
+    private void haikalatHost$retire(RenderType layer) {
+        if (getBuffer(layer) instanceof TerrainBufferAccess access) {
+            var geometry = access.haikalatHost$geometry();
+            if (geometry != null) geometry.invalidate();
+        }
+    }
+}

@@ -23,5 +23,7 @@ run
 runs
 run-data
 /logs/
+__pycache__/
+*.pyc
 
 repo

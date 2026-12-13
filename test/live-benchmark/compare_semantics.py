@@ -1,0 +1,335 @@
+"""Compare stage traces, independent framebuffer readbacks, and optional post-pass routing."""
+import argparse
+from array import array
+import csv
+import hashlib
+import json
+from pathlib import Path
+import re
+from zipfile import ZipFile
+
+
+CHECKPOINTS = ('initial', 'resized', 'reloaded', 'second-world')
+READBACKS = {
+    'solid-depth': '.depth',
+    'solid-color': '.rgba',
+    'cutout-mipped-depth': '-cutout-mipped.depth',
+    'cutout-mipped-color': '-cutout-mipped.rgba',
+    'cutout-depth': '-cutout.depth',
+    'cutout-color': '-cutout.rgba',
+    'translucent-depth': '-translucent.depth',
+    'translucent-color': '-translucent.rgba',
+    'composited': '-composited.rgba',
+}
+PRIMARY_READBACKS = ('solid-depth', 'solid-color', 'composited')
+TERRAIN_TOTALS = re.compile(r'Haikalat terrain totals: native_draws=(\d+).*? mode=(\S+).*? cull_submissions=(\d+)')
+TERRAIN_LAYERS = re.compile(r'Haikalat terrain layer: layer=(\S+) native_draws=(\d+) vanilla_draws=(\d+) submissions=(\d+)')
+
+
+def console(case):
+    return (case / 'console.log').read_text(encoding='utf8', errors='replace')
+
+
+def check_reference(baseline, candidate):
+    """Require two comparable production processes, one of them without Host."""
+    def inputs(case):
+        manifest = json.loads((case.parent / 'manifest.json').read_text(encoding='utf8'))
+        run, = [r for r in manifest['runs'] if r['case'] == case.name and r.get('status') == 'PASS']
+        if not manifest['verify_semantics']:
+            raise ValueError(f'Not a semantic run: {case}')
+        state = {k: manifest.get(k) for k in ('minecraft', 'neoforge', 'compile_mc_sha256', 'world_sha256',
+                                              'options', 'fixture', 'hidden', 'resort', 'shared_vbo')}
+        # Independent probe builds have different ZIP timestamps. Compare the actual
+        # installed bytecode and configuration, not just the requested command line.
+        expected = {'hostperf.jar': manifest['hostperf_sha256']}
+        for entry in [run, *run['addons']]:
+            if entry.get('jar'):
+                expected[Path(entry['jar']).name] = entry['sha256']
+        installed = {jar.name: hashlib.sha256(jar.read_bytes()).hexdigest() for jar in (case / 'mods').glob('*.jar')}
+        if expected != installed:
+            raise ValueError(f'Changed, missing or unexpected mod in {case}')
+        probe = case / 'mods' / 'hostperf.jar'
+        with ZipFile(probe) as archive:
+            state['probe'] = {name: hashlib.sha256(archive.read(name)).digest() for name in archive.namelist()}
+        state['pack'] = run.get('pack_sha256')
+        pack = case / 'resourcepacks/fixture.zip'
+        if state['pack'] != (hashlib.sha256(pack.read_bytes()).hexdigest() if pack.exists() else None):
+            raise ValueError(f'Changed or mismatched fixture pack in {case}')
+        state['addons'] = {a['id']: a['sha256'] for a in run['addons']}
+        if run['type'] == 'sodium':
+            state['addons']['sodium'] = run['sha256']
+        return run['type'], state
+
+    reference_type, reference = inputs(baseline)
+    candidate_type, current = inputs(candidate)
+    if reference_type == 'host' or candidate_type != 'host':
+        raise ValueError('Expected a separate unmodified reference and a Host candidate')
+    differences = [k for k, v in reference.items() if v != current[k]]
+    if differences:
+        raise ValueError('Inconsistent reference inputs: ' + ', '.join(differences))
+    return 'sodium' not in reference['addons']
+
+
+def case_data(case):
+    if not (case / 'semantics.ok').is_file():
+        raise ValueError(f'Missing completed semantic probe in {case}')
+    trace = (case / 'semantics.csv').read_bytes()
+    with (case / 'semantics.csv').open(newline='', encoding='utf8') as file:
+        dimensions = {row['checkpoint']: (int(row['width']), int(row['height']))
+                      for row in csv.DictReader(file) if row['event'] == 'minecraft:after_solid_blocks'}
+    if tuple(dimensions) != CHECKPOINTS or any(w <= 0 or h <= 0 for w, h in dimensions.values()):
+        raise ValueError(f'Invalid semantic checkpoint dimensions in {case}')
+    return trace, dimensions
+
+
+def submitted_vertices(case):
+    evidence = case / 'solid-geometry.csv'
+    if not evidence.is_file():
+        return {}
+    with evidence.open(newline='', encoding='utf8') as file:
+        return {row['checkpoint']: int(row['vertices_submitted']) for row in csv.DictReader(file)}
+
+
+def solid_indices(case, checkpoint):
+    path = case / f'{checkpoint}-solid-indices.csv'
+    if not path.is_file():
+        return None
+    with path.open(newline='', encoding='utf8') as source:
+        return {(row['x'], row['y'], row['z']): int(row['indices']) for row in csv.DictReader(source)}
+
+
+def compare(baseline, candidate, required, vertices_must_drop, *, require_stock_inputs=False):
+    if baseline.samefile(candidate):
+        raise ValueError('A case cannot serve as its own reference')
+    ref_trace, dimensions = case_data(baseline)
+    if ref_trace != case_data(candidate)[0]:
+        raise ValueError(f'Stage order, attachments or dimensions changed in {candidate}')
+    failures = []
+    ref_geometry, new_geometry = submitted_vertices(baseline), submitted_vertices(candidate)
+    reduced_vertices = False
+    for checkpoint, (width, height) in dimensions.items():
+        count = width * height
+        inputs = checkpoint + '-solid-inputs.txt'
+        same_inputs = False
+        if require_stock_inputs and any(not (case / inputs).is_file() for case in (baseline, candidate)):
+            raise ValueError(f'Missing Solid input evidence in {checkpoint}')
+        if (baseline / inputs).is_file() and (candidate / inputs).is_file():
+            first = (baseline / inputs).read_text(encoding='utf8').splitlines()
+            second = (candidate / inputs).read_text(encoding='utf8').splitlines()
+            if not first or not second:
+                raise ValueError(f'Empty Solid input evidence in {checkpoint}')
+            if first == second:
+                same_inputs = True
+                print(f'{checkpoint:12} solid inputs identical ({len(first) - 1} sections)')
+            else:
+                inserted, removed = set(second[1:]) - set(first[1:]), set(first[1:]) - set(second[1:])
+                same_camera = first[0] == second[0]
+                same_inputs = same_camera and sorted(first[1:]) == sorted(second[1:])
+                camera = 'same camera' if same_camera else 'different camera'
+                print(f'{checkpoint:12} solid inputs reordered/changed ({camera}, +{len(inserted)}/-{len(removed)} sections)')
+                if (required or require_stock_inputs) and not same_inputs:
+                    failures.append(inputs)
+        original_mesh, new_mesh = solid_indices(baseline, checkpoint), solid_indices(candidate, checkpoint)
+        if require_stock_inputs and (not original_mesh or not new_mesh):
+            raise ValueError(f'Missing Solid mesh evidence in {checkpoint}')
+        if original_mesh is not None and new_mesh is not None and original_mesh != new_mesh:
+            changed = [k for k in original_mesh.keys() | new_mesh.keys() if original_mesh.get(k) != new_mesh.get(k)]
+            print(f'{checkpoint:12} different vanilla input index counts in {len(changed)} sections: {changed[:5]}')
+            same_inputs = False
+            if required or require_stock_inputs:
+                failures.append(checkpoint + '-solid-indices.csv')
+        if checkpoint in ref_geometry and checkpoint in new_geometry:
+            first, second = ref_geometry[checkpoint], new_geometry[checkpoint]
+            print(f'{checkpoint:12} solid vertices {first:,} -> {second:,}')
+            reduced_vertices |= same_inputs and 0 < second < first
+            if (required or require_stock_inputs) and new_mesh is not None and (
+                    second > sum(new_mesh.values()) or not vertices_must_drop and second != sum(new_mesh.values())):
+                failures.append(checkpoint + ' (solid GPU vertex count does not match its input)')
+            if require_stock_inputs and first != sum(original_mesh.values()):
+                failures.append(checkpoint + ' (reference GPU vertex count does not match its input)')
+        for kind, suffix in READBACKS.items():
+            filename = checkpoint + suffix
+            original, updated = baseline / filename, candidate / filename
+            if kind not in required and kind not in PRIMARY_READBACKS and not (original.is_file() and updated.is_file()):
+                continue
+            first, second = original.read_bytes(), updated.read_bytes()
+            if len(first) != count * 4 or len(second) != count * 4:
+                raise ValueError(f'Incomplete {filename}, expected {count * 4} bytes per case')
+            changed = 0
+            if first != second:
+                changed = sum(a != b for a, b in zip(array('I', first), array('I', second)))
+            print(f'{checkpoint:12} {kind:12} {changed:7,} / {count:,} pixels changed')
+            if changed and kind in required:
+                failures.append(filename)
+    if failures:
+        raise ValueError(f'Readback differs in exact checks: {", ".join(failures)}')
+    if vertices_must_drop and not reduced_vertices:
+        raise ValueError('Did not observe a reduction in submitted Solid vertices at equal camera and section inputs')
+
+
+def check_terrain(case, mode):
+    if mode is None:
+        return
+    records = TERRAIN_TOTALS.findall(console(case))
+    if mode == 'external':
+        if any(int(draws) for draws, _, _ in records):
+            raise ValueError('Expected vanilla terrain execution')
+        return
+    draws = sum(int(draws) for draws, active, _ in records if active == mode)
+    culls = sum(int(culls) for _, active, culls in records if active == mode)
+    if not draws or (mode == 'mdi-cull' and not culls):
+        raise ValueError(f'Missing terrain execution evidence for {mode}')
+    print(f'{mode} submitted {draws:,} native draws in all frames, with {culls:,} culling dispatches')
+
+
+def check_terrain_layers(case, required, external):
+    if not (required or external):
+        return
+    records = TERRAIN_LAYERS.findall(console(case))
+    for layer in required:
+        draws = sum(int(draws) for name, draws, _, _ in records if name == layer)
+        submissions = sum(int(submissions) for name, _, _, submissions in records if name == layer)
+        if not draws or not submissions:
+            raise ValueError(f'Missing native terrain execution for {layer}')
+        print(f'{layer} submitted {draws:,} native draws in {submissions:,} submissions')
+    for layer in external:
+        draws = sum(int(draws) for name, draws, _, _ in records if name == layer)
+        passthrough = sum(int(vanilla) for name, _, vanilla, _ in records if name == layer)
+        if draws or passthrough <= 0 or f'Haikalat terrain layer {layer} left external' not in console(case):
+            raise ValueError(f'Missing terrain fallback evidence for {layer}')
+        print(f'{layer} left {passthrough:,} draws external')
+
+
+def check_residency(case):
+    totals = re.findall(r'Haikalat terrain totals: native_draws=(\d+).*? submissions=(\d+).*? mode=mdi '
+                        r'.*? reused_runs=(\d+) reused_draws=(\d+) encoded_bytes=(\d+)', console(case))
+    if not totals:
+        raise ValueError('Missing MDI residency counters')
+    hits = 0
+    for draws, runs, reused, saved, encoded in totals:
+        if (not 0 <= int(reused) <= int(runs) or not int(reused) <= int(saved) <= int(draws)
+                or int(encoded) != (int(draws) - int(saved)) * 36):
+            raise ValueError('Inconsistent MDI encoding and reuse counters')
+        hits += int(reused)
+    if not hits:
+        raise ValueError('No complete layer was reused')
+    print(f'{hits:,} verified MDI reuses')
+
+
+def check_retirement(case, quota):
+    log = console(case)
+    records = re.findall(r'Haikalat terrain drained: fence_issued=(\d+) fence_complete=(\d+)', log)
+    if len(records) < 2 or any(not int(issued) or issued != complete for issued, complete in records):
+        raise ValueError('Missing world-change or shutdown completion proof. Enable terrainStats=true')
+    print(f'{sum(int(issued) for issued, _ in records):,} fence checkpoints released across {len(records)} worlds')
+    if quota is not None:
+        stats = re.findall(r'Haikalat section admission: limit=(\d+) admitted=(\d+).*? deferred_visits=(\d+) '
+                           r'peak_pending=(\d+) pending=(\d+)', log)
+        if (len(stats) != len(records) or any(int(limit) != quota or not int(admitted) or int(pending)
+                for limit, admitted, _, _, pending in stats) or not any(int(deferred) for _, _, deferred, _, _ in stats)):
+            raise ValueError('Async section quota not applied or work still deferred')
+        print(f'quota {quota}: peak pending {max(int(stat[3]) for stat in stats)}, all queues drained')
+
+
+def check_samplers(case, linked, external):
+    if not (linked or external):
+        return
+    log = console(case)
+    for mode, programs in [('linked', linked), ('external', external)]:
+        for shader in programs:
+            matches = re.findall(r'Haikalat sampler locations ' + re.escape(shader) + r': (\w+) \(\d+\)', log)
+            if len(matches) < 2 or set(matches) != {mode}:
+                raise ValueError(f'Expected {mode} sampler routing through reload for {shader}: {matches}')
+            print(f'{shader}: {mode} across {len(matches)} program installations')
+
+
+def check_resort(baseline, candidate):
+    for case in (baseline, candidate):
+        uploads = int((case / 'resort-uploads.txt').read_text(encoding='utf8'))
+        cameras = [(case / f'{label}-solid-inputs.txt').read_text(encoding='utf8').splitlines()[0]
+                   for label in CHECKPOINTS]
+        if uploads <= 0 or cameras[0] == cameras[1] or cameras[1] != cameras[2] or cameras[0] != cameras[3]:
+            raise ValueError(f'Missing visible translucent re-sort or inconsistent camera movement: {case}')
+        print(f'{case.name}: {uploads} visible translucent index uploads after camera movement')
+
+
+def check_shared_vbo(baseline, candidate):
+    def counts(case):
+        with (case / 'shared-geometry.csv').open(encoding='utf8', newline='') as source:
+            rows = list(csv.DictReader(source))
+        if tuple(row['checkpoint'] for row in rows) != CHECKPOINTS or any(
+                int(row['indices']) <= 0 or int(row['vertices_submitted']) != int(row['indices']) * 2
+                or int(row['uniform_checks']) != 7 for row in rows):
+            raise ValueError(f'Incomplete external VBO draws or dynamic uniform checks in {case}')
+        return rows
+
+    reference = counts(baseline)
+    if reference != counts(candidate):
+        raise ValueError('The external caller saw different Solid VBOs or submitted different amounts of geometry')
+    print('Shared Solid VBO: 8 external draws and 28 linked uniform checks per client')
+
+
+def check_post(case, translated, external):
+    if not (translated or external):
+        return
+    log = console(case)
+    totals = {}
+    for name, draws in re.findall(r'Haikalat post totals: program=(\S+) translated_draws=(\d+)', log):
+        totals[name] = totals.get(name, 0) + int(draws)
+    for name in translated:
+        if totals.get(name, 0) <= 0:
+            raise ValueError(f'Missing translated draws for {name}')
+        print(f'{name}: {totals[name]:,} translated draws')
+    for name in external:
+        if totals.get(name, 0) or f'Haikalat post external {name}:' not in log:
+            raise ValueError(f'Missing external routing for {name}')
+        print(f'{name}: external')
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument('baseline', type=Path)
+    parser.add_argument('candidate', type=Path)
+    parser.add_argument('--exact', action='append', choices=READBACKS, default=[])
+    parser.add_argument('--exact-all', action='store_true', help='Require all nine attachments at every checkpoint')
+    parser.add_argument('--require-reference', action='store_true', help='Verify an independent, matching Host-free production launch')
+    parser.add_argument('--resident', action='store_true', help='Verify MDI reuse and encoded byte accounting')
+    parser.add_argument('--drained', action='store_true', help='Require completion proof on world change and exit')
+    parser.add_argument('--section-budget', type=int, help='Require async admission, deferred work and complete drain')
+    parser.add_argument('--sampler-linked', action='append', default=[])
+    parser.add_argument('--sampler-external', action='append', default=[])
+    parser.add_argument('--resort', action='store_true', help='Require visible translucent index uploads after moving')
+    parser.add_argument('--shared-vbo', action='store_true', help='Require identical external Solid draws and changing uniforms')
+    parser.add_argument('--post-translated', action='append', default=[])
+    parser.add_argument('--post-external', action='append', default=[])
+    parser.add_argument('--terrain-mode', choices=['direct', 'mdi', 'mdi-cull', 'external'])
+    parser.add_argument('--terrain-layer', action='append', choices=['solid', 'cutout_mipped', 'cutout', 'translucent'], default=[])
+    parser.add_argument('--terrain-external', action='append', choices=['solid', 'cutout_mipped', 'cutout', 'translucent'], default=[])
+    parser.add_argument('--renderer-owner', help='Require the Host to yield its render hooks to this mod in the candidate')
+    parser.add_argument('--fewer-solid-vertices', action='store_true')
+    args = parser.parse_args()
+    require_stock_inputs = args.require_reference and check_reference(args.baseline, args.candidate)
+    compare(args.baseline, args.candidate, READBACKS if args.exact_all else args.exact, args.fewer_solid_vertices,
+            require_stock_inputs=require_stock_inputs)
+    if args.resident:
+        check_residency(args.candidate)
+    if args.drained or args.section_budget is not None:
+        check_retirement(args.candidate, args.section_budget)
+    check_samplers(args.candidate, args.sampler_linked, args.sampler_external)
+    if args.resort:
+        check_resort(args.baseline, args.candidate)
+    if args.shared_vbo:
+        check_shared_vbo(args.baseline, args.candidate)
+    check_terrain(args.candidate, args.terrain_mode)
+    check_terrain_layers(args.candidate, args.terrain_layer, args.terrain_external)
+    check_post(args.candidate, args.post_translated, args.post_external)
+    if args.renderer_owner:
+        log = console(args.candidate)
+        if (f'Haikalat render hooks disabled because {args.renderer_owner} owns the renderer' not in log
+                or 'Haikalat terrain totals:' in log or 'Haikalat post totals:' in log):
+            raise ValueError(f'Did not yield render ownership to {args.renderer_owner}')
+        print(f'Rendering owned by {args.renderer_owner}; Host hooks disabled')
+
+
+if __name__ == '__main__':
+    main()

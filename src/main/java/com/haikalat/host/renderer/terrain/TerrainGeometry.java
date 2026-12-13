@@ -1,0 +1,133 @@
+package com.haikalat.host.renderer.terrain;
+
+import com.mojang.blaze3d.vertex.DefaultVertexFormat;
+import com.mojang.blaze3d.vertex.MeshData;
+import com.mojang.blaze3d.vertex.VertexFormat;
+import com.mojang.blaze3d.vertex.VertexFormatElement;
+
+import java.nio.ByteBuffer;
+import java.nio.ByteOrder;
+
+/** Stable identity attached to one logical terrain VBO. It never owns the original buffer. */
+public final class TerrainGeometry {
+    static final int MAX_VERTICES = 262_144;
+    static final int STRIDE = 32;
+    private final boolean captureBounds, sorted;
+
+    private long revision, indexRevision;
+    private int prospectiveVertices;
+    private boolean prospectiveResort;
+    private int source, indexSource;
+    private int vertices;
+    private Bounds bounds;
+    TerrainRanges.Slot slot, indexSlot;
+
+    public TerrainGeometry(boolean captureBounds, boolean sorted) {
+        this.captureBounds = captureBounds;
+        this.sorted = sorted;
+    }
+
+    public void beginUpload(MeshData mesh) {
+        invalidate();
+        if (mesh == null || mesh.getClass() != MeshData.class) return;
+        MeshData.DrawState draw = mesh.drawState();
+        int count = draw.vertexCount();
+        if (draw.format() != DefaultVertexFormat.BLOCK || draw.mode() != VertexFormat.Mode.QUADS
+                || count <= 0 || count > MAX_VERTICES || (count & 3) != 0
+                || draw.indexCount() != count / 4 * 6) return;
+        ByteBuffer data = mesh.vertexBuffer();
+        if (data.order() != ByteOrder.nativeOrder() || data.remaining() != count * STRIDE) return;
+        if (sorted) {
+            // Keep the original 32-bit index path for exceptional, very large sections.
+            if (draw.indexType() != VertexFormat.IndexType.SHORT || !validIndices(mesh.indexBuffer(), count)) return;
+        } else if (mesh.indexBuffer() != null) return;
+        prospectiveVertices = count;
+        if (captureBounds) {
+            bounds = Bounds.read(data, count, draw.format().getOffset(VertexFormatElement.POSITION));
+        }
+    }
+
+    public void finishUpload(int source, int indexSource) {
+        if (source > 0 && prospectiveVertices != 0 && (sorted ? indexSource > 0 : indexSource == 0)) {
+            this.source = source;
+            this.indexSource = indexSource;
+            vertices = prospectiveVertices;
+        } else {
+            bounds = null;
+        }
+        prospectiveVertices = 0;
+    }
+
+    /** Vanilla re-sorting updates only the EBO. The resident vertex revision remains valid. */
+    public void beginResort(ByteBuffer indices) {
+        if (!sorted) {
+            invalidate();
+            return;
+        }
+        invalidateIndices();
+        prospectiveResort = validIndices(indices, vertices);
+    }
+
+    public void finishResort(int indexSource) {
+        if (prospectiveResort && indexSource > 0) this.indexSource = indexSource;
+        prospectiveResort = false;
+    }
+
+    // A relative index must not be allowed to escape the shared vertex range.
+    static boolean validIndices(ByteBuffer indices, int count) {
+        if (indices == null || indices.order() != ByteOrder.nativeOrder() || count <= 0 || count > 65536 || (count & 3) != 0
+                || indices.remaining() != count / 4 * 6 * Short.BYTES) return false;
+        for (int at = indices.position(); at < indices.limit(); at += Short.BYTES) {
+            if (Short.toUnsignedInt(indices.getShort(at)) >= count) return false;
+        }
+        return true;
+    }
+
+    private void invalidateIndices() {
+        if (indexSlot != null) indexSlot.retire();
+        indexRevision++;
+        indexSource = 0;
+        prospectiveResort = false;
+    }
+
+    public void invalidate() {
+        invalidateIndices();
+        if (slot != null) slot.retire();
+        revision++;
+        source = vertices = prospectiveVertices = 0;
+        bounds = null;
+    }
+
+    long revision() { return revision; }
+    long indexRevision() { return indexRevision; }
+    boolean sorted() { return sorted; }
+    int source() { return source; }
+    int indexSource() { return indexSource; }
+    int vertices() { return vertices; }
+    int indexCount() { return vertices / 4 * 6; }
+    Bounds bounds() { return bounds; }
+
+    /** Read the real positions so resource packs and modded models may overhang their section. */
+    record Bounds(float minX, float minY, float minZ, float maxX, float maxY, float maxZ) {
+        static Bounds read(ByteBuffer vertices, int count, int positionOffset) {
+            float minX = Float.POSITIVE_INFINITY, minY = minX, minZ = minX;
+            float maxX = Float.NEGATIVE_INFINITY, maxY = maxX, maxZ = maxX;
+            int from = vertices.position() + positionOffset;
+            int end = from + count * STRIDE;
+            for (int pos = from; pos < end; pos += STRIDE) {
+                float x = vertices.getFloat(pos);
+                float y = vertices.getFloat(pos + Float.BYTES);
+                float z = vertices.getFloat(pos + 2 * Float.BYTES);
+                minX = Math.min(minX, x);
+                minY = Math.min(minY, y);
+                minZ = Math.min(minZ, z);
+                maxX = Math.max(maxX, x);
+                maxY = Math.max(maxY, y);
+                maxZ = Math.max(maxZ, z);
+            }
+            if (!Float.isFinite(minX) || !Float.isFinite(minY) || !Float.isFinite(minZ)
+                    || !Float.isFinite(maxX) || !Float.isFinite(maxY) || !Float.isFinite(maxZ)) return null;
+            return new Bounds(minX, minY, minZ, maxX, maxY, maxZ);
+        }
+    }
+}
