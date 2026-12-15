@@ -12,12 +12,16 @@ import java.util.Set;
 /** Resolve ownership before applying hooks to Minecraft's rendering classes. */
 public final class HostMixinPlugin implements IMixinConfigPlugin {
     private boolean terrain, post, itemQuads, modelParts, particleQuads, immediateSort, sceneColors, linkedSamplers;
+    private boolean particleBatch, cubeBatch;
 
     @Override
     public void onLoad(String mixinPackage) {
         if (!HostOptions.TERRAIN_REQUESTED && !HostOptions.POST_GRAPH && !HostOptions.ITEM_QUADS && !HostOptions.PARTICLE_QUADS
                 && !HostOptions.MODEL_PARTS && !HostOptions.IMMEDIATE_SORT && !HostOptions.SCENE_COLORS
-                && !HostOptions.LINKED_SAMPLERS) return;
+                && !HostOptions.LINKED_SAMPLERS) {
+            LogUtils.getLogger().info("Haikalat render hooks idle. Add -Dhaikalathost.optimized=true to the JVM arguments to opt in.");
+            return;
+        }
         var loading = LoadingModList.get();
         if (loading == null) {
             LogUtils.getLogger().warn("Haikalat render hooks disabled: cannot determine renderer ownership");
@@ -33,9 +37,16 @@ public final class HostMixinPlugin implements IMixinConfigPlugin {
         itemQuads = HostOptions.ITEM_QUADS;
         modelParts = HostOptions.MODEL_PARTS;
         particleQuads = HostOptions.PARTICLE_QUADS;
-        immediateSort = HostOptions.IMMEDIATE_SORT && loading.getModFileById("immediatelyfast") == null;
+        boolean stockBatches = loading.getModFileById("immediatelyfast") == null;
+        cubeBatch = stockBatches && HostOptions.CUBE_BATCH;
+        particleBatch = stockBatches && HostOptions.PARTICLE_BATCH;
+        immediateSort = stockBatches && HostOptions.IMMEDIATE_SORT;
         sceneColors = HostOptions.SCENE_COLORS;
         linkedSamplers = HostOptions.LINKED_SAMPLERS;
+        LogUtils.getLogger().info("Haikalat render hooks configured: terrain={}, faces={}, sectionBudget={}, "
+                        + "earlyFlush={}, linkedSamplers={}, sceneColors={}, postGraph={}, stockBatches={}",
+                HostOptions.TERRAIN, HostOptions.TERRAIN_FACES, HostOptions.SECTION_BUDGET,
+                HostOptions.EARLY_TERRAIN_FLUSH, linkedSamplers, sceneColors, post, stockBatches);
     }
 
     @Override
@@ -47,7 +58,9 @@ public final class HostMixinPlugin implements IMixinConfigPlugin {
             case "RenderTargetMixin" -> terrain || post;
             case "ItemRendererMixin", "ItemBufferMixin", "ItemNormalMixin" -> itemQuads;
             case "ModelPartMixin", "ModelPoseStackMixin", "ModelPoseAccessor", "ModelCubeMixin" -> modelParts;
+            case "CubeBatchMixin", "CubeBufferMixin" -> cubeBatch;
             case "ParticleQuadMixin" -> particleQuads;
+            case "ParticleBatchMixin", "ParticleBufferMixin" -> particleBatch;
             case "ImmediateBatchMixin", "ImmediateMeshMixin" -> immediateSort;
             case "LevelSkyColorMixin", "FogColorMixin" -> sceneColors;
             case "ShaderInstanceMixin" -> linkedSamplers;

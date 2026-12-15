@@ -21,6 +21,9 @@ public final class HostOptions {
     public static final boolean ITEM_QUADS = Boolean.getBoolean("haikalathost.itemQuads");
     public static final boolean MODEL_PARTS = Boolean.getBoolean("haikalathost.modelParts");
     public static final boolean PARTICLE_QUADS = Boolean.getBoolean("haikalathost.particleQuads");
+    public static final boolean ITEM_STREAM = ITEM_QUADS && Boolean.getBoolean("haikalathost.itemStream");
+    public static final boolean CUBE_BATCH = MODEL_PARTS && Boolean.getBoolean("haikalathost.cubeBatch");
+    public static final boolean PARTICLE_BATCH = PARTICLE_QUADS && Boolean.getBoolean("haikalathost.particleBatch");
     public static final boolean IMMEDIATE_SORT = Boolean.getBoolean("haikalathost.immediateSort");
     public static final boolean SCENE_COLORS = PROFILE.sceneColors();
     public static final boolean LINKED_SAMPLERS = PROFILE.linkedSamplers();
@@ -54,6 +57,11 @@ public final class HostOptions {
 
     public static boolean terrainEnabled() { return TERRAIN_REQUESTED && !incompatibleTerrainRenderer(); }
 
+    /** Queried only once ItemRenderer is constructed, after mod discovery. */
+    public static boolean itemStreamEnabled() {
+        return ITEM_STREAM && !Compatibility.IMMEDIATELY_FAST;
+    }
+
     public static boolean incompatibleTerrainRenderer() {
         return Compatibility.REPLACES_RENDERER;
     }
@@ -66,6 +74,7 @@ public final class HostOptions {
     }
 
     private static final class Compatibility {
+        private static final boolean IMMEDIATELY_FAST = ModList.get().isLoaded("immediatelyfast");
         private static final boolean REPLACES_RENDERER = rendererReplacement(ModList.get()::isLoaded) != null;
     }
 }
