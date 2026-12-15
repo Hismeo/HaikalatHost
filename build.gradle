@@ -11,7 +11,6 @@ java.toolchain.languageVersion = JavaLanguageVersion.of(21)
 
 tasks.named('jar', Jar) {
     archiveClassifier.set("mc${minecraft_version}-neoforge")
-    from('TEMPLATE_LICENSE.txt') { into 'META-INF' }
 }
 
 repositories {

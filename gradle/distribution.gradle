@@ -53,7 +53,7 @@ tasks.register('portableProject', Zip) {
         from(projectDir) {
             include 'gradlew', 'gradlew.bat', 'gradle.properties', 'settings.gradle', 'build.gradle',
                     'gradle/*.gradle', 'gradle/*.allowlist', 'gradle/wrapper/gradle-wrapper.*',
-                    'README.md', 'REPORT.md', 'TEMPLATE_LICENSE.txt',
+                    'README.md', 'REPORT.md',
                     'src/**/*.java', 'src/main/resources/**', 'src/main/templates/**', 'src/benchmark/resources/**',
                     'docs/*.md', 'docs/measurements/*.csv',
                     'test/live-benchmark/*.java', 'test/live-benchmark/*.py', 'test/live-benchmark/*.md'
@@ -75,7 +75,7 @@ tasks.register('portableProject', Zip) {
             if (benchmarkRoot != null) {
                 into('HKLBenchmark') {
                     from(benchmarkRoot) {
-                        include 'build.gradle', 'gradle.properties', 'settings.gradle', 'TEMPLATE_LICENSE.txt',
+                        include 'build.gradle', 'gradle.properties', 'settings.gradle',
                                 'src/main/java/**/*.java', 'src/main/resources/**', 'src/test/java/**/*.java'
                     }
                 }

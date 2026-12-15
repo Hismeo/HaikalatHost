@@ -78,7 +78,7 @@ final def verifyHostArtifact = tasks.register('verifyHostArtifact') {
             def names = entries.collect { it.name } as Set
             if (entries.size() != names.size()) throw new GradleException('Duplicate mod archive entries')
             def service = 'META-INF/services/com.kaleblangley.haikalat.core.command.CommandPlayback'
-            def required = [service, 'META-INF/LICENSE-haikalat', 'META-INF/TEMPLATE_LICENSE.txt', 'haikalat-build.properties',
+            def required = [service, 'META-INF/LICENSE-haikalat', 'haikalat-build.properties',
                             'META-INF/neoforge.mods.toml', 'haikalathost.mixins.json',
                             'com/haikalat/host/HaikalatHost.class']
             if (!names.containsAll(required)) throw new GradleException("Missing mod files: ${required - names}")

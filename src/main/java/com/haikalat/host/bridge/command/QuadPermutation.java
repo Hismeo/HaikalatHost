@@ -7,7 +7,7 @@ import java.util.Arrays;
 
 /** A stable, far-to-near permutation. The output length is the live prefix of the key array. */
 final class QuadPermutation {
-    private final IntComparator farFirst = (a, b) -> compare(a, b);
+    private final IntComparator farFirst = this::compare;
     private float[] distances;
     private int[] work = new int[0], keys = new int[0], histogram;
 
