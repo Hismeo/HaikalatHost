@@ -125,6 +125,19 @@ final class MixedFixture {
             var model = items.getModel(item, game.level, game.player, 42);
             var quads = new ArrayList<BakedQuad>(model.getQuads(null, null, RandomSource.create(42)));
             for (var direction : Direction.values()) quads.addAll(model.getQuads(null, direction, RandomSource.create(42)));
+            if (Boolean.getBoolean("haikalathost.itemStream") && !quads.isEmpty()) {
+                // Combine varying alpha, unsigned baked lights and a zero normal after a nonzero one.
+                // Keep a custom subclass in the same list to force the interleaved external path.
+                var source = quads.getFirst();
+                var words = source.getVertices().clone();
+                for (int i = 0; i < 4; i++) {
+                    words[8 * i + 3] = 0x001133dd + i * 0x55121d04;
+                    words[8 * i + 6] = (i % 2 == 0 ? 0x80100001 : 0x0010fff0);
+                    words[8 * i + 7] = i == 0 ? 0x007f8801 : i == 2 ? 0x00ee3170 : 0;
+                }
+                quads.addFirst(new BakedQuad(words, source.getTintIndex(), source.getDirection(), source.getSprite(), true));
+                quads.add(1, new BakedQuad(words.clone(), -1, source.getDirection(), source.getSprite(), false) {});
+            }
             try (var expectedStorage = new ByteBufferBuilder(8192); var testedStorage = new ByteBufferBuilder(8192)) {
                 // The subclass follows the original overload even when the Host item hook is active.
                 var expected = new BufferBuilder(expectedStorage, VertexFormat.Mode.QUADS, DefaultVertexFormat.NEW_ENTITY) {};
@@ -203,6 +216,8 @@ final class MixedFixture {
     private static void verifyModelParts(Properties info) {
         var cube = new ModelPart.Cube(0, 0, -1, -2, -3, 2, 4, 6, 0, 0, 0, false, 32, 32, EnumSet.allOf(Direction.class));
         var leaf = new ModelPart(ImmutableList.of(cube), new Object2ObjectArrayMap<>());
+        var half = new ModelPart.Cube(4, 3, -1.25F, -2, -3, 2, 4, 6, .125F, 0, .25F, true, 32, 64,
+                EnumSet.of(Direction.DOWN, Direction.EAST, Direction.NORTH));
         var captured = new ArrayList<PoseStack.Pose>();
         var custom = new ModelPart.Cube(0, 0, -1, -2, -3, 2, 4, 6, 0, 0, 0, false, 32, 32, EnumSet.allOf(Direction.class)) {
             @Override public void compile(PoseStack.Pose pose, VertexConsumer consumer, int light, int overlay, int color) {
@@ -212,7 +227,7 @@ final class MixedFixture {
         var observer = new ModelPart(ImmutableList.of(custom), new Object2ObjectArrayMap<>());
         var stack = new PoseStack();
         var base = stack.last();
-        try (var referenceStorage = new ByteBufferBuilder(8192); var storage = new ByteBufferBuilder(8192)) {
+        try (var referenceStorage = new ByteBufferBuilder(16384); var storage = new ByteBufferBuilder(36)) {
             var expected = new BufferBuilder(referenceStorage, VertexFormat.Mode.QUADS, DefaultVertexFormat.NEW_ENTITY) {};
             var tested = new BufferBuilder(storage, VertexFormat.Mode.QUADS, DefaultVertexFormat.NEW_ENTITY);
             for (int i = 0; i < 8; i++) {
@@ -227,6 +242,14 @@ final class MixedFixture {
                 leaf.zScale = i % 3 == 2 ? 0.25F : 1F;
                 leaf.render(stack, expected, i, 31 - i, 0xff223344 + i);
                 leaf.render(stack, tested, i, 31 - i, 0xff223344 + i);
+                // Reallocation, mirrored faces, varying alpha, followed by a conventional quad.
+                // The original builder must still see an ordinary completed vertex.
+                for (var sink : new BufferBuilder[]{expected, tested}) {
+                    half.compile(parent, sink, 0xfffe0030, 0x000f0002, 0x502211cc + (i << 24));
+                    for (int j = 0; j < 4; j++) {
+                        sink.addVertex(i, j, 0, 0xdd112233, .125F, .75F, 35, 453, .5F, -.5F, .75F);
+                    }
+                }
                 observer.render(stack, tested, i, 31 - i, -1);
                 leaf.visit(stack, (pose, path, index, part) -> captured.add(pose));
                 if (parent != stack.last() || !parent.pose().equals(saved.pose()) || !parent.normal().equals(saved.normal())) {
@@ -234,8 +257,14 @@ final class MixedFixture {
                 }
                 stack.popPose();
             }
-            if (stack.last() != base || !stack.clear() || captured.size() != 16 || captured.stream().distinct().count() != 16
-                    || captured.getFirst().pose().m32() != 1F) {
+            if (stack.last() != base || !stack.clear()) throw new IllegalStateException("Unbalanced model transform stack");
+            // The Host specifically promises not to recycle a pose observed by another mod.
+            // A standalone opponent may recycle those objects after the visitor returns.
+            boolean independentPoses = captured.size() == 16 && captured.stream().distinct().count() == 16
+                    && captured.getFirst().pose().m32() == 1F;
+            info.setProperty("mixed.independent_poses", Boolean.toString(independentPoses));
+            boolean standaloneSodium = Boolean.getBoolean("hostperf.expectSodium") && !Boolean.getBoolean("hostperf.expectHost");
+            if (!independentPoses && !standaloneSodium) {
                 throw new IllegalStateException("Model transform escaped into a visitor or custom cube");
             }
             info.setProperty("mixed.model_vertex_bytes", Integer.toString(compareAttributes(expected, tested, "model leaf")));
@@ -248,7 +277,8 @@ final class MixedFixture {
         var format = DefaultVertexFormat.POSITION_COLOR;
         try (var original = new ByteBufferBuilder(1024); var candidate = new ByteBufferBuilder(1024)) {
             var source = MultiBufferSource.immediate(candidate);
-            for (int quads : new int[]{31, 20, 20, 16_384}) {
+            int batch = 0;
+            for (int quads : new int[]{31, 20, 20, 2816, 2816, 2816, 16_384}) {
                 var expected = new BufferBuilder(original, VertexFormat.Mode.QUADS, format);
                 var type = new RenderType("hostperf_sort", format, VertexFormat.Mode.QUADS, 1024,
                         false, true, () -> {}, () -> {}) {
@@ -267,10 +297,13 @@ final class MixedFixture {
                 for (int i = 0; i < quads * 4; i++) {
                     int quad = i / 4;
                     float x = quad % 13 - 6 + (i & 1), y = (i >> 1) & 1, z = quad % 17 - 8;
+                    // Repeat one large batch, then change its final key to invalidate the old order.
+                    if (batch == 5 && quad == quads - 1) z = -512;
                     expected.addVertex(x, y, z).setColor(-1);
                     tested.addVertex(x, y, z).setColor(-1);
                 }
                 source.endBatch(type);
+                batch++;
             }
         }
         if (bytes[0] == 0) throw new IllegalStateException("No immediate batches submitted");
@@ -285,7 +318,7 @@ final class MixedFixture {
                 ParticleTypes.END_ROD, DustParticleOptions.REDSTONE}) {
             var particle = game.particleEngine.createParticle(options, position.x, position.y, position.z, 0, 0.006, 0);
             if (particle == null) throw new IllegalStateException("Missing particle: " + options);
-            try (var expectedStorage = new ByteBufferBuilder(1024); var testedStorage = new ByteBufferBuilder(1024)) {
+            try (var expectedStorage = new ByteBufferBuilder(1024); var testedStorage = new ByteBufferBuilder(24)) {
                 // Use the same particle, so random lifetime, sprite, colour and size are identical.
                 var expected = new BufferBuilder(expectedStorage, VertexFormat.Mode.QUADS, DefaultVertexFormat.PARTICLE) {};
                 var tested = new BufferBuilder(testedStorage, VertexFormat.Mode.QUADS, DefaultVertexFormat.PARTICLE);

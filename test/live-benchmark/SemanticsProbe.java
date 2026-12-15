@@ -14,6 +14,9 @@ import net.minecraft.client.multiplayer.ClientLevel;
 import net.minecraft.client.renderer.GameRenderer;
 import net.minecraft.client.renderer.RenderType;
 import net.minecraft.core.BlockPos;
+import net.minecraft.world.level.block.Block;
+import net.minecraft.world.level.block.Blocks;
+import net.minecraft.world.level.block.TripWireBlock;
 import net.minecraft.world.phys.Vec3;
 import net.neoforged.neoforge.client.event.RenderLevelStageEvent;
 import org.joml.Matrix4f;
@@ -44,15 +47,20 @@ final class SemanticsProbe {
     private static final int SSBO_SLOTS = 3;
     private static final boolean SODIUM = Boolean.getBoolean("hostperf.expectSodium");
     private static final boolean RESORT = Boolean.getBoolean("hostperf.resort");
+    private static final boolean CAMERA_STEP = Boolean.getBoolean("hostperf.cameraStep");
+    private static final double STEP_DISTANCE = Double.parseDouble(System.getProperty("hostperf.stepDistance", "0.1875"));
+    private static final boolean TRIPWIRE = Boolean.getBoolean("hostperf.tripwire");
     private static final boolean SHARED = Boolean.getBoolean("hostperf.sharedVbo");
     private final StringBuilder trace = new StringBuilder("checkpoint,event,target,width,height\n");
     private final StringBuilder geometry = new StringBuilder("checkpoint,vertices_submitted\n");
+    private final StringBuilder wires = new StringBuilder("checkpoint,vertices_submitted\n");
     private final StringBuilder shared = new StringBuilder("checkpoint,origin,indices,vertices_submitted,uniform_checks\n");
     private final List<RenderLevelStageEvent.Stage> events = new ArrayList<>();
     private final int[] markerBuffers = new int[2 + SSBO_SLOTS], oldIndexed = new int[SSBO_SLOTS];
     private final long[] oldStart = new long[SSBO_SLOTS], oldSize = new long[SSBO_SLOTS];
     private int checkpoint, offset, oldIndirect, oldStorage, query;
     private boolean armed, complete, tailPending, tailDrawn;
+    private boolean cameraStepped;
     private boolean primingVisibility;
     private CompletableFuture<Void> reload;
     private Vec3 resortTarget;
@@ -61,6 +69,14 @@ final class SemanticsProbe {
     private final IdentityHashMap<VertexBuffer, Boolean> sortedBuffers = new IdentityHashMap<>();
     private ClientLevel firstWorld;
     private Throwable failure;
+
+    /** Move only on the actual readback frame, after a steady resident view has been established. */
+    double captureOffset() {
+        if (!CAMERA_STEP || !armed) return 0;
+        cameraStepped = true;
+        // Compare the same view before/after reload and again on returning to the spawn point.
+        return checkpoint == 0 || checkpoint == 3 ? STEP_DISTANCE : -STEP_DISTANCE;
+    }
 
     void stage(RenderLevelStageEvent event) {
         if (!armed || failure != null) return;
@@ -74,6 +90,7 @@ final class SemanticsProbe {
             log(stage.toString(), targetName(game, draw));
             require(glGetError() == GL_NO_ERROR, "GL error at " + stage);
             if (stage == AFTER_SKY) {
+                require(!CAMERA_STEP || cameraStepped, "readback did not run the camera step");
                 bindSentinels();
                 if (query == 0) query = glCreateQueries(GL_VERTICES_SUBMITTED);
                 // A third party already sampling this target owns its query.
@@ -107,6 +124,20 @@ final class SemanticsProbe {
                 require(layerTarget != null && draw == layerTarget.frameBufferId, "wrong translucent event target");
                 capture(layerTarget.getColorTextureId(), layerTarget.getDepthTextureId(), layerTarget.width, layerTarget.height,
                         "-translucent");
+                // Only in Fabulous are these two events adjacent, without an intervening endBatch.
+                if (TRIPWIRE) {
+                    require(Minecraft.useShaderTransparency() && glGetQueryi(GL_VERTICES_SUBMITTED, GL_CURRENT_QUERY) == 0,
+                            "Tripwire query requires the stock Fabulous path");
+                    glBeginQuery(GL_VERTICES_SUBMITTED, query);
+                }
+            }
+            if (stage == AFTER_TRIPWIRE_BLOCKS && TRIPWIRE) {
+                require(glGetQueryi(GL_VERTICES_SUBMITTED, GL_CURRENT_QUERY) == query, "Tripwire query interrupted");
+                glEndQuery(GL_VERTICES_SUBMITTED);
+                long submitted = glGetQueryObjectui64(query, GL_QUERY_RESULT);
+                require((submitted > 0) == (checkpoint == 1 || checkpoint == 2),
+                        "Unexpected Tripwire vertex count at " + LABELS[checkpoint] + ": " + submitted);
+                wires.append(LABELS[checkpoint]).append(',').append(submitted).append('\n');
             }
             if (stage == AFTER_PARTICLES) {
                 require(draw == (particles == null ? target : particles).frameBufferId, "wrong particles event target");
@@ -172,6 +203,7 @@ final class SemanticsProbe {
         require(target.width == window.getWidth() && target.height == window.getHeight(), "stale main framebuffer dimensions");
         events.clear();
         tailDrawn = false;
+        cameraStepped = false;
         armed = true;
         System.out.println("HOSTPERF CAPTURE " + progress(game));
         return false;
@@ -209,6 +241,7 @@ final class SemanticsProbe {
                 glDeleteQueries(query);
                 Files.writeString(Path.of("semantics.csv"), trace);
                 Files.writeString(Path.of("solid-geometry.csv"), geometry);
+                if (TRIPWIRE) Files.writeString(Path.of("tripwire-geometry.csv"), wires);
                 if (SHARED) Files.writeString(Path.of("shared-geometry.csv"), shared);
                 if (RESORT) Files.writeString(Path.of("resort-uploads.txt"), resortUploads + "\n");
                 return true;
@@ -241,6 +274,14 @@ final class SemanticsProbe {
             player.getAbilities().flying = true;
             player.onUpdateAbilities();
             player.setDeltaMovement(Vec3.ZERO);
+            if (TRIPWIRE) {
+                // This is the runner's private first save only. The second save starts empty again.
+                var pos = BlockPos.containing(target.x - 3, target.y, target.z);
+                var state = Blocks.TRIPWIRE.defaultBlockState()
+                        .setValue(TripWireBlock.NORTH, true).setValue(TripWireBlock.SOUTH, true);
+                require(server.overworld().setBlock(pos, state, Block.UPDATE_CLIENTS | Block.UPDATE_KNOWN_SHAPE),
+                        "Could not place tripwire");
+            }
             player.connection.teleport(target.x, target.y, target.z, player.getYRot(), player.getXRot());
         });
         return true;

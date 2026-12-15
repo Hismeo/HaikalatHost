@@ -29,6 +29,8 @@ final class TraversalFixture {
     private final double altitude = Integer.getInteger("hostperf.travelAltitude", 160);
     private final int fullViewChunks;
     private final AtomicInteger loads = new AtomicInteger(), unloads = new AtomicInteger();
+    private final StringBuilder samples = new StringBuilder(
+            "step,elapsed_ns,loaded_chunks,rendered_sections,upload_queue_empty\n");
     private final StringBuilder endpoints = new StringBuilder("leg,endpoint,rendered_step,settled_elapsed_ns,"
             + "stable_start_epoch_ms,stable_end_epoch_ms,loaded_chunks,rendered_sections,client_chunk_loads,client_chunk_unloads,"
             + "arrived_elapsed_ns,stable_elapsed_ns,ready_checks\n");
@@ -39,7 +41,7 @@ final class TraversalFixture {
     private volatile boolean capturing;
     private volatile int sentSteps, renderedSteps;
     private volatile RuntimeException serverFailure;
-    private int ticks, previousSendTick;
+    private int ticks, previousSendTick, lastSample;
     private long finalStepRenderedAt, stableSince, stableEpochMs, arrived, lastReady;
     private int stableSections, stableLoads, stableUnloads, readyChecks;
     private int stableChunks = -1, lastEndpointLoads, lastEndpointUnloads;
@@ -117,6 +119,15 @@ final class TraversalFixture {
             throw new IllegalStateException("Camera left the scripted route at " + actual);
         }
         if (pending != seen && Math.abs(actual.x - targetX(pending)) <= POSITION_TOLERANCE) {
+            // Sample the first rendered frame at every waypoint, including the last one
+            // before streaming settles. A faster run may simply be showing less terrain.
+            if (pending != lastSample) {
+                samples.append(pending).append(',').append(now - phaseStart).append(',')
+                        .append(game.level.getChunkSource().getLoadedChunksCount()).append(',')
+                        .append(game.levelRenderer.countRenderedSections()).append(',')
+                        .append(game.levelRenderer.hasRenderedAllSections()).append('\n');
+                lastSample = pending;
+            }
             if (legs > 1 && pending % stepsPerLeg == 0 && !settledEndpoint(game, pending, now, phaseStart)) return;
             renderedSteps = pending;
             if (pending == steps) finalStepRenderedAt = now;
@@ -133,7 +144,7 @@ final class TraversalFixture {
                 && now - lastReady < ENDPOINT_STABLE_NS / 3) return false;
         int sections = game.levelRenderer.countRenderedSections();
         boolean ready = game.levelRenderer.hasRenderedAllSections();
-        if (chunks < fullViewChunks || sections == 0 || chunks != stableChunks || sections != stableSections
+        if (!ready || chunks < fullViewChunks || sections == 0 || chunks != stableChunks || sections != stableSections
                 || loaded != stableLoads || unloaded != stableUnloads) {
             stableChunks = -1;
             if (!ready || chunks < fullViewChunks || sections == 0) return false;
@@ -146,7 +157,6 @@ final class TraversalFixture {
             stableEpochMs = System.currentTimeMillis();
             return false;
         }
-        if (!ready) return false;
         lastReady = now;
         if (++readyChecks < 4) return false;
         if (loaded <= lastEndpointLoads || unloaded <= lastEndpointUnloads) {
@@ -188,6 +198,7 @@ final class TraversalFixture {
         info.setProperty("traverse.legs", Integer.toString(legs));
         info.setProperty("traverse.steps_per_leg", Integer.toString(stepsPerLeg));
         info.setProperty("traverse.full_view_chunks", Integer.toString(fullViewChunks));
+        Files.writeString(Path.of("route-steps.csv"), samples);
         if (legs > 1) Files.writeString(Path.of("route-legs.csv"), endpoints);
         info.setProperty("traverse.blocks", Long.toString((long) renderedSteps * stepBlocks));
         info.setProperty("traverse.min_interval_ticks", Integer.toString(intervalTicks));

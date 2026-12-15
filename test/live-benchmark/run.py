@@ -13,6 +13,7 @@ import subprocess
 import sys
 from zipfile import ZipFile, ZIP_DEFLATED
 
+from display_state import during, observe_display
 from runtime import argfile, runtime
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -55,11 +56,18 @@ def prepare_probe(args, out, libs):
     classes.mkdir()
     javac_args = out / 'javac-args.txt'
     cp = os.pathsep.join(str(x) for x in [args.compile_mc, args.hkl_api, *libs])
+    if args.capture_ranges:
+        cp += os.pathsep + str(args.capture_host)
     semantic_mixins = ['TailProbeMixin', 'VisibleSectionsAccessor', 'OcclusionStatusAccessor', 'SectionBufferAccessor',
                        'LightTextureMixin', 'TextureAtlasMixin']
     sources = [SOURCES / (name + '.java') for name in ('LiveProbe', 'TraversalFixture', 'MouseMixin', 'ResortProbeMixin',
         'SwapMixin', 'LevelTimerMixin', 'TerrainTimerMixin', 'SemanticsProbe', 'HiddenWindowMixin', 'MixedFixture',
-        'SamplerMapAccessor', *semantic_mixins)]
+        'SamplerMapAccessor', 'ShaderTimerMixin', 'BufferTimerMixin', 'MotionCameraMixin', 'DenseFixture',
+        'QuadCapture', 'QuadCaptureMixin', 'FrustumCapture', 'FrustumCaptureMixin', 'FrustumAccessor',
+        'GuiTimerMixin', 'SortTimerMixin', 'RendererEvidence', 'LayerCapture', 'FaceCapture', 'FaceCaptureMixin',
+        'RangeCapture', 'ModelTimerMixin', 'ItemTimerMixin', *semantic_mixins)]
+    if args.capture_ranges:
+        sources.append(SOURCES / 'RangeCaptureMixin.java')
     argfile(javac_args, ['-proc:none', '--release', '21', '-encoding', 'UTF-8', '-cp', cp, '-d', classes, *sources])
     subprocess.run([str(args.java_home / 'bin/javac.exe'), '@' + str(javac_args)], check=True)
     probe = out / 'hostperf.jar'
@@ -79,8 +87,16 @@ config="hostperf.mixins.json"
             'client': ['MouseMixin', 'SwapMixin', 'LevelTimerMixin']
                 + (semantic_mixins if args.verify_semantics else [])
                 + (['ResortProbeMixin'] if args.resort else [])
-                + (['TerrainTimerMixin'] if args.terrain_timing else [])
+                + (['TerrainTimerMixin', 'BufferTimerMixin', 'ShaderTimerMixin', 'GuiTimerMixin', 'SortTimerMixin']
+                   if args.terrain_timing else [])
+                + (['ModelTimerMixin', 'ItemTimerMixin'] if args.terrain_timing and args.mixed else [])
                 + (['SamplerMapAccessor'] if args.mixed else [])
+                + (['QuadCaptureMixin'] if args.capture_quads else [])
+                + (['FrustumAccessor', 'FrustumCaptureMixin'] if args.capture_frustum else [])
+                + (['VisibleSectionsAccessor'] if args.capture_layers else [])
+                + (['FaceCaptureMixin'] if args.capture_faces else [])
+                + (['RangeCaptureMixin'] if args.capture_ranges else [])
+                + (['MotionCameraMixin'] if args.phase == 'motion' or args.camera_step else [])
                 + (['HiddenWindowMixin'] if args.hidden else []),
             'injectors': {'defaultRequire': 1},
         }))
@@ -118,7 +134,7 @@ def run_client(args, out, run, probe, world, launch):
         if digest(config) != run['config_sha256']:
             raise RuntimeError('Frozen client configuration changed: ' + str(config))
         (folder / 'config').mkdir()
-        shutil.copyfile(config, folder / 'config' / 'haikalathost-client.toml')
+        shutil.copyfile(config, folder / 'config' / config.name)
     if args.hidden:
         (folder / 'config').mkdir(exist_ok=True)
         (folder / 'config/fml.toml').write_text('earlyWindowControl = false\n', encoding='utf8')
@@ -136,8 +152,14 @@ def run_client(args, out, run, probe, world, launch):
                       hidden=str(args.hidden).lower(), allowUnfocused=str(args.allow_unfocused).lower(),
                       verifySemantics=str(args.verify_semantics).lower(), expectHost=str(run['type'] == 'host').lower(),
                       expectSodium=str(run['type'] == 'sodium' or any(addon['id'] == 'sodium' for addon in run['addons'])).lower(),
-                      traverse=str(args.traverse).lower(), mixed=str(args.mixed).lower(),
-                      terrainTiming=str(args.terrain_timing).lower(),
+                      traverse=str(args.traverse).lower(), mixed=str(args.mixed).lower(), dense=str(args.dense).lower(),
+                      terrainTiming=str(args.terrain_timing).lower(), requireGl46=str(args.require_gl46).lower(),
+                      syncDebug=str(run['sync_debug']).lower(), noErrorContext=str(args.no_error_context).lower(),
+                      cameraStep=str(args.camera_step).lower(), stepDistance=args.step_distance,
+                      tripwire=str(args.tripwire).lower(),
+                      captureQuads=str(args.capture_quads).lower(), captureFrustum=str(args.capture_frustum).lower(),
+                      captureLayers=str(args.capture_layers).lower(), captureFaces=str(args.capture_faces).lower(),
+                      captureRanges=str(args.capture_ranges).lower(),
                       resort=str(args.resort).lower(), sharedVbo=str(args.shared_vbo).lower(),
                       expectPack=str(bool(pack)).lower(),
                       expectAddons=','.join(addon['id'] for addon in run['addons']),
@@ -162,7 +184,9 @@ def run_client(args, out, run, probe, world, launch):
         '--width', args.width, '--height', args.height, '--quickPlaySingleplayer', 'Fixture', *loader['arguments']['game']])
     print('START', run['case'], flush=True)
     nv = shutil.which('nvidia-smi')
-    with (folder / 'console.log').open('wb') as log, (folder / 'gpu-system.csv').open('wb') as gpu_log:
+    with (folder / 'console.log').open('wb') as log, (folder / 'gpu-system.csv').open('wb') as gpu_log, \
+            observe_display() as displays:
+        run['display_events'] = displays
         monitor = None
         if nv and not args.no_vram:
             monitor = subprocess.Popen([nv, '--query-gpu=timestamp,uuid,name,memory.used,memory.total', '--format=csv', '-l', '1'],
@@ -202,17 +226,41 @@ def run_client(args, out, run, probe, world, launch):
         return []
     rows = summarize(folder, run, args.travel_legs if args.traverse else 0,
                      warmup=(args.warmup, args.warmup_frames, not args.allow_unfocused), expected_phases=args.phases,
-                     terrain_timing=args.terrain_timing)
+                     terrain_timing=args.terrain_timing, require_gl46=args.require_gl46)
+    if args.capture_frustum:
+        run['frustum_capture_sha256'] = digest(folder / 'frustum.bin')
+    if args.capture_layers:
+        run['layer_capture_sha256'] = digest(folder / 'layers.bin')
+    if args.capture_faces:
+        run['face_capture_sha256'] = digest(folder / 'faces.bin')
+    if args.capture_ranges:
+        run['range_capture_sha256'] = digest(folder / 'ranges.bin')
     if args.mixed:
+        if args.capture_quads:
+            run['quad_capture_sha256'] = digest(folder / 'quad-order.bin')
         evidence = ('mixed_model_vertex_bytes', 'mixed_item_quad_bytes', 'mixed_particle_quad_bytes',
                     'mixed_immediate_index_bytes', 'mixed_sampler_bindings')
         if rows[0]['fixture'] != 'mixed' or any(int(rows[0][key] or 0) <= 0 for key in evidence):
             raise RuntimeError(f'Missing mixed fixture verification: {folder}')
         properties = dict(item[2:].split('=', 1) for item in extras)
-        if (properties.get(prefix + 'diagnostics', '').lower() == 'true'
-                and properties.get(prefix + 'modelParts', '').lower() == 'true'
-                and 'Haikalat model leaf:' not in (folder / 'console.log').read_text('utf8', errors='replace')):
-            raise RuntimeError(f'No model leaf reuse observed: {folder}')
+        if properties.get(prefix + 'diagnostics', '').lower() == 'true':
+            log = (folder / 'console.log').read_text('utf8', errors='replace')
+            requested = {
+                'modelParts': 'Haikalat model leaf:',
+                'cubeBatch': 'Haikalat shared cube corners active',
+                'itemStream': 'Haikalat flat item quad stream active',
+                'particleBatch': 'Haikalat stock particle quad stream active',
+            }
+            replaced = any(addon['id'] == 'immediatelyfast' for addon in run['addons'])
+            parents = {'cubeBatch': 'modelParts', 'itemStream': 'itemQuads', 'particleBatch': 'particleQuads'}
+            for name, marker in requested.items():
+                requested_here = properties.get(prefix + name, '').lower() == 'true'
+                if name in parents:
+                    requested_here &= not replaced and properties.get(prefix + parents[name], '').lower() == 'true'
+                if requested_here and marker not in log:
+                    raise RuntimeError(f'No evidence of requested {name} path: {folder}')
+                if not requested_here and marker in log:
+                    raise RuntimeError(f'Unexpected activation of {name} path: {folder}')
     print('PASS', run['case'], ' '.join(f'{row["scene"]}={row["fps"]:.1f}fps' for row in rows), flush=True)
     return rows
 
@@ -271,18 +319,40 @@ def write_terrain_storage(folder, props, phases):
     return rows
 
 
+def validate_terrain_storage(folder, row):
+    if any(not 0 <= row.get(arena + 'Live', -1) <= row.get(arena + 'Storage', -1) for arena in ('v', 'i')):
+        raise RuntimeError('Invalid arena occupancy in terrain storage evidence: ' + str(folder))
+    # Legacy Host reports source and replica traffic, without the rewrite's cumulative counters.
+    # Do not invent zero values for absent metrics or accept truncated current-format rows.
+    if {'sourceVertex', 'sourceIndex', 'vReplica', 'iReplica'} <= row.keys() and not (
+            {'fenceIssued', 'nativeDraws', 'submissions', 'uploadBytes', 'handoffs'} & row.keys()):
+        return
+    if not {'uploadBytes', 'nativeDraws', 'submissions'} <= row.keys():
+        raise RuntimeError('Incomplete terrain storage counters: ' + str(folder))
+    if row.get('fenceComplete', 0) > row.get('fenceIssued', 0) or row.get('indexUploadBytes', 0) > row['uploadBytes']:
+        raise RuntimeError('Invalid retirement or upload accounting: ' + str(folder))
+    if (row.get('failedSearches', 0) > row.get('capacityMisses', 0)
+            or row.get('reusedDraws', 0) > row['nativeDraws'] or row.get('reusedRuns', 0) > row['submissions']):
+        raise RuntimeError('Invalid mirror reuse or allocation accounting: ' + str(folder))
+
+
 def write_terrain_boundaries(folder, storage):
     """Report complete in-phase windows only. Durations are render-thread wall time, not GPU time."""
     counters = ('nativeDraws', 'vanillaDraws', 'submissions', 'handoffs', 'forcedSubmits', 'callbacks',
                 'reusedRuns', 'reusedDraws', 'encodedBytes', 'uploadBytes', 'indexUploadBytes', 'budgetMisses',
                 'capacityMisses', 'failedSearches', 'evictions', 'selectionNs', 'recordNs', 'playbackNs', 'handoffNs')
+    counters += tuple(k for k in ('earlyFlushes', 'rebasedDraws', 'emptyTripwire', 'projectionNs', 'tripwireNs',
+                                  'allocationNs', 'mirrorNs', 'compactNs', 'faceUploadNs', 'mirrorRequests',
+                                  'faceRequests') if k in storage[0])
     rows = []
     for start, end in zip(storage, storage[1:]):
         if not end['phase']:
             continue
         delta = {key: end[key] - start[key] for key in counters}
         if (min(delta.values()) < 0 or delta['submissions'] != delta['handoffs']
-                or delta['forcedSubmits'] > delta['handoffs'] or delta['reusedDraws'] > delta['nativeDraws']
+                  or delta['forcedSubmits'] > delta['handoffs']
+                  or delta['reusedDraws'] + delta.get('rebasedDraws', 0) > delta['nativeDraws']
+                  or delta.get('earlyFlushes', 0) > delta['submissions']
                 or delta['reusedRuns'] > delta['submissions'] or delta['failedSearches'] > delta['capacityMisses']):
             raise RuntimeError(f'Inconsistent terrain counters at {end["end_epoch_ms"]}: {folder}')
         calls = delta['submissions']
@@ -297,8 +367,31 @@ def write_terrain_boundaries(folder, storage):
             writer.writerows(rows)
 
 
+def route_steps(folder, count, intervals_ns):
+    """All clients must report the first frame at each step, before the endpoint hold."""
+    with (folder / 'route-steps.csv').open(newline='', encoding='utf8') as file:
+        rows = list(csv.DictReader(file))
+    if len(rows) != count:
+        raise ValueError(f'Incomplete route step samples: {folder}')
+    frames = iter(intervals_ns)
+    elapsed = 0
+    for step, row in enumerate(rows, 1):
+        when = int(row['elapsed_ns'])
+        if (int(row['step']) != step or when <= elapsed or int(row['loaded_chunks']) < 0
+                or int(row['rendered_sections']) < 0 or row['upload_queue_empty'] not in ('true', 'false')):
+            raise ValueError(f'Invalid observation at route step {step}: {folder}')
+        for duration in frames:
+            elapsed += duration
+            if elapsed >= when:
+                break
+        if elapsed != when:
+            raise ValueError(f'Route step {step} was not a measured frame: {folder}')
+    return rows
+
+
 def verify_route_legs(folder, props, storage, storage_expected, frames):
     legs = int(props.get('traverse.legs', 1))
+    samples = route_steps(folder, int(props['traverse.steps']), (int(f['interval_ns']) for f in frames))
     if legs == 1:
         return
     with (folder / 'route-legs.csv').open(newline='', encoding='utf8') as file:
@@ -325,6 +418,8 @@ def verify_route_legs(folder, props, storage, storage_expected, frames):
             arrival = int(end['arrived_elapsed_ns'])
             stable = int(end['stable_elapsed_ns'])
             if (not previous_ns < arrival <= stable <= elapsed - 3_000_000_000
+                    or int(samples[(leg - 1) * steps]['elapsed_ns']) <= previous_ns
+                    or int(samples[leg * steps - 1]['elapsed_ns']) != arrival
                     or int(end['loaded_chunks']) < int(props['traverse.full_view_chunks'])
                     or int(end['rendered_sections']) <= 0 or int(end['ready_checks']) < 4):
                 raise RuntimeError(f'Unsettled or incomplete footprint for route leg {leg}: {folder}')
@@ -379,6 +474,10 @@ def summarize_terrain(folder, frames, phases, stride):
     for phase in phases:
         samples = [row for row in timings if row['phase'] == phase]
         preparation = ('setup_render', 'apply_frustum', 'compile_sections', 'section_uploads')
+        preparation += tuple(k for k in ('sky', 'sky_first_bind', 'clouds', 'entity_draws', 'vbo_bind',
+                                          'vbo_upload', 'shader_apply', 'particles', 'hud', 'gui_flush', 'quad_sort',
+                                          'base_model', 'entity_layers', 'item_models')
+                             if k in timings[0])
         for layer in ('solid', 'cutout_mipped', 'cutout', 'translucent', 'tripwire', *preparation):
             cpu, gpu, attempted = [], [], 0
             for row in samples:
@@ -398,7 +497,10 @@ def summarize_terrain(folder, frames, phases, stride):
                 raise RuntimeError('No solid layer timing evidence: ' + str(folder))
             if layer in ('setup_render', 'compile_sections', 'section_uploads') and not cpu:
                 raise RuntimeError(f'Missing {layer} measurements: {folder}')
-            result = dict(phase=phase, layer=layer, cpu_frames=len(cpu), gpu_frames=len(gpu),
+            # A long, rare operation can dominate its conditional P50 yet cost almost nothing
+            # across the whole phase. Empty CPU spans are frames without that operation.
+            result = dict(phase=phase, layer=layer, cpu_frames=len(cpu), cpu_coverage=len(cpu) / len(samples),
+                          cpu_mean_per_frame_ms=sum(cpu) / len(samples), gpu_frames=len(gpu),
                           gpu_coverage=len(gpu) / attempted if attempted else '')
             for key, values in [('cpu', cpu), ('gpu', gpu)]:
                 for pct in (50, 95, 99):
@@ -410,9 +512,36 @@ def summarize_terrain(folder, frames, phases, stride):
         writer.writerows(rows)
 
 
-def summarize(folder, run, expected_legs=None, *, warmup=None, expected_phases=None, terrain_timing=False):
+def verify_renderer(run, props):
+    if props.get('gl.core46') != 'true':
+        raise ValueError('Missing GL 4.6 core runtime evidence')
+    if (run.get('sync_debug') or '-Dhaikalathost.nvidiaSyncDebug=true' in run.get('host_properties', ())) \
+            and props.get('gl.debug_sync') != 'true':
+        raise ValueError('Requested synchronous debug flag was not active at measurement start')
+    if run['type'] != 'sodium':
+        return
+    if not props.get('sodium.version') or int(props.get('sodium.visible', '0')) <= 0:
+        raise ValueError('Missing Sodium runtime evidence')
+    # The JVM can ignore or rewrite invalid options. Compare to what the active renderer read.
+    observed = {re.sub(r'([A-Z])', r'_\1', k[7:]).lower(): v for k, v in props.items() if k.startswith('sodium.')}
+    if run.get('config'):
+        requested = json.loads(Path(run['config']).read_text(encoding='utf8'))
+        for group, fields in requested.items():
+            if group == 'notifications':
+                continue
+            for field, value in fields.items():
+                key = f'{group}.{field}'
+                expected = str(value).lower() if isinstance(value, bool) else str(value)
+                if observed.get(key) != expected:
+                    raise ValueError(f'Sodium ignored {key}={expected}, got {observed.get(key)}')
+    run['sodium_settings'] = {k: v for k, v in observed.items() if '.' in k}
+
+
+def summarize(folder, run, expected_legs=None, *, warmup=None, expected_phases=None, terrain_timing=False, require_gl46=False):
     props = dict(line.split('=', 1) for line in (folder / 'result.properties').read_text('utf8').splitlines()
                  if '=' in line and not line.startswith('#'))
+    if require_gl46:
+        verify_renderer(run, props)
     with (folder / 'frames.csv').open(newline='', encoding='utf8') as file:
         frames = list(csv.DictReader(file))
     with (folder / 'checks.csv').open(newline='', encoding='utf8') as file:
@@ -461,10 +590,17 @@ def summarize(folder, run, expected_legs=None, *, warmup=None, expected_phases=N
                    vram_system_peak_mib=max(vram) if vram else '', all_checkpoints_focused=all(c['focused'] == 'true' for c in verify),
                    chunks_min=min(int(c['loaded_chunks']) for c in verify), chunks_max=max(int(c['loaded_chunks']) for c in verify),
                    graphics=props['settings'], clouds=props['clouds'], gpu=props['gpu'], gl=props['gl'], java=props['java'], camera=props['camera'],
-                   fixture=props.get('fixture', 'world'), mixed_entities=props.get('mixed.entities_rendered', ''),
+                   gl46=props.get('gl.core46', ''), gl_flags=props.get('gl.flags', ''), gl_no_error=props.get('gl.no_error', ''),
+                   gl_debug_output=props.get('gl.debug_output', ''),
+                   gl_debug_sync=props.get('gl.debug_sync', ''), sodium_version=props.get('sodium.version', ''),
+                   sodium_ahead=props.get('sodium.advanced.cpuRenderAheadLimit', ''),
+                   sodium_builders=props.get('sodium.performance.chunkBuilderThreads', ''),
+                   fixture=props.get('fixture', 'world'), dense_blocks=props.get('dense.blocks', ''),
+                   mixed_entities=props.get('mixed.entities_rendered', ''),
                    mixed_particles=props.get('mixed.particles_alive', ''), mixed_hud_frames=props.get('mixed.hud_frames', ''),
                    mixed_item_quad_bytes=props.get('mixed.item_quad_bytes', ''),
                    mixed_model_vertex_bytes=props.get('mixed.model_vertex_bytes', ''),
+                   mixed_independent_poses=props.get('mixed.independent_poses', ''),
                    mixed_sampler_bindings=props.get('mixed.sampler_bindings', ''),
                    mixed_particle_quad_bytes=props.get('mixed.particle_quad_bytes', ''),
                    mixed_immediate_index_bytes=props.get('mixed.immediate_index_bytes', ''),
@@ -481,18 +617,15 @@ def summarize(folder, run, expected_legs=None, *, warmup=None, expected_phases=N
                     or final.get('sections_ready') != 'true' or (strict_focus and final.get('focused') != 'true')):
                 raise RuntimeError(f'Warmup did not meet the launch requirements for {scene}: {folder}')
             row.update(warmup_seconds=elapsed / 1e9, warmup_frames=count)
+        if 'display_events' in run:
+            row['display'] = during(run['display_events'], int(props[scene + '.warmup_start_epoch_ms']),
+                                    int(props[scene + '.end_epoch_ms']))
         results.append(row)
     if terrain_timing:
         summarize_terrain(folder, frames, phases, int(props['gpu_stride']))
     storage = write_terrain_storage(folder, props, phases)
     for row in storage:
-        if any(not 0 <= row.get(arena + 'Live', -1) <= row.get(arena + 'Storage', -1) for arena in ('v', 'i')):
-            raise RuntimeError('Invalid arena occupancy in terrain storage evidence: ' + str(folder))
-        if row.get('fenceComplete', 0) > row.get('fenceIssued', 0) or row.get('indexUploadBytes', 0) > row['uploadBytes']:
-            raise RuntimeError('Invalid retirement or upload accounting: ' + str(folder))
-        if (row.get('failedSearches', 0) > row.get('capacityMisses', 0)
-                or row.get('reusedDraws', 0) > row['nativeDraws'] or row.get('reusedRuns', 0) > row['submissions']):
-            raise RuntimeError('Invalid mirror reuse or allocation accounting: ' + str(folder))
+        validate_terrain_storage(folder, row)
     if storage and 'fenceIssued' in storage[0]:
         drain = re.search(r'Haikalat terrain drained: fence_issued=(\d+) fence_complete=(\d+) teardown_ns=(\d+)',
                           (folder / 'console.log').read_text(encoding='utf8', errors='replace'))
@@ -515,24 +648,52 @@ def summarize(folder, run, expected_legs=None, *, warmup=None, expected_phases=N
     return results
 
 
+def output_directory(path, world):
+    # Python 3.9 on Windows can leave resolve() relative when several path
+    # components are missing. The child JVM starts in its own case directory.
+    output = path.absolute().resolve()
+    if output.is_relative_to(world.resolve(strict=True)):
+        raise ValueError('Output cannot be created inside the input world')
+    return output
+
+
+def matched_display_orders(counts, rows, cycle, target):
+    """Stop only on balanced whole cycles. Never inspect performance to choose a stopping point."""
+    states = {r.get('display') for r in rows}
+    if len(states) != 1 or not states <= {'on', 'dim', 'off'}:
+        return None
+    state = states.pop()
+    orders = counts.setdefault(state, [0, 0])
+    orders[cycle % 2] += 1
+    return state if min(orders) >= target else None
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--out', type=Path, required=True, help='New output directory, never overwritten')
     parser.add_argument('--world', type=Path, required=True, help='Existing local fixture world, read-only input')
     parser.add_argument('--variant', action='append', required=True,
-                        help='vanilla, label=vanilla or label=Host.jar, in run order')
+                        help='vanilla, label=vanilla, label=sodium (with --sodium) or label=Host.jar, in run order')
     parser.add_argument('--sodium', type=Path, help='Separate optional Sodium reference, without Host')
+    parser.add_argument('--require-gl46', action='store_true', help='Verify a live GL 4.6 core context and renderer settings before sampling')
+    parser.add_argument('--sync-debug', action='append', default=[], metavar='HOST_LABEL',
+                        help='Diagnostic: enable GL_DEBUG_OUTPUT_SYNCHRONOUS in one isolated Host context')
+    parser.add_argument('--no-error-context', action='store_true',
+                        help='Measurement only: request a GL no-error context for every hidden client in this run')
     parser.add_argument('--host-property', action='append', default=[], help='Set haikalathost.<key>=<value> for all Host variants')
     parser.add_argument('--variant-property', action='append', default=[], help='Set label:key=value on one Host variant')
-    parser.add_argument('--variant-config', action='append', default=[], help='Set label=haikalathost-client.toml for one Host variant')
+    parser.add_argument('--variant-config', action='append', default=[], help='Set label=file for a Host TOML or standalone sodium-options.json')
     parser.add_argument('--variant-pack', action='append', default=[], help='Select label=ResourcePack.zip for one case')
     parser.add_argument('--variant-addon', action='append', default=[], help='Install label:modid=Addon.jar in one case')
-    parser.add_argument('--prism', type=Path, default=Path(os.environ['APPDATA']) / 'PrismLauncher')
+    parser.add_argument('--prism', type=Path, default=Path(os.getenv('APPDATA', Path.home())) / 'PrismLauncher')
     parser.add_argument('--runtime-cache', type=Path, help='Use SHA-1 verified files here for missing Prism libraries')
     java_home = os.getenv('JAVA_HOME')
     parser.add_argument('--java-home', type=Path, default=java_home, required=not java_home, help='Java 21 home (defaults to JAVA_HOME)')
     parser.add_argument('--compile-mc', type=Path, default=ROOT / 'build/moddev/artifacts/neoforge-21.1.215.jar')
-    parser.add_argument('--hkl-api', type=Path, default=ROOT.parent / 'HKLBenchmark/build/libs/HKLBenchmark-0.1.0-SNAPSHOT-api.jar')
+    benchmark = ROOT / 'vendor/HKLBenchmark'
+    if not (benchmark / 'settings.gradle').is_file():
+        benchmark = ROOT.parent / 'HKLBenchmark'
+    parser.add_argument('--hkl-api', type=Path, default=benchmark / 'build/libs/HKLBenchmark-0.1.0-SNAPSHOT-api.jar')
     parser.add_argument('--neo-version', default='21.1.267', help='Installed production NeoForge runtime')
     parser.add_argument('--width', type=int, default=1280)
     parser.add_argument('--height', type=int, default=720)
@@ -543,11 +704,20 @@ def main():
     parser.add_argument('--warmup', type=int, default=30, help='Minimum seconds of settled warmup per phase')
     parser.add_argument('--warmup-frames', type=int, default=2000, help='Minimum frames during each warmup')
     parser.add_argument('--seconds', type=int, default=20)
-    parser.add_argument('--phase', choices=['fixed', 'turn'], help='Measure only the selected performance scenario')
+    parser.add_argument('--phase', choices=['fixed', 'turn', 'motion'], help='Measure only the selected performance scenario')
+    parser.add_argument('--dense', action='store_true', help='Bake a 51,200-block four-layer lattice in the private world copy')
     parser.add_argument('--verify-semantics', action='store_true', help='Verify stage order, GL, resize, reload and a second world')
+    parser.add_argument('--camera-step', type=float, nargs='?', const=.1875, metavar='BLOCKS',
+                        help='Offset readback views by +/- this distance along X (default 0.1875, maximum 32)')
+    parser.add_argument('--tripwire', action='store_true', help='Place real tripwire during the Fabulous resort check and count submitted vertices')
     parser.add_argument('--resort', action='store_true', help='Move the camera between lifecycle checkpoints and require index uploads')
     parser.add_argument('--shared-vbo', action='store_true', help='Draw a real Solid VBO twice from a third-party callback and check its uniforms')
     parser.add_argument('--mixed', action='store_true', help='Measure a fixed world view with additional entities, particles and HUD')
+    parser.add_argument('--capture-quads', action='store_true', help='Record 64 stock mixed batches for HKLBenchmark replay')
+    parser.add_argument('--capture-frustum', action='store_true', help='Record 32 stock culling views for HKLBenchmark replay')
+    parser.add_argument('--capture-layers', action='store_true', help='Record visible section publications for HKLBenchmark replay')
+    parser.add_argument('--capture-faces', action='store_true', help='Record sequential block meshes for HKLBenchmark replay')
+    parser.add_argument('--capture-ranges', action='store_true', help='Record Host terrain arena lifetimes for HKLBenchmark')
     parser.add_argument('--hidden', action='store_true', help='Create an invisible GL 4.6 window')
     parser.add_argument('--traverse', action='store_true', help='Replace fixed/turn with an acknowledged cold-approach route')
     parser.add_argument('--travel-steps', type=int, default=64, help='Acknowledged positions per leg')
@@ -557,6 +727,8 @@ def main():
     parser.add_argument('--travel-altitude', type=int, default=160)
     parser.add_argument('--timeout', type=int, default=600)
     parser.add_argument('--repeats', type=int, default=1)
+    parser.add_argument('--matched-orders', type=int, default=0,
+                        help='Stop after this many forward and reverse cycles at the same display state. Repeats is the cap.')
     parser.add_argument('--focus-retries', type=int, default=1, help='Retry a focus-invalidated sample in a fresh process')
     parser.add_argument('--jfr', action='store_true', help='Record diagnostic JFR (do not mix with unprofiled comparisons)')
     parser.add_argument('--terrain-timing', action='store_true', help='Record CPU and sampled GPU time of five stock terrain layers')
@@ -565,17 +737,38 @@ def main():
     parser.add_argument('--keep-window', action='store_true')
     parser.add_argument('--allow-unfocused', action='store_true', help='Diagnostic only; no focused benchmark claim')
     args = parser.parse_args()
-    if (args.resort or args.shared_vbo) and not args.verify_semantics:
-        parser.error('--resort and --shared-vbo require --verify-semantics')
+    if args.camera_step is not None and not 0 < args.camera_step <= 32:
+        parser.error('--camera-step distance must be positive and at most 32 blocks')
+    args.step_distance = args.camera_step or 0
+    args.camera_step = args.camera_step is not None
+    if (args.resort or args.shared_vbo or args.camera_step) and not args.verify_semantics:
+        parser.error('--resort, --shared-vbo and --camera-step require --verify-semantics')
+    if args.tripwire and (not args.resort or args.graphics != 'FABULOUS'):
+        parser.error('--tripwire requires --resort --graphics FABULOUS')
     if args.verify_semantics and (args.traverse or args.phase or args.mixed or args.jfr or args.terrain_timing
-                                  or args.keep_window or args.repeats != 1):
+                                  or args.keep_window or args.require_gl46 or args.repeats != 1):
         parser.error('Semantic verification runs each variant once and exits after the lifecycle scenario')
     if args.hidden and not (args.verify_semantics or args.allow_unfocused):
         parser.error('--hidden frame sampling requires --allow-unfocused')
+    if args.matched_orders < 0 or 2 * args.matched_orders > args.repeats:
+        parser.error('--matched-orders requires at least twice as many --repeats')
+    if args.no_error_context and (not args.hidden or not args.require_gl46 or args.verify_semantics):
+        parser.error('--no-error-context requires --hidden --require-gl46 and cannot be used for correctness checks')
     if args.traverse and args.phase:
         parser.error('--traverse and --phase select different scenarios')
-    if args.mixed and (args.traverse or args.phase == 'turn'):
+    if args.dense and (args.traverse or args.verify_semantics or args.mixed):
+        parser.error('--dense requires an isolated frame measurement')
+    if args.mixed and (args.traverse or args.phase not in (None, 'fixed')):
         parser.error('--mixed requires a fixed view')
+    if args.capture_quads and (not args.mixed or args.variant != ['vanilla'] or args.variant_addon
+                               or args.variant_pack or args.sodium or args.repeats != 1):
+        parser.error('--capture-quads requires one --mixed --variant vanilla run without addons or packs')
+    if args.capture_frustum and (args.phase != 'turn' or args.variant != ['vanilla'] or args.variant_addon
+                                 or args.variant_pack or args.sodium or args.repeats != 1 or args.distance > 16):
+        parser.error('--capture-frustum requires one --phase turn --distance 16 (or less) --variant vanilla run without addons or packs')
+    if (args.capture_layers or args.capture_faces) and (not args.traverse or args.variant != ['vanilla'] or args.variant_addon
+                                or args.variant_pack or args.sodium or args.repeats != 1 or args.distance > 16):
+        parser.error('Layer or face capture requires one --traverse --distance 16 (or less) --variant vanilla run without addons or packs')
     args.phases = ['traverse'] if args.traverse else [args.phase or 'fixed'] if args.phase or args.mixed else ['fixed', 'turn']
     if not (args.world / 'level.dat').is_file() or not args.compile_mc.is_file() or not args.hkl_api.is_file():
         parser.error('World level.dat, Gradle-prepared compile JAR or HKLBenchmark API missing')
@@ -601,14 +794,20 @@ def main():
         name, equals, file = value.partition('=')
         if not re.fullmatch(r'[A-Za-z0-9_-]+', name) or (not equals and name != 'vanilla'):
             parser.error('Expected vanilla, label=vanilla or label=Host.jar')
-        host = bool(equals) and file != 'vanilla'
-        variants.append(dict(name=name, type='host' if host else 'vanilla',
-                             source=Path(file).resolve(strict=True) if host else None))
-    if args.sodium:
+        if file == 'sodium' and not args.sodium:
+            parser.error('A label=sodium variant requires --sodium path/to/sodium.jar')
+        kind = 'sodium' if file == 'sodium' else 'host' if equals and file != 'vanilla' else 'vanilla'
+        source = args.sodium if kind == 'sodium' else Path(file) if kind == 'host' else None
+        variants.append(dict(name=name, type=kind, source=source.resolve(strict=True) if source else None))
+    if args.sodium and not any(v['type'] == 'sodium' for v in variants):
         variants.append(dict(name='sodium', type='sodium', source=args.sodium.resolve(strict=True)))
     setups = {variant['name']: variant for variant in variants}
     if len(variants) != len(setups):
         parser.error('Duplicate variant label')
+    if args.capture_ranges:
+        if not args.traverse or len(variants) != 1 or variants[0]['type'] != 'host' or args.variant_addon:
+            parser.error('--capture-ranges requires a single Host traversal without addons')
+        args.capture_host = variants[0]['source']
     addons = {v['name']: {} for v in variants}
     for spec in args.variant_addon:
         key, equals, file = spec.partition('=')
@@ -618,8 +817,8 @@ def main():
                 or mod_id == 'sodium' and setups[name]['type'] == 'sodium'):
             parser.error('Expected a unique --variant-addon label:modid=Addon.jar')
         addons[name][mod_id] = Path(file).resolve(strict=True)
-    if (args.resort or args.shared_vbo) and (args.sodium or any('sodium' in entries for entries in addons.values())):
-        parser.error('--resort and --shared-vbo require the stock section renderer and cannot be run with Sodium')
+    if (args.resort or args.shared_vbo or args.camera_step) and (args.sodium or any('sodium' in entries for entries in addons.values())):
+        parser.error('--resort, --shared-vbo and --camera-step require the stock section renderer')
     packs = {}
     for spec in args.variant_pack:
         name, sep, file = spec.partition('=')
@@ -627,6 +826,8 @@ def main():
             parser.error('Expected a single --variant-pack label=ResourcePack.zip per case')
         packs[name] = Path(file).resolve(strict=True)
     args.variant_properties = {v['name']: [] for v in variants if v['type'] == 'host'}
+    if any(label not in args.variant_properties for label in args.sync_debug) or args.sync_debug and not args.require_gl46:
+        parser.error('--sync-debug takes a Host label and requires --require-gl46 to record the actual context state')
     for spec in args.variant_property:
         name, sep, prop = spec.partition(':')
         if name not in args.variant_properties or not sep or '=' not in prop:
@@ -635,12 +836,13 @@ def main():
     configs = {}
     for spec in args.variant_config:
         name, sep, file = spec.partition('=')
-        if name not in args.variant_properties or not sep or name in configs:
-            parser.error('Expected a single --variant-config label=file per Host case')
+        if name not in setups or setups[name]['type'] == 'vanilla' or not sep or name in configs:
+            parser.error('Expected a single --variant-config label=file per Host or Sodium case')
         configs[name] = Path(file).resolve(strict=True)
-    out = args.out.resolve()
-    if out.is_relative_to(args.world.resolve()):
-        parser.error('Output cannot be created inside the input world')
+    try:
+        out = output_directory(args.out, args.world)
+    except (OSError, ValueError) as error:
+        parser.error(str(error))
     out.mkdir(parents=True, exist_ok=False)
     world = out / 'world-input'
     shutil.copytree(args.world, world, ignore=shutil.ignore_patterns('session.lock'))
@@ -653,6 +855,7 @@ def main():
                         'jdk.Compilation#threshold=1ms'], check=True)
     for setup in variants:
         name = setup['name']
+        setup['sync_debug'] = name in args.sync_debug
         source = setup.pop('source')
         setup['jar'] = None
         setup['addons'] = []
@@ -663,7 +866,7 @@ def main():
             shutil.copyfile(source, frozen)
             setup.update(jar=str(frozen), sha256=digest(frozen))
             if name in configs:
-                config = artifact_dir / 'haikalathost-client.toml'
+                config = artifact_dir / ('sodium-options.json' if setup['type'] == 'sodium' else 'haikalathost-client.toml')
                 shutil.copyfile(configs[name], config)
                 setup.update(config=str(config), config_sha256=digest(config))
         for mod_id, addon in addons[name].items():
@@ -678,23 +881,30 @@ def main():
             setup.update(pack=str(frozen), pack_sha256=digest(frozen))
     manifest = dict(created_utc=datetime.now(timezone.utc).isoformat(), command=sys.argv[1:], minecraft='1.21.1', neoforge=args.neo_version, hkl_api_sha256=digest(args.hkl_api), compile_mc_sha256=digest(args.compile_mc),
                     world_sha256=world_hashes, hostperf_sha256=digest(probe),
-                    phases=[] if args.verify_semantics else args.phases,
+                    phases=[] if args.verify_semantics else args.phases, repeats=args.repeats,
                     warmup_s=None if args.verify_semantics else args.warmup,
                     phase_s=None if args.verify_semantics else args.seconds,
                     jfr=args.jfr, jfr_settings_sha256=digest(out / 'diagnostic.jfc') if args.jfr else None,
                     focus_retries=args.focus_retries, gpu_timing=not args.no_gpu_timing and not args.verify_semantics,
-                    terrain_timing=args.terrain_timing,
+                    terrain_timing=args.terrain_timing, require_gl46=args.require_gl46, no_error_context=args.no_error_context,
                     focused=not args.allow_unfocused and not args.verify_semantics,
                     verify_semantics=args.verify_semantics, resort=args.resort, shared_vbo=args.shared_vbo, hidden=args.hidden,
-                    fixture='mixed' if args.mixed else 'world',
+                    camera_step=args.camera_step, step_distance=args.step_distance, yaw=args.yaw, pitch=args.pitch,
+                    tripwire=args.tripwire, capture_quads=args.capture_quads,
+                    capture_frustum=args.capture_frustum, capture_layers=args.capture_layers, capture_faces=args.capture_faces,
+                    capture_ranges=args.capture_ranges,
+                    fixture='mixed' if args.mixed else 'dense' if args.dense else 'world',
                     warmup_min_frames=None if args.verify_semantics else args.warmup_frames,
                     short_warmup=not args.verify_semantics and (args.warmup < 30 or args.warmup_frames < 2000), options=options(args),
                     traverse=dict(steps=args.travel_steps, step_blocks=args.travel_step_blocks,
                                   interval_ticks=args.travel_interval_ticks, altitude=args.travel_altitude,
-                                  legs=args.travel_legs) if args.traverse else None,
+                                  legs=args.travel_legs, step_samples=True) if args.traverse else None,
                     compile_api_sha256=digest(args.compile_mc), variants=variants, runs=[])
     rows = []
+    if args.matched_orders:
+        manifest.update(repeats_limit=args.repeats, matched_orders=args.matched_orders, display_orders={})
     for cycle in range(args.repeats):
+        start_row = len(rows)
         order = variants if cycle % 2 == 0 else variants[::-1]
         for setup in order:
             case = f'{cycle + 1:02d}-{setup["name"]}'
@@ -722,6 +932,17 @@ def main():
                     raise
                 finally:
                     (out / 'manifest.json').write_text(json.dumps(manifest, indent=2), encoding='utf8')
+        if args.matched_orders:
+            state = matched_display_orders(manifest['display_orders'], rows[start_row:], cycle, args.matched_orders)
+            manifest['matched_display'] = state
+            if state:
+                manifest['repeats'] = cycle + 1
+            (out / 'manifest.json').write_text(json.dumps(manifest, indent=2), encoding='utf8')
+            print('Matched display orders', manifest['display_orders'], flush=True)
+            if state:
+                break
+    if args.matched_orders and not manifest.get('matched_display'):
+        print('Repeat limit reached without balanced display orders. Results are exploratory.')
 
 
 if __name__ == '__main__':

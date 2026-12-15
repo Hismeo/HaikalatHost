@@ -1,6 +1,8 @@
 package com.haikalat.check.performance;
 
 import com.mojang.blaze3d.platform.Window;
+import com.mojang.blaze3d.vertex.MeshData;
+import com.mojang.blaze3d.vertex.VertexSorting;
 import com.haikalat.benchmark.api.FrameSeries;
 import net.minecraft.client.CameraType;
 import net.minecraft.client.GraphicsStatus;
@@ -17,10 +19,12 @@ import net.neoforged.fml.ModList;
 import net.neoforged.fml.common.Mod;
 import net.neoforged.neoforge.client.event.RenderFrameEvent;
 import net.neoforged.neoforge.common.NeoForge;
+import net.neoforged.neoforge.event.entity.EntityJoinLevelEvent;
 import net.neoforged.neoforge.event.server.ServerAboutToStartEvent;
 import org.lwjgl.glfw.GLFW;
 import org.lwjgl.opengl.GL;
 import org.lwjgl.opengl.GL11C;
+import org.lwjgl.opengl.GL46C;
 import org.lwjgl.opengl.GL15C;
 import org.lwjgl.opengl.GL33C;
 
@@ -72,6 +76,12 @@ public final class LiveProbe {
     private final int fullViewChunks = semantics != null || TRAVERSE ? fullViewChunks() : 0;
     private final TraversalFixture traversal = TRAVERSE ? new TraversalFixture(fullViewChunks) : null;
     private final MixedFixture mixed = Boolean.getBoolean("hostperf.mixed") ? new MixedFixture() : null;
+    private final QuadCapture capture = Boolean.getBoolean("hostperf.captureQuads") ? new QuadCapture() : null;
+    private final FrustumCapture frusta = Boolean.getBoolean("hostperf.captureFrustum") ? new FrustumCapture() : null;
+    private final LayerCapture layers = Boolean.getBoolean("hostperf.captureLayers") ? new LayerCapture() : null;
+    private final FaceCapture faces = Boolean.getBoolean("hostperf.captureFaces") ? new FaceCapture() : null;
+    private final DenseFixture dense = Boolean.getBoolean("hostperf.dense") ? new DenseFixture() : null;
+    private double motionMin, motionMax;
     private final StringBuilder checkpoints = new StringBuilder(
             "phase,elapsed_ns,focused,loaded_chunks,rendered_sections,upload_queue_empty,route_step,client_chunk_loads,client_chunk_unloads\n");
     private final StringBuilder warmupChecks = new StringBuilder(
@@ -85,6 +95,7 @@ public final class LiveProbe {
     private long stableSince, phaseStart, previousSwap, nextCheck, threadStart, allocatedStart, renderStart, renderNs;
     private int phase, count, warmChunks = -1;
     private long semanticSections;
+    private volatile int excludedMobs;
     private volatile boolean prepared;
     private volatile RuntimeException preparationFailure;
     private boolean configured, done, requestedSemanticRefresh;
@@ -97,14 +108,27 @@ public final class LiveProbe {
         NeoForge.EVENT_BUS.addListener(this::endRender);
         if (semantics != null) {
             NeoForge.EVENT_BUS.addListener(semantics::stage);
-            NeoForge.EVENT_BUS.addListener(this::freezeRandomTicks);
+            NeoForge.EVENT_BUS.addListener(this::freezeTerrain);
+            NeoForge.EVENT_BUS.addListener(this::excludeMobileActors);
         }
     }
 
-    private void freezeRandomTicks(ServerAboutToStartEvent event) {
-        // A leaf decay or a grass update between two captures changes the baked input.
-        // Set this before the first world tick and only for disposable pixel-test worlds.
-        event.getServer().getWorldData().getGameRules().getRule(GameRules.RULE_RANDOMTICKING).set(0, null);
+    // Only the disposable terrain reference worlds. A one-off radius sweep can miss
+    // mobs in chunks that load later, especially when the captured camera crosses a cell.
+    private void excludeMobileActors(EntityJoinLevelEvent event) {
+        if (!event.getLevel().isClientSide() && event.getEntity() instanceof Mob) {
+            event.setCanceled(true);
+            excludedMobs++;
+        }
+    }
+
+    private void freezeTerrain(ServerAboutToStartEvent event) {
+        // Sheep can eat grass outside the cleared area even with random ticks off. Freeze
+        // both causes of mesh changes before the first tick, in pixel-test copies only.
+        var rules = event.getServer().getWorldData().getGameRules();
+        rules.getRule(GameRules.RULE_DOMOBSPAWNING).set(false, null);
+        rules.getRule(GameRules.RULE_RANDOMTICKING).set(0, null);
+        rules.getRule(GameRules.RULE_MOBGRIEFING).set(false, null);
     }
 
     public static void swapped(Window window) {
@@ -117,6 +141,23 @@ public final class LiveProbe {
 
     public static void uploadedIndices(com.mojang.blaze3d.vertex.VertexBuffer buffer) {
         if (instance != null && instance.semantics != null) instance.semantics.uploadedIndices(buffer);
+    }
+
+    public static FrustumCapture frustumCapture() {
+        LiveProbe probe = instance;
+        return probe != null && probe.phaseStart != 0 && !probe.done ? probe.frusta : null;
+    }
+
+    public static void captureFaces(MeshData mesh) {
+        LiveProbe probe = instance;
+        if (probe != null && probe.faces != null && probe.phaseStart != 0 && !probe.done) probe.faces.upload(mesh);
+    }
+
+    public static void captureOrder(Object source, MeshData mesh, MeshData.SortState sorted, VertexSorting sorting) {
+        LiveProbe probe = instance;
+        if (probe != null && probe.capture != null && probe.phaseStart != 0 && !probe.done) {
+            probe.capture.observe(source, mesh, sorted, sorting);
+        }
     }
 
     private void beginRender(RenderFrameEvent.Pre event) {
@@ -156,7 +197,11 @@ public final class LiveProbe {
         if (probe != null && probe.terrain != null && probe.phaseStart != 0 && !probe.done) probe.terrain.end(layer);
     }
 
-    public enum Preparation { SETUP_RENDER, APPLY_FRUSTUM, COMPILE_SECTIONS, SECTION_UPLOADS }
+    public enum Preparation {
+        SETUP_RENDER, APPLY_FRUSTUM, COMPILE_SECTIONS, SECTION_UPLOADS,
+        SKY, SKY_FIRST_BIND, CLOUDS, ENTITY_DRAWS, VBO_BIND, VBO_UPLOAD, SHADER_APPLY,
+        PARTICLES, HUD, GUI_FLUSH, QUAD_SORT, BASE_MODEL, ENTITY_LAYERS, ITEM_MODELS
+    }
 
     public static void terrainPreparation(Preparation stage, boolean begin) {
         LiveProbe probe = instance;
@@ -185,7 +230,8 @@ public final class LiveProbe {
             if (preparationFailure != null) throw new IllegalStateException("Fixture setup failed", preparationFailure);
             if (!prepared) return;
             if (phaseStart == 0) {
-                if (traversal != null && !traversal.atOrigin(game)
+                if (dense != null && !dense.ready(game, station)
+                        || traversal != null && !traversal.atOrigin(game)
                         || mixed != null && game.player.position().distanceToSqr(station) > 0.04) {
                     warmStart = 0;
                     return;
@@ -194,6 +240,7 @@ public final class LiveProbe {
                 if (!warm(game, now)) return;
                 setCamera(game, YAW);
                 validate(game, window);
+                RendererEvidence.verify(info);
                 startPhase();
                 if (traversal != null) traversal.start();
                 return;
@@ -211,6 +258,7 @@ public final class LiveProbe {
             previousSwap = now;
             renderNs = 0;
             if (traversal != null) traversal.recordRenderedStep(game, now, phaseStart);
+            if (layers != null) layers.frame(game.levelRenderer);
             if (now >= nextCheck) {
                 validate(game, window);
                 checkpoints.append(PHASES[phase]).append(',').append(now - phaseStart).append(',')
@@ -299,6 +347,20 @@ public final class LiveProbe {
 
     private boolean turning() { return PHASES[phase].equals("turn"); }
 
+    public static double cameraOffset() {
+        LiveProbe probe = instance;
+        if (probe == null || probe.done) return 0.0;
+        if (probe.semantics != null) return probe.semantics.captureOffset();
+        if (probe.warmStart == 0) return 0.0;
+        long origin = probe.phaseStart == 0 ? probe.warmStart : probe.phaseStart;
+        double offset = 0.375 * Math.sin((System.nanoTime() - origin) * Math.PI / SECOND);
+        if (probe.phaseStart != 0) {
+            probe.motionMin = Math.min(probe.motionMin, offset);
+            probe.motionMax = Math.max(probe.motionMax, offset);
+        }
+        return offset;
+    }
+
     private long compilerTime() {
         return compilation != null && compilation.isCompilationTimeMonitoringSupported()
                 ? compilation.getTotalCompilationTime() : -1;
@@ -347,6 +409,7 @@ public final class LiveProbe {
         requestedSemanticRefresh = false;
         if (semantics.advance(game)) {
             done = true;
+            System.out.println("HOSTPERF terrain reference excluded mobs=" + excludedMobs);
             Files.writeString(Path.of("semantics.ok"), "all four checkpoints passed\n");
             game.stop();
         } else if (semantics.switchingWorld()) {
@@ -375,6 +438,16 @@ public final class LiveProbe {
 
     private void configure(Minecraft game, Window window) {
         configured = true;
+        if (semantics != null) {
+            int flags = GL46C.glGetInteger(GL46C.GL_CONTEXT_FLAGS);
+            require((flags & GL46C.GL_CONTEXT_FLAG_NO_ERROR_BIT) == 0,
+                    "Correctness checks require GL error reporting");
+            info.setProperty("gl.flags", Integer.toString(flags));
+            info.setProperty("gl.no_error", "false");
+        }
+        if (Boolean.getBoolean("hostperf.syncDebug")) {
+            org.lwjgl.opengl.GL43C.glEnable(org.lwjgl.opengl.GL43C.GL_DEBUG_OUTPUT_SYNCHRONOUS);
+        }
         GLFW.glfwSetWindowTitle(window.getWindow(), "HaikalatHost performance - " + System.getProperty("hostperf.variant", "unknown"));
         if (HIDDEN) {
             checkHiddenContext(window);
@@ -387,7 +460,8 @@ public final class LiveProbe {
         game.player.setYRot(YAW);
         game.player.setXRot(PITCH);
         Vec3 savedPosition = game.player.position();
-        station = traversal != null ? traversal.startAt(savedPosition) : mixed != null ? mixed.station(savedPosition) : savedPosition;
+        station = traversal != null ? traversal.startAt(savedPosition) : mixed != null ? mixed.station(savedPosition)
+                : dense != null ? dense.station(savedPosition) : savedPosition;
         var playerId = game.player.getUUID();
         var server = game.getSingleplayerServer();
         require(server != null && game.level.dimension() == net.minecraft.world.level.Level.OVERWORLD, "Expected a copied local Overworld");
@@ -402,6 +476,7 @@ public final class LiveProbe {
                 server.overworld().getEntitiesOfClass(Mob.class, AABB.ofSize(savedPosition, 128, 128, 128)).forEach(Mob::discard);
                 if (traversal != null) traversal.prepare(server, playerId, station, YAW, PITCH);
                 if (mixed != null) mixed.prepare(server, playerId, station, YAW, PITCH);
+                if (dense != null) dense.prepare(server, playerId, station, YAW, PITCH);
                 prepared = true;
             } catch (RuntimeException failure) {
                 preparationFailure = failure;
@@ -428,7 +503,8 @@ public final class LiveProbe {
         require(game.getResourcePackRepository().getSelectedIds().contains("file/fixture.zip")
                 == Boolean.getBoolean("hostperf.expectPack"), "Resource pack selection did not match the run");
         info.setProperty("camera", station + "; yaw=" + YAW + ", pitch=" + PITCH);
-        info.setProperty("fixture", mixed == null ? "world" : "mixed");
+        info.setProperty("fixture", mixed != null ? "mixed" : dense != null ? "dense" : "world");
+        if (dense != null) info.setProperty("dense.blocks", Integer.toString(DenseFixture.BLOCKS));
         info.setProperty("settings", WIDTH + "x" + HEIGHT + " " + GRAPHICS.name() + " render/sim " + DISTANCE + " vsync off cap off");
         info.setProperty("clouds", game.options.cloudStatus().get().name());
         info.setProperty("gpu_stride", timers == null ? "0" : Integer.toString(GPU_STRIDE));
@@ -471,6 +547,11 @@ public final class LiveProbe {
 
     private void stopPhase(long now) {
         String key = PHASES[phase];
+        if (key.equals("motion")) {
+            require(motionMin < -0.37 && motionMax > 0.37, "Camera did not complete the motion path");
+            info.setProperty("motion.min_x_offset", Double.toString(motionMin));
+            info.setProperty("motion.max_x_offset", Double.toString(motionMax));
+        }
         long cpuEnd = threads.getCurrentThreadCpuTime(), allocatedEnd = allocated();
         info.setProperty(key + ".end_epoch_ms", Long.toString(System.currentTimeMillis()));
         info.setProperty(key + ".elapsed_ns", Long.toString(now - phaseStart));
@@ -500,6 +581,11 @@ public final class LiveProbe {
         Files.writeString(Path.of("checks.csv"), checkpoints);
         Files.writeString(Path.of("warmup.csv"), warmupChecks);
         if (terrain != null) terrain.write();
+        if (capture != null) capture.save(info);
+        if (frusta != null) frusta.save(info);
+        if (layers != null) layers.save(info);
+        if (faces != null) faces.save(info);
+        if (Boolean.getBoolean("hostperf.captureRanges")) RangeCapture.save(info);
         if (traversal != null) {
             info.setProperty("upload_ready_at_end", Boolean.toString(game.levelRenderer.hasRenderedAllSections()));
         }
@@ -575,7 +661,10 @@ public final class LiveProbe {
 
         void frame(int frame) {
             for (int i = 0; i < spans.length; i++) {
-                if (depths[i] != 0) throw new IllegalStateException("Unclosed terrain timing span " + i);
+                if (depths[i] != 0) {
+                    Object stage = i < layers.length ? layers[i] : Preparation.values()[i - layers.length];
+                    throw new IllegalStateException("Unclosed terrain timing span " + stage + " depth=" + depths[i]);
+                }
                 if (elapsed[i] > 0) spans[i].record(SOURCE, frame, elapsed[i]);
                 else spans[i].mark(SOURCE, frame, FrameSeries.Status.NOT_REQUESTED);
                 if (i < layers.length && gpuSpans[i] != null && (elapsed[i] == 0 || frame % GPU_STRIDE != 0)) {

@@ -25,10 +25,11 @@ public class ProfileReport {
 
     public static void main(String[] args) throws Exception {
         if (args.length == 0) throw new IllegalArgumentException("Pass live case directories or JMH profile.jfr files");
-        for (String arg : args) {
-            Path path = Path.of(arg);
+        boolean segments = args[0].equals("--segments");
+        for (int i = segments ? 1 : 0; i < args.length; i++) {
+            Path path = Path.of(args[i]);
             if (Files.isRegularFile(path)) jmh(path);
-            else report(path);
+            else report(path, segments);
         }
     }
 
@@ -91,7 +92,7 @@ public class ProfileReport {
         print("Workload allocations (sample weight in bytes)", allocations, 12);
     }
 
-    private static void report(Path folder) throws Exception {
+    private static void report(Path folder, boolean segments) throws Exception {
         Properties result = new Properties();
         try (var input = Files.newInputStream(folder.resolve("result.properties"))) {
             result.load(input);
@@ -124,7 +125,8 @@ public class ProfileReport {
                 scored.get(columns[0]).frame(Integer.parseInt(columns[1]), Long.parseLong(columns[2]));
             });
         }
-        for (Phase phase : scored.values()) phase.selectTail();
+        if (segments) splitTraversal(folder, phases, scored.get("traverse"));
+        for (Phase phase : phases) if (phase.scored) phase.selectTail();
         try (var recording = new RecordingFile(folder.resolve("profile.jfr"))) {
             while (recording.hasMoreEvents()) {
                 RecordedEvent event = recording.readEvent();
@@ -163,6 +165,28 @@ public class ProfileReport {
         }
         System.out.println(folder);
         for (Phase phase : phases) phase.print();
+    }
+
+    /** Use each segment's own tail threshold. Keep original frame IDs for joining with terrain-timing.csv. */
+    private static void splitTraversal(Path folder, List<Phase> phases, Phase route) throws Exception {
+        if (route == null || !phases.remove(route)) throw new IllegalArgumentException("Missing traverse phase");
+        int cursor = 0;
+        var lines = Files.readAllLines(folder.resolve("route-segments.csv"));
+        for (String line : lines.subList(1, lines.size())) {
+            String[] values = line.split(",", -1);
+            int last = cursor + Integer.parseInt(values[3]);
+            if (last <= cursor || last > route.frames.size()) throw new IllegalArgumentException("Bad route segment " + line);
+            long begin = route.frames.get(cursor).begin;
+            long end = route.frames.get(last - 1).end;
+            if (Math.round(Double.parseDouble(values[4]) * 1e9) != end - begin) {
+                throw new IllegalArgumentException("Route segment does not match frame intervals: " + line);
+            }
+            Phase segment = new Phase("leg-" + values[0] + "/" + values[1] + "/" + values[2],
+                    route.start.plusNanos(begin), route.start.plusNanos(end), true);
+            for (; cursor < last; cursor++) segment.frame(cursor, route.frames.get(cursor).duration());
+            phases.add(segment);
+        }
+        if (cursor != route.frames.size()) throw new IllegalArgumentException("Incomplete route segments");
     }
 
     private static boolean isRenderThread(RecordedThread thread, long renderThread) {

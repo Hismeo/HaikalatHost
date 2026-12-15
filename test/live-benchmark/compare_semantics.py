@@ -38,7 +38,8 @@ def check_reference(baseline, candidate):
         if not manifest['verify_semantics']:
             raise ValueError(f'Not a semantic run: {case}')
         state = {k: manifest.get(k) for k in ('minecraft', 'neoforge', 'compile_mc_sha256', 'world_sha256',
-                                              'options', 'fixture', 'hidden', 'resort', 'shared_vbo')}
+                                              'options', 'fixture', 'hidden', 'resort', 'shared_vbo', 'camera_step',
+                                              'step_distance', 'yaw', 'pitch', 'tripwire')}
         # Independent probe builds have different ZIP timestamps. Compare the actual
         # installed bytecode and configuration, not just the requested command line.
         expected = {'hostperf.jar': manifest['hostperf_sha256']}
@@ -82,12 +83,24 @@ def case_data(case):
     return trace, dimensions
 
 
-def submitted_vertices(case):
-    evidence = case / 'solid-geometry.csv'
+def submitted_vertices(case, layer='solid'):
+    evidence = case / f'{layer}-geometry.csv'
     if not evidence.is_file():
         return {}
     with evidence.open(newline='', encoding='utf8') as file:
         return {row['checkpoint']: int(row['vertices_submitted']) for row in csv.DictReader(file)}
+
+
+def check_tripwire(baseline, candidate, require_skip):
+    expected = submitted_vertices(baseline, 'tripwire')
+    current = submitted_vertices(candidate, 'tripwire')
+    if (tuple(expected) != CHECKPOINTS or expected != current or expected['initial'] != 0
+            or expected['resized'] <= 0 or expected['resized'] != expected['reloaded'] or expected['second-world'] != 0):
+        raise ValueError(f'Unexpected Tripwire vertices: {expected} vs {current}')
+    skipped = sum(map(int, re.findall(r' empty_tripwire=(\d+)', console(candidate))))
+    if require_skip and not skipped:
+        raise ValueError('No empty Tripwire traversal was elided')
+    print(f"Tripwire: {expected['resized']} vertices before and after reload, {skipped} empty traversals elided")
 
 
 def solid_indices(case, checkpoint):
@@ -182,6 +195,14 @@ def check_terrain(case, mode):
     print(f'{mode} submitted {draws:,} native draws in all frames, with {culls:,} culling dispatches')
 
 
+def check_ordered_faces(case):
+    log = console(case)
+    skipped = [int(n) for n in re.findall(r'Haikalat ordered face filtering: skipped_quads=(\d+)', log)]
+    if len([n for n in skipped if n]) < 2 or any(int(n) for _, _, n in TERRAIN_TOTALS.findall(log)):
+        raise ValueError('Missing ordered face filtering across worlds or unexpected compute culling')
+    print(f'Ordered face filtering skipped {sum(skipped):,} quads over all frames')
+
+
 def check_terrain_layers(case, required, external):
     if not (required or external):
         return
@@ -200,20 +221,32 @@ def check_terrain_layers(case, required, external):
         print(f'{layer} left {passthrough:,} draws external')
 
 
-def check_residency(case):
-    totals = re.findall(r'Haikalat terrain totals: native_draws=(\d+).*? submissions=(\d+).*? mode=mdi '
-                        r'.*? reused_runs=(\d+) reused_draws=(\d+) encoded_bytes=(\d+)', console(case))
+def check_residency(case, camera_step=False, early_flush=False):
+    totals = re.findall(r'Haikalat terrain totals: native_draws=(\d+).*? submissions=(\d+).*? mode=mdi(?:-cull)? '
+                        r'.*? reused_runs=(\d+) reused_draws=(\d+) encoded_bytes=(\d+)(?: rebased_draws=(\d+))?'
+                        r'(?: early_flushes=(\d+))?(?: empty_tripwire=\d+)?(?: offset_stride=(\d+))?', console(case))
     if not totals:
         raise ValueError('Missing MDI residency counters')
-    hits = 0
-    for draws, runs, reused, saved, encoded in totals:
+    hits = updates = flushes = 0
+    for draws, runs, reused, saved, encoded, rebased, flushed, stride in totals:
+        offset_bytes = int(stride or 16)
+        moved = int(rebased or 0)
+        updates += moved
+        flushes += int(flushed or 0)
         if (not 0 <= int(reused) <= int(runs) or not int(reused) <= int(saved) <= int(draws)
-                or int(encoded) != (int(draws) - int(saved)) * 36):
+                or not 0 <= moved <= int(draws) - int(saved)
+                or offset_bytes not in (12, 16)
+                or int(encoded) != (int(draws) - int(saved)) * (20 + offset_bytes) - moved * 20):
             raise ValueError('Inconsistent MDI encoding and reuse counters')
         hits += int(reused)
     if not hits:
         raise ValueError('No complete layer was reused')
-    print(f'{hits:,} verified MDI reuses')
+    cutouts = sum(int(runs) for layer, _, _, runs in TERRAIN_LAYERS.findall(console(case)) if layer == 'cutout')
+    if flushes > cutouts or (early_flush and not flushes):
+        raise ValueError('Invalid or missing opaque flushes')
+    if camera_step and (not updates or not json.loads((case.parent / 'manifest.json').read_text(encoding='utf8')).get('camera_step')):
+        raise ValueError('No offset-only updates with stepped readbacks')
+    print(f'{hits:,} verified MDI reuses, {updates:,} rebased draws, {flushes:,} opaque flushes')
 
 
 def check_retirement(case, quota):
@@ -294,11 +327,15 @@ def main():
     parser.add_argument('--exact-all', action='store_true', help='Require all nine attachments at every checkpoint')
     parser.add_argument('--require-reference', action='store_true', help='Verify an independent, matching Host-free production launch')
     parser.add_argument('--resident', action='store_true', help='Verify MDI reuse and encoded byte accounting')
+    parser.add_argument('--camera-step', action='store_true', help='Require stepped readbacks and actual offset-only draws')
+    parser.add_argument('--early-flush', action='store_true', help='Require early flushes within the Cutout submission count')
     parser.add_argument('--drained', action='store_true', help='Require completion proof on world change and exit')
     parser.add_argument('--section-budget', type=int, help='Require async admission, deferred work and complete drain')
     parser.add_argument('--sampler-linked', action='append', default=[])
     parser.add_argument('--sampler-external', action='append', default=[])
     parser.add_argument('--resort', action='store_true', help='Require visible translucent index uploads after moving')
+    parser.add_argument('--tripwire', action='store_true', help='Require identical empty, nonempty, reload and world switch Tripwire counts')
+    parser.add_argument('--empty-tripwire', action='store_true', help='Also require the native empty Tripwire fast path')
     parser.add_argument('--shared-vbo', action='store_true', help='Require identical external Solid draws and changing uniforms')
     parser.add_argument('--post-translated', action='append', default=[])
     parser.add_argument('--post-external', action='append', default=[])
@@ -307,20 +344,29 @@ def main():
     parser.add_argument('--terrain-external', action='append', choices=['solid', 'cutout_mipped', 'cutout', 'translucent'], default=[])
     parser.add_argument('--renderer-owner', help='Require the Host to yield its render hooks to this mod in the candidate')
     parser.add_argument('--fewer-solid-vertices', action='store_true')
+    parser.add_argument('--ordered-faces', action='store_true',
+                        help='Require ordered filtering on both worlds and fewer Solid vertices at equal inputs')
     args = parser.parse_args()
     require_stock_inputs = args.require_reference and check_reference(args.baseline, args.candidate)
-    compare(args.baseline, args.candidate, READBACKS if args.exact_all else args.exact, args.fewer_solid_vertices,
+    compare(args.baseline, args.candidate, READBACKS if args.exact_all else args.exact,
+            args.fewer_solid_vertices or args.ordered_faces,
             require_stock_inputs=require_stock_inputs)
-    if args.resident:
-        check_residency(args.candidate)
+    if args.resident or args.camera_step or args.early_flush:
+        check_residency(args.candidate, args.camera_step, args.early_flush)
     if args.drained or args.section_budget is not None:
         check_retirement(args.candidate, args.section_budget)
     check_samplers(args.candidate, args.sampler_linked, args.sampler_external)
     if args.resort:
         check_resort(args.baseline, args.candidate)
+    if args.tripwire or args.empty_tripwire:
+        check_tripwire(args.baseline, args.candidate, args.empty_tripwire)
     if args.shared_vbo:
         check_shared_vbo(args.baseline, args.candidate)
-    check_terrain(args.candidate, args.terrain_mode)
+    if args.ordered_faces:
+        if args.terrain_mode not in (None, 'mdi'):
+            parser.error('--ordered-faces requires --terrain-mode mdi')
+        check_ordered_faces(args.candidate)
+    check_terrain(args.candidate, 'mdi' if args.ordered_faces else args.terrain_mode)
     check_terrain_layers(args.candidate, args.terrain_layer, args.terrain_external)
     check_post(args.candidate, args.post_translated, args.post_external)
     if args.renderer_owner:

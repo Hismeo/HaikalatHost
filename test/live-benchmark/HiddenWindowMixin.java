@@ -19,6 +19,7 @@ abstract class HiddenWindowMixin {
         glfwWindowHint(GLFW_VISIBLE, GLFW_FALSE);
         glfwWindowHint(GLFW_CONTEXT_VERSION_MAJOR, 4);
         glfwWindowHint(GLFW_CONTEXT_VERSION_MINOR, 6);
+        if (Boolean.getBoolean("hostperf.noErrorContext")) glfwWindowHint(GLFW_CONTEXT_NO_ERROR, GLFW_TRUE);
         return width;
     }
 }
