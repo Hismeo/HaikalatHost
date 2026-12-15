@@ -1,6 +1,6 @@
 # Minecraft 渲染边界
 
-这里描述本仓库实际执行的路径。启动参数见 [README](../README.md)，测量环境和结果见[验证记录](verification.md)。
+这里描述本仓库实际执行的路径。启动参数见 [README](../README.md)，测量环境和结果见[本次报告](../REPORT.md)和[性能记录](performance.md)。
 
 ## 范围
 
@@ -11,11 +11,11 @@
 | M2 | Solid VBO 生命周期、镜像、共享索引和直接绘制 | 烘焙、可见性、原有 VBO 和不兼容 section |
 | M3 | 直接绘制、MDI、可选 Core 视锥剔除、完整层复用和冷槽位回收 | 非标准布局和不能证明安全的绘制 |
 | M4 | 三个不透明层、反向透明层、独立索引修订、按 PostPass 实例建立的局部图 | 透明排序决策、Tripwire、未知材质和未知 PostPass |
-| M5 | 经采样后优化的模型叶子、物品顶点输入、四种粒子、即时尾批排序、环境颜色和 sampler 查找；区块派发限流实验 | 通用实体动画、第三方 VFX、整套 GUI 和任意光影包未被接管 |
+| M5 | 经采样后优化的模型叶子与共享角点、物品顶点视图、四种粒子批量写入、即时尾批排序、环境颜色和 sampler 查找，另有区块派发限流实验 | 通用实体动画、第三方 VFX、整套 GUI 和任意光影包未被接管 |
 
 ## 调度与失败边界
 
-[HostMixinPlugin](../src/main/java/com/haikalat/host/integration/HostMixinPlugin.java) 在类转换前按启动选项分配所有权。没有 opt-in 时不应用渲染 Mixin。检测到替换 renderer 或无法确认加载列表时不安装这些钩子。ImmediatelyFast 的即时批处理与 Host 的即时排序互斥，其余路径可独立验证。
+[HostMixinPlugin](../src/main/java/com/haikalat/host/integration/HostMixinPlugin.java) 在类转换前按启动选项分配所有权。没有 opt-in 时不应用渲染 Mixin。检测到替换 renderer 或无法确认加载列表时不安装这些钩子。检测到 ImmediatelyFast 时，停用 Host 的即时排序、整块物品输入和两种批量写入路径。
 
 [ClientRenderRuntime](../src/main/java/com/haikalat/host/integration/ClientRenderRuntime.java) 在 `renderLevel` 入口取得世界身份、窗口尺寸、主目标租约、相机、视图和投影矩阵副本；矩阵不跨重入视图共享。帧开始是建立上下文，不是接管整帧。视图内只有显式授权的区间可执行 Host 命令；重入、资源重载或世界身份变更会阻止旧视图继续接管。PostPass 也可能在世界视图之外执行，使用自己的即时局部图，不持有未提交的地形命令。
 
@@ -37,11 +37,26 @@ INACTIVE → READY → RECORDING → RECORDED → SUBMITTING → READY
 
 1. `RenderSection` 只标记启用层的原版 VBO。`setOrigin → reset` 使缓存坐标、已发布网格关联和旧镜像失效。`VertexBuffer.upload` 入口先撤销旧修订，成功返回后才发布物理来源。`uploadIndexBuffer` 仅推进透明索引修订。`close` 撤销关联，Host 从不删除原版对象。
 2. 仅接受原版 BLOCK 32 字节四边形、可证明的索引和范围。透明层验证每个无符号短索引，超范围、异常大或非标准输入回到原版。镜像采用一次 GPU 到 GPU 拷贝，仍保留原版 VBO 供外部使用。`TerrainArena` 合计每视图至多 128 个拷贝、8 MiB；超过预算的原版绘制留在原位置。
-3. 原始 shader 的定义、源码、include、实际链接的阶段与布局都须匹配。MDI 使用独立程序，只替换四边形所属区段的 `ChunkOffset` 数据入口。按当前已应用程序的 ModelView、Projection、雾、颜色和采样器值绑定；不改写游戏的 shader 对象，也不为每个 draw 扫描整个 GL。
+3. 原始 shader 的定义、源码、include、实际链接的阶段与布局都须匹配。MDI 使用独立程序，按当前已应用程序的 ModelView、Projection、雾、颜色和采样器值绑定。每层私有 VAO 在属性 4 读取 `vec3` 偏移，步长 12 字节，divisor 为 1。每条间接命令的 baseInstance 是其批内序号。普通 MDI 不再接触 SSBO，计算剔除仍按 Core 合同保存并恢复用到的槽位。原版 VAO 和 shader 不被改写。
 4. `renderSectionLayer` 只包装实际绘制用的 `listIterator(int)`；不碰前面安排透明重排的 `iterator()`。按原方向读连续 section，最多 4,096 个 draw/批，遇到不兼容项先提交前缀，再把该项交还原版。透明层按反向顺序读取，保持每个 section 的原始索引顺序。未提交前的回拨使用逐项逆向迭代，不依赖 fastutil 8.5.12 的 `back(n)`。
-5. [ResidentRun](../src/main/java/com/haikalat/host/renderer/terrain/ResidentRun.java) 只有在**完整层**成功提交后才发布。相机、层 backing 代次、包含空项的 section 顺序和每个已发布 compiled 对象都要相同；不依赖哈希。即使命中，仍刷新当次 uniform。撤销范围或更换共享范围的使用层会使相关证明失效；其他层的透明重排不单独使 Solid 命令失效。
-6. `solid-cull` 按真实顶点提取 AABB，容纳伸出区段的模型。以实际相机相对偏移、投影和模型视图喂给 Core `GpuIndexedDrawCuller`，由 Core 录制计算和屏障。保留间接命令槽位，因计算会写 instanceCount，不重放已修改的命令。无效 bounds、非标准深度语义或不可用的剔除器退回普通 MDI。
+5. [VisibleLayers](../src/main/java/com/haikalat/host/renderer/terrain/VisibleLayers.java) 为有序多层共享最多 16,384 个原版可见项。每层开始时按真实方向重新读取区段身份和已发布网格。只有发生替换的项才重算图层占用，区段移动、顺序变化和相同占用的新网格也会更新受影响图层的版本。空项可以变成非空。异类输入、超限或从中间开始的迭代回到原顺序，批次填满或遇到外部绘制时只交还剩余部分。
+   [ResidentRun](../src/main/java/com/haikalat/host/renderer/terrain/ResidentRun.java) 仅在完整层成功提交后发布。重放要同时匹配可见版本和该层的驻留代次，撤销范围或跨层复用会改变代次。普通 MDI 在相机位置未变时复用两个缓冲，仅位置变化时从区段整数原点减去双精度相机坐标再转 float，重写每项 12 字节的偏移。间接命令每项 20 字节。两条路径都同步当前 uniform。独立 Solid 模式使用自己的顺序和网格身份记录。
+6. `solid-cull` 只处理 Solid。`ordered-cull` 对三个不透明层分别保存包围盒、间接缓冲和上一次成功提交的投影视图矩阵。透明层保持原排序。AABB 来自真实顶点，能容纳伸出区段的模型。位置改变时重新生成相机相对包围盒。仅投影视图变化时，用 Core `GpuIndexedDrawCuller` 重新计算每个槽位的 instanceCount，沿用原有布局和 Core 屏障。矩阵和完整输入都相同时直接绘制。深度语义不再适用时，对已剔除过的命令先执行 `recordShowAll`，避免沿用上一视角的零实例数。新命令的初值始终为 1。
 7. `TerrainRanges` 仅管理 Minecraft 镜像的优先级和引用。Core `BufferArena` 分配、合并；分配失败后，直到确认归还才重试同等或更大的不可能请求。压力下每次最多检查 8,192 个槽位、撤销 512 个，不驱逐上次可见的完整重放。撤销逻辑引用不等于物理可复用。`ResourceRetirementQueue` 与 `GpuFence` 覆盖同一上下文的前序使用；平时非阻塞收集，世界退出时补最后一个完成点并等待。绝不凭帧号猜测 GPU 已完成。
+
+有序多层在原版 Tripwire shader 应用后，再次检查实际顺序和已发布网格。此时仍能证明为空才跳过遍历。若前面某个阶段新增了绊线或无法确认，恢复原始迭代位置。非空层、shader、FBO 和 NeoForge 阶段事件均由原版执行。
+
+### 保序的背面筛选
+
+`terrainFaces` 仅适用于 `ordered`。它在上传时读取 BLOCK 顶点的实际位置，只标记区段范围内、两三角形同向、边长不小于半格的轴对齐矩形。有效方向取决于当前相机所在区段。中间至少隔一个完整区段、裁剪变换和 GL 正反面状态都满足约束时，才能省略背面。相机跨区段或筛选条件改变会使旧命令失效。
+
+保留的四边形沿用原始索引顺序。省略整段时仍保留对应的零计数命令和最终 VBO 绑定。顺序索引前缀与筛选索引使用 16 位元素，最多 65,536 个顶点。指标不满足、可省略的面过少或拷贝预算不足时保留顺序索引。透明层使用原版排序后的索引。索引缓冲从 16 MiB 增至 32 MiB 加 192 KiB 顺序前缀，所有动态范围沿用相同的完成证明。
+
+### 提前启动不透明绘制
+
+`earlyTerrainFlush` 在 Cutout 最后一段成功提交、没有待交还给原版的尾项时调用 `glFlush()`，每个视图最多一次。这样驱动可以在 CPU 准备实体时处理已经发出的命令。该调用不等待 GPU 完成，不充当回收证明，也不会结束共享 BufferSource 的延迟批次。只接管 Solid、Cutout 回退或整层为空时没有这个提示。具体驱动表现见[性能记录](performance.md)。
+
+启用 `nvidiaSyncDebug` 后，地形设备初始化时仅在 NVIDIA 的非调试上下文中尝试开启 `GL_DEBUG_OUTPUT_SYNCHRONOUS`。该选项会影响这个上下文的调试消息投递时机，不替换回调，也不改变 `GL_DEBUG_OUTPUT`。原本已经开启的标志不归 Host 管理。若由 Host 开启，设备关闭或路径失败时只在原上下文清除该标志。
 
 ### 可选的异步派发策略
 
@@ -57,11 +72,16 @@ INACTIVE → READY → RECORDING → RECORDED → SUBMITTING → READY
 
 ## 即时工作与验证
 
-`ImmediateQuadOrder` 只参与原版私有 `endBatch` 丢弃 SortState 的调用，保留原始索引写入器。只认已验证布局、内建距离/正交排序和 2–16,384 个四边形。小批次做稳定归并，256 个及以上做稳定字节基数排序，处理相等键、NaN 与正负零。原版按整个数组写出索引，因此每个 BufferSource 只缓存最近八种精确长度的数组对，总计不超过 32,768 个四边形，共用一组中心向量。重入、未知消费者和可长期持有 SortState 的地形不借用这些数组。
+`ImmediateQuadOrder` 只参与原版私有 `endBatch` 丢弃 SortState 的调用，保留原始索引写入器。只认已验证布局、内建距离/正交排序和 2–16,384 个四边形。原版按整个数组写出索引，因此每个 BufferSource 只缓存最近八种精确长度的数组对，总计不超过 32,768 个四边形，共用一组中心向量。重入、未知消费者和可长期持有 SortState 的地形不借用这些数组。
 
-- `ItemQuadInputs` 只将法线目的向量借给同一个原版 BufferBuilder、同一次物品绘制的两个输入数组。原版逐顶点颜色、烘焙光照和 NeoForge 法线处理不变。
+即使批次长度相同，也会重算全部中心和距离。若旧序列的每个索引都在范围内，且按距离降序、原索引升序组成严格全序，就能证明每个索引恰好出现一次并保序。否则重新排序。小批次做稳定归并，256 个及以上做稳定字节基数排序，沿用 `Float.compare` 的 NaN、正负零和相等键语义。四个字节的直方图一次统计，跳过没有变化的字节。
+
+- `ItemQuadInputs` 只将法线目的向量借给同一个原版 BufferBuilder、同一次物品绘制的两个输入数组。原版逐顶点颜色、烘焙光照和 NeoForge 法线处理不变。 `itemStream` 只接受原版 `BakedQuad`、小端 32 字节 BLOCK 和读取顶点颜色的平光调用。一次拷贝四个顶点到可重用存储，逐个传递 32 字节视图。保留透明度运算顺序，仍依次调用 NeoForge 的 `applyBakedLighting` 和 `applyBakedNormals`，零法线可沿用前一顶点的结果。
 - `modelParts` 只向无子节点、不可变 Cube 列表、标准栈和消费者的叶子提供一次性 Pose。仍执行原有 push、局部动画变换、编译及 pop；复制姿态、法线矩阵和 `trustedNormals`。只有确认同一 Pose 被弹出才缓存。`visit`、自定义 Cube 或自定义消费者可能持有引用，必须走原分配路径。修改这些方法、从其内部保存临时 Pose 的其他 Mixin 不在适用范围。
+- `cubeBatch` 的入口是原版 `Cube.compile`。在当前类的查找权限内只链接已知的 final 字段，不开放模块。缓存对象身份、角点引用和各自 UV。复用前验证面数组和每个顶点身份，实时读取坐标与法线。仅同一个向量对象可以共享位置变换。布局、拓扑、实例类别不符合时走原调用。
 - `linkedSamplers` 只处理来自原版资源、链接位置与名称一一对应的 ShaderInstance。用预生成名称逐个调用 `getShaderTexture` 和 `setSampler`，其余默认 uniform 以及实际纹理更新仍由原版完成。该选项不适合重写默认 sampler 循环的其他模组。
-- 粒子和环境色只优化已核实的临时输入，不更换事件、动画或材质实现。
+- `particleBatch` 等待原版查完尺寸、UV 和光照。只在旋转四元数四个分量的原始位全部相同时复用已旋转的四角，随后对每个角分别缩放、平移。环境采样保持原版采样顺序。
+
+两个批量写入路径要求渲染线程、原版 `BufferBuilder`、QUADS 模式和已完成的上一顶点。核实格式、属性偏移和本机字节序后，模型一次申请 4 至 24 个 NEW_ENTITY 顶点，粒子一次申请 4 个 PARTICLE 顶点。地址只在本次申请和写入之间有效，写入后更新最后一个顶点指针与计数。不会提前结束批次。修改这些写入方法或持有原版临时数据的第三方钩子不在优化合同内。检测到 ImmediatelyFast 时停用两个批量写入路径及 `itemStream`。
 
 Core 依赖以 [Host 名单](../gradle/haikalat-api.allowlist) 及上游公开分类为界。`verifyHostArtifact` 检查生产字节码引用、服务提供者、许可和依赖泄漏。不依赖 Core internal，不把整个游戏帧塞进一个 Custom Pass，也不为现有区块强制建立 Renderer3D/PBR 场景。
