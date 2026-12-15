@@ -13,6 +13,44 @@ import static org.junit.jupiter.api.Assertions.*;
 
 class ImmediateQuadOrderTest {
     @Test
+    void previousOrderIsOnlyReusedAfterACompleteStableProofWithCurrentKeys() {
+        float[] input = {4, 1, 3, 2, -0f, 0f, Float.NaN, Float.NaN, Float.NEGATIVE_INFINITY, 999};
+        int[] prior = {6, 7, 0, 2, 3, 1, 5, 4, 8};
+        assertTrue(QuadPermutation.stillOrdered(input, prior));
+        input[0] = 9;
+        input[1] = 1.5f;
+        assertTrue(QuadPermutation.stillOrdered(input, prior));
+        input[1] = 2; // 1 must now come before 3
+        assertFalse(QuadPermutation.stillOrdered(input, prior));
+        input[1] = 1;
+        for (int invalid : new int[]{-1, 9, 4, 7, 0}) {
+            prior[8] = invalid;
+            assertFalse(QuadPermutation.stillOrdered(input, prior));
+        }
+        assertFalse(QuadPermutation.stillOrdered(input, new int[9]));
+    }
+
+    @Test
+    void slowlyChangingBatchesAndAbruptCutsMatchTheStableReference() {
+        var random = new SplittableRandom(214);
+        var sorter = new QuadPermutation();
+        for (int n : new int[]{5, 255, 256, 257, 2816}) {
+            float[] keys = new float[n + 13];
+            int[] order = new int[n];
+            for (int f = 0; f < 40; f++) {
+                for (int i = 0; i < n; i++) {
+                    keys[i] = f % 7 == 0 ? random.nextInt(45) : keys[i] + 0.125f;
+                }
+                if (f % 5 == 0) keys[random.nextInt(n)] = Float.intBitsToFloat(random.nextInt());
+                int[] reference = IntStream.range(0, n).boxed().sorted((a, b) -> Float.compare(keys[b], keys[a]))
+                        .mapToInt(Integer::intValue).toArray();
+                if (!QuadPermutation.stillOrdered(keys, order)) sorter.sort(keys, order);
+                assertArrayEquals(reference, order);
+            }
+        }
+    }
+
+    @Test
     void exactLengthViewsSurviveAlternatingBatchesButAreEvictedAtTheStorageBound() {
         var scratch = new ImmediateQuadOrder();
         var input = ByteBuffer.allocate(16_384 * 4 * 16).order(ByteOrder.nativeOrder());

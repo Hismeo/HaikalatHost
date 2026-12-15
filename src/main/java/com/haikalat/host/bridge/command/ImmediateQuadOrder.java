@@ -103,7 +103,7 @@ public final class ImmediateQuadOrder implements VertexSorting {
         for (int i = 0; i < count; i++) {
             distances[i] = ortho ? -values[i].z() : origin.distanceSquared(values[i]);
         }
-        permutation.sort(distances, active.order);
+        if (!QuadPermutation.stillOrdered(distances, active.order)) permutation.sort(distances, active.order);
         return active.order;
     }
 }
