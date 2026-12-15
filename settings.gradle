@@ -15,7 +15,9 @@ pluginManagement {
 rootProject.name = 'HaikalatHost'
 
 // The standalone runner stays in its own build and never enters the mod runtime classpath.
-def hkl = file(providers.gradleProperty('hklBenchmarkDir').getOrElse('../HKLBenchmark'))
+def packaged = file('vendor/HKLBenchmark/settings.gradle').isFile()
+def hkl = file(providers.gradleProperty('hklBenchmarkDir')
+        .getOrElse(packaged ? 'vendor/HKLBenchmark' : '../HKLBenchmark'))
 if (new File(hkl, 'settings.gradle').isFile()) {
     includeBuild(hkl) { name = 'HKLBenchmark' }
 }

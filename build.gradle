@@ -11,6 +11,7 @@ java.toolchain.languageVersion = JavaLanguageVersion.of(21)
 
 tasks.named('jar', Jar) {
     archiveClassifier.set("mc${minecraft_version}-neoforge")
+    from('TEMPLATE_LICENSE.txt') { into 'META-INF' }
 }
 
 repositories {
@@ -76,6 +77,7 @@ tasks.withType(JavaCompile).configureEach {
 
 apply from: 'gradle/haikalat.gradle'
 apply from: 'gradle/benchmarks.gradle'
+apply from: 'gradle/distribution.gradle'
 
 dependencies {
     testImplementation platform('org.junit:junit-bom:5.11.4')

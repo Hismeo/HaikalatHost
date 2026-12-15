@@ -1,0 +1,86 @@
+import java.security.MessageDigest
+
+// A local handoff. Package only build inputs, not the working trees or any game data.
+def core = project.ext.hostCore
+def benchmarkRoot = gradle.includedBuilds.find { it.name == 'HKLBenchmark' }?.projectDir
+def modJar = tasks.named('jar', Jar).flatMap { it.archiveFile }
+def metadata = layout.buildDirectory.dir('distribution-files')
+def coreName = "haikalat-${core.version}.jar"
+def gitFiles = [file('.gitignore'), file('.gitattributes')]
+
+def prepare = tasks.register('prepareDistribution') {
+    inputs.file(modJar)
+    inputs.file(core.jar)
+    inputs.files(gitFiles)
+    outputs.dir(metadata)
+    doLast {
+        def target = metadata.get().asFile
+        // Gradle filters Git dotfiles from file trees. Restore their names in the archive.
+        gitFiles.each { new File(target, it.name.substring(1)).bytes = it.bytes }
+        File mod = modJar.get().asFile
+        def hash = { File file ->
+            MessageDigest.getInstance('SHA-256').digest(file.bytes).encodeHex().toString()
+        }
+        new File(target, 'SHA256SUMS').setText("${hash(mod)}  mods/${mod.name}\n${hash(core.jar)}  vendor/${coreName}\n", 'US-ASCII')
+    }
+}
+
+tasks.register('portableProject', Zip) {
+    group = 'distribution'
+    description = 'Build a verified NeoForge mod and a self-contained source tree for other developers.'
+    dependsOn tasks.named('build'), prepare
+    if (benchmarkRoot != null) dependsOn tasks.named('benchmarkClasses'), tasks.named('benchmarkApi')
+    archiveFileName.set("HaikalatHost-${project.version}-mc${minecraft_version}-neoforge.zip")
+    destinationDirectory.set(layout.buildDirectory.dir('distributions'))
+    preserveFileTimestamps = false
+    reproducibleFileOrder = true
+    includeEmptyDirs = false
+    duplicatesStrategy = DuplicatesStrategy.FAIL
+    def root = "HaikalatHost-${project.version}"
+    def required = [file('REPORT.md'), file('README.md'), new File(core.source, 'LICENSE'),
+                    new File(core.source, 'build.gradle'), new File(core.source, 'src/main/java'),
+                    new File(core.source, 'src/demo/resources/vfx'), new File(core.source, 'docs/licenses/assets.tsv'),
+                    new File(core.source, 'docs/architecture/public-api/api.allowlist')]
+    doFirst {
+        required.each { if (!it.exists()) throw new GradleException("Missing distribution input: $it") }
+    }
+    into(root) {
+        from(metadata) {
+            include 'SHA256SUMS', 'gitignore', 'gitattributes'
+            rename { name -> name.startsWith('git') ? '.' + name : name }
+        }
+        into('mods') { from(modJar) }
+        from(projectDir) {
+            include 'gradlew', 'gradlew.bat', 'gradle.properties', 'settings.gradle', 'build.gradle',
+                    'gradle/*.gradle', 'gradle/*.allowlist', 'gradle/wrapper/gradle-wrapper.*',
+                    'README.md', 'REPORT.md', 'TEMPLATE_LICENSE.txt',
+                    'src/**/*.java', 'src/main/resources/**', 'src/main/templates/**', 'src/benchmark/resources/**',
+                    'docs/*.md', 'docs/measurements/*.csv',
+                    'test/live-benchmark/*.java', 'test/live-benchmark/*.py', 'test/live-benchmark/*.md'
+        }
+        into('vendor') {
+            from(core.jar) { rename { coreName } }
+            // Include the engine's corresponding main sources, build scripts, licenses and API classifications.
+            into('Haikalat') {
+                from(core.source) {
+                    include 'LICENSE', 'build.gradle', 'settings.gradle', 'gradle.lockfile',
+                            'gradlew', 'gradlew.bat', 'gradle/*.gradle', 'gradle/wrapper/gradle-wrapper.*',
+                            'src/main/java/**/*.java', 'src/main/resources/**', 'src/shaderGenerator/java/**/*.java',
+                            'config/*.tsv', 'docs/licenses/*.tsv', 'docs/licenses/*.md',
+                            'docs/architecture/public-api/*.allowlist',
+                            // The engine's jar task runs vfxAssetGuard on these ten demo inputs.
+                            'src/demo/resources/vfx/**/*.png'
+                }
+            }
+            if (benchmarkRoot != null) {
+                into('HKLBenchmark') {
+                    from(benchmarkRoot) {
+                        include 'build.gradle', 'gradle.properties', 'settings.gradle', 'TEMPLATE_LICENSE.txt',
+                                'src/main/java/**/*.java', 'src/main/resources/**', 'src/test/java/**/*.java'
+                    }
+                }
+            }
+        }
+    }
+    filesMatching('**/gradlew') { permissions { unix('755') } }
+}

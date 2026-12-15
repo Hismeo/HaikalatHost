@@ -2,8 +2,13 @@ import java.util.zip.ZipFile
 
 final String coreVersion = '0.29.2'
 final String coreRevision = 'a86a5bce524dba2d5c9d5596f0bdacba0bc14933'
-final File coreJar = file(providers.gradleProperty('haikalatJar')
-        .getOrElse("../learnopengl/build/libs/haikalat-${coreVersion}.jar"))
+// An extracted distribution is independent of any adjacent developer checkouts.
+final File packagedCore = file("vendor/haikalat-${coreVersion}.jar")
+final File coreSource = file(providers.gradleProperty('haikalatSourceDir')
+        .getOrElse(packagedCore.isFile() ? 'vendor/Haikalat' : '../learnopengl'))
+final File coreJar = file(providers.gradleProperty('haikalatJar').getOrElse(
+        packagedCore.isFile() ? packagedCore.path : new File(coreSource, "build/libs/haikalat-${coreVersion}.jar").path))
+ext.hostCore = [source: coreSource, jar: coreJar, version: coreVersion, revision: coreRevision]
 
 final def verifyHaikalat = tasks.register('verifyHaikalat') {
     group = 'verification'
@@ -12,7 +17,7 @@ final def verifyHaikalat = tasks.register('verifyHaikalat') {
     inputs.files(fileTree(coreJar.parentFile) { include coreJar.name })
     doLast {
         if (!coreJar.isFile()) {
-            throw new GradleException("Missing $coreJar. Build v$coreVersion in learnopengl or set -PhaikalatJar=<file>.")
+            throw new GradleException("Missing $coreJar. Extract the complete distribution or follow README.md to build Haikalat v$coreVersion and set -PhaikalatJar=<file>.")
         }
         new ZipFile(coreJar).withCloseable { zip ->
             def metadata = new Properties()
@@ -48,7 +53,7 @@ tasks.named('processResources', ProcessResources) {
 
 final File surface = file('gradle/haikalat-api.allowlist')
 final File apiDir = file(providers.gradleProperty('haikalatApiDir')
-        .getOrElse('../learnopengl/docs/architecture/public-api'))
+        .getOrElse(new File(coreSource, 'docs/architecture/public-api').path))
 final def upstream = fileTree(apiDir) { include '*.allowlist'; exclude 'stable-baseline.allowlist' }
 final def hostArtifact = tasks.named('jar', Jar).flatMap { it.archiveFile }
 final def verifyHostArtifact = tasks.register('verifyHostArtifact') {
@@ -73,7 +78,7 @@ final def verifyHostArtifact = tasks.register('verifyHostArtifact') {
             def names = entries.collect { it.name } as Set
             if (entries.size() != names.size()) throw new GradleException('Duplicate mod archive entries')
             def service = 'META-INF/services/com.kaleblangley.haikalat.core.command.CommandPlayback'
-            def required = [service, 'META-INF/LICENSE-haikalat', 'haikalat-build.properties',
+            def required = [service, 'META-INF/LICENSE-haikalat', 'META-INF/TEMPLATE_LICENSE.txt', 'haikalat-build.properties',
                             'META-INF/neoforge.mods.toml', 'haikalathost.mixins.json',
                             'com/haikalat/host/HaikalatHost.class']
             if (!names.containsAll(required)) throw new GradleException("Missing mod files: ${required - names}")

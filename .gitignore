@@ -23,6 +23,9 @@ run
 runs
 run-data
 /logs/
+/vendor/
+/mods/
+/SHA256SUMS
 __pycache__/
 *.pyc
 
