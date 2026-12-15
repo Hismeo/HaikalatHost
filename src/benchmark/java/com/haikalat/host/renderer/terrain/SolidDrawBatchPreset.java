@@ -25,7 +25,7 @@ public final class SolidDrawBatchPreset implements BenchmarkPreset {
             case "mdi", "ordered", "resident" -> false;
             default -> throw new IllegalArgumentException(variant);
         };
-        var draws = new SolidDrawBatch(CAPACITY, nativeBuffer(CAPACITY * 20), nativeBuffer(CAPACITY * 16), direct);
+        var draws = new SolidDrawBatch(CAPACITY, nativeBuffer(CAPACITY * 20), nativeBuffer(CAPACITY * 12), direct);
         var random = new SplittableRandom(42);
         var sections = new Section[CAPACITY];
         for (int i = 0; i < sections.length; i++) {
@@ -149,21 +149,20 @@ public final class SolidDrawBatchPreset implements BenchmarkPreset {
                         throw new IllegalStateException("Incorrect direct draw " + i);
                     }
                 } else {
-                    int command = i * 20, offset = i * 16;
+                    int command = i * 20, offset = i * 12;
                     int firstIndex = ordered ? reference.baseVertex * 3 / 2 : 0;
                     if (commands.getInt(command) != reference.indexCount || commands.getInt(command + 4) != 1
                             || commands.getInt(command + 8) != firstIndex || commands.getInt(command + 12) != reference.baseVertex
-                            || commands.getInt(command + 16) != 0 || !same(offsets.getFloat(offset), x)
-                            || !same(offsets.getFloat(offset + 4), y) || !same(offsets.getFloat(offset + 8), z)
-                            || offsets.getInt(offset + 12) != 0) {
+                            || commands.getInt(command + 16) != i || !same(offsets.getFloat(offset), x)
+                            || !same(offsets.getFloat(offset + 4), y) || !same(offsets.getFloat(offset + 8), z)) {
                         throw new IllegalStateException("Incorrect indirect draw " + i);
                     }
                 }
                 indices += reference.indexCount + reference.baseVertex;
                 position += (double) x + y + z;
             }
-            if ((!direct && (commands.remaining() != count * 20 || offsets.remaining() != count * 16))
-                    || result != (direct ? indices ^ Double.doubleToRawLongBits(position) : count * 36L)) {
+            if ((!direct && (commands.remaining() != count * 20 || offsets.remaining() != count * 12))
+                    || result != (direct ? indices ^ Double.doubleToRawLongBits(position) : count * 32L)) {
                 throw new IllegalStateException("Wrong batch extent or checksum");
             }
         }

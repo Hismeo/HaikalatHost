@@ -12,7 +12,7 @@ import java.nio.ByteOrder;
 public final class TerrainGeometry {
     static final int MAX_VERTICES = 262_144;
     static final int STRIDE = 32;
-    private final boolean captureBounds, sorted;
+    private final boolean captureBounds, sorted, captureFaces;
 
     private long revision, indexRevision;
     private int prospectiveVertices;
@@ -21,10 +21,17 @@ public final class TerrainGeometry {
     private int vertices;
     private Bounds bounds;
     TerrainRanges.Slot slot, indexSlot;
+    QuadFaces faces;
+    int indexMask;
 
     public TerrainGeometry(boolean captureBounds, boolean sorted) {
+        this(captureBounds, sorted, false);
+    }
+
+    public TerrainGeometry(boolean captureBounds, boolean sorted, boolean captureFaces) {
         this.captureBounds = captureBounds;
         this.sorted = sorted;
+        this.captureFaces = captureFaces && !sorted;
     }
 
     public void beginUpload(MeshData mesh) {
@@ -42,6 +49,8 @@ public final class TerrainGeometry {
             if (draw.indexType() != VertexFormat.IndexType.SHORT || !validIndices(mesh.indexBuffer(), count)) return;
         } else if (mesh.indexBuffer() != null) return;
         prospectiveVertices = count;
+        if (captureFaces && count >= 256 && draw.format().getOffset(VertexFormatElement.POSITION) == 0)
+            faces = QuadFaces.read(data, count);
         if (captureBounds) {
             bounds = Bounds.read(data, count, draw.format().getOffset(VertexFormatElement.POSITION));
         }
@@ -54,6 +63,7 @@ public final class TerrainGeometry {
             vertices = prospectiveVertices;
         } else {
             bounds = null;
+            faces = null;
         }
         prospectiveVertices = 0;
     }
@@ -96,6 +106,7 @@ public final class TerrainGeometry {
         revision++;
         source = vertices = prospectiveVertices = 0;
         bounds = null;
+        faces = null;
     }
 
     long revision() { return revision; }

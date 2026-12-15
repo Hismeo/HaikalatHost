@@ -35,7 +35,8 @@ abstract class VertexBufferMixin implements TerrainBufferAccess {
         if (!haikalatHost$tracked || vertexBufferId <= 0) return;
         // ViewArea creates buffers for every height and layer, most of which never receive a mesh.
         if (haikalatHost$geometry == null) {
-            haikalatHost$geometry = new TerrainGeometry(HostOptions.TERRAIN.cull(), haikalatHost$sorted);
+            haikalatHost$geometry = new TerrainGeometry(HostOptions.TERRAIN.cull() && !haikalatHost$sorted,
+                    haikalatHost$sorted, HostOptions.TERRAIN_FACES);
         }
         haikalatHost$geometry.beginUpload(mesh);
     }

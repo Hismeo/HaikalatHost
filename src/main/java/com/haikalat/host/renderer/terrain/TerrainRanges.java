@@ -63,6 +63,7 @@ final class TerrainRanges {
         }
 
         int offset() { return allocation.offset(); }
+        int units() { return units; }
 
         private void touch(Visibility layer) {
             if (this.layer != null && this.layer != layer) this.layer.release(seen);

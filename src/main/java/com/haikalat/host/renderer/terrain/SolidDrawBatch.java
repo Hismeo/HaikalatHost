@@ -5,7 +5,8 @@ import java.nio.ByteBuffer;
 /** Ordered section draws. Direct playback keeps only its five fields. MDI uses the GL layouts. */
 final class SolidDrawBatch {
     static final int COMMAND_BYTES = 5 * Integer.BYTES;
-    static final int OFFSET_BYTES = 4 * Float.BYTES;
+    // A per-instance vec3 attribute needs no std430 array padding.
+    static final int OFFSET_BYTES = 3 * Float.BYTES;
 
     private final ByteBuffer commands;
     private final ByteBuffer offsets;
@@ -46,11 +47,22 @@ final class SolidDrawBatch {
             originData[origin] = dx;
             originData[origin + 1] = dy;
             originData[origin + 2] = dz;
-            size++;
         } else {
-            commands.putInt(indexCount).putInt(1).putInt(firstIndex).putInt(baseVertex).putInt(0);
-            offsets.putFloat(dx).putFloat(dy).putFloat(dz).putFloat(0.0F);
+            // Each command selects its own instanced attribute. GPU culling only changes instanceCount.
+            commands.putInt(indexCount).putInt(1).putInt(firstIndex).putInt(baseVertex).putInt(size);
+            offsets.putFloat(dx).putFloat(dy).putFloat(dz);
         }
+        size++;
+    }
+
+    /** Refresh the per-draw attribute only. The indirect command buffer is still resident on the device. */
+    void writeOffsets(int[] origins, int count, double cameraX, double cameraY, double cameraZ) {
+        offsets.clear();
+        for (int i = 0; i < count * 3; i += 3) {
+            offsets.putFloat((float) (origins[i] - cameraX)).putFloat((float) (origins[i + 1] - cameraY))
+                    .putFloat((float) (origins[i + 2] - cameraZ));
+        }
+        size = count;
     }
 
     int indexCount(int draw) { return indexData[draw * 2]; }

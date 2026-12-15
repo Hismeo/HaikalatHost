@@ -4,26 +4,44 @@ import com.haikalat.host.renderer.terrain.TerrainMode;
 import net.neoforged.fml.ModList;
 
 import java.util.List;
+import java.util.Properties;
 import java.util.function.Predicate;
 
 /** Read once. A pack can remove the opt-in from its Java arguments to restore vanilla. */
 public final class HostOptions {
     private static final List<String> RENDERER_REPLACEMENTS =
             List.of("sodium", "embeddium", "rubidium", "iris", "oculus", "vulkanmod");
-    public static final TerrainMode TERRAIN = TerrainMode.parse(System.getProperty("haikalathost.terrain", "vanilla"));
+    private static final Profile PROFILE = Profile.read(System.getProperties());
+    public static final TerrainMode TERRAIN = PROFILE.terrain();
     public static final boolean TERRAIN_REQUESTED = TERRAIN != TerrainMode.VANILLA;
+    public static final boolean EARLY_TERRAIN_FLUSH = PROFILE.earlyTerrainFlush();
+    public static final boolean NVIDIA_SYNC_DEBUG = Boolean.getBoolean("haikalathost.nvidiaSyncDebug");
+    public static final boolean TERRAIN_FACES = TERRAIN == TerrainMode.ORDERED && Boolean.getBoolean("haikalathost.terrainFaces");
     public static final boolean POST_GRAPH = Boolean.getBoolean("haikalathost.postGraph");
     public static final boolean ITEM_QUADS = Boolean.getBoolean("haikalathost.itemQuads");
     public static final boolean MODEL_PARTS = Boolean.getBoolean("haikalathost.modelParts");
     public static final boolean PARTICLE_QUADS = Boolean.getBoolean("haikalathost.particleQuads");
     public static final boolean IMMEDIATE_SORT = Boolean.getBoolean("haikalathost.immediateSort");
-    public static final boolean SCENE_COLORS = Boolean.getBoolean("haikalathost.sceneColors");
-    public static final boolean LINKED_SAMPLERS = Boolean.getBoolean("haikalathost.linkedSamplers");
+    public static final boolean SCENE_COLORS = PROFILE.sceneColors();
+    public static final boolean LINKED_SAMPLERS = PROFILE.linkedSamplers();
     public static final boolean DIAGNOSTICS = Boolean.getBoolean("haikalathost.diagnostics");
     public static final boolean TERRAIN_STATS = Boolean.getBoolean("haikalathost.terrainStats");
     public static final int SECTION_BUDGET = sectionBudget(System.getProperty("haikalathost.sectionBudget", "0"));
 
     private HostOptions() {}
+
+    /** One opt-in for the measured combination. Individual settings always take precedence. */
+    record Profile(TerrainMode terrain, boolean earlyTerrainFlush, boolean sceneColors, boolean linkedSamplers) {
+        static Profile read(Properties settings) {
+            boolean optimized = Boolean.parseBoolean(settings.getProperty("haikalathost.optimized"));
+            String enabled = Boolean.toString(optimized);
+            return new Profile(
+                    TerrainMode.parse(settings.getProperty("haikalathost.terrain", optimized ? "ordered" : "vanilla")),
+                    Boolean.parseBoolean(settings.getProperty("haikalathost.earlyTerrainFlush", enabled)),
+                    Boolean.parseBoolean(settings.getProperty("haikalathost.sceneColors", enabled)),
+                    Boolean.parseBoolean(settings.getProperty("haikalathost.linkedSamplers", enabled)));
+        }
+    }
 
     static int sectionBudget(String value) {
         try {

@@ -70,6 +70,13 @@ abstract class LevelRendererMixin implements ClientRenderRuntime.Access {
         return haikalatHost$runtime.terrainIterator(minecraft, type, sections, x, y, z);
     }
 
+    @Inject(method = "renderSectionLayer", at = @At(value = "INVOKE", shift = At.Shift.AFTER,
+            target = "Lnet/minecraft/client/renderer/ShaderInstance;apply()V"))
+    private void haikalatHost$emptyTripwire(CallbackInfo ci, @Local(argsOnly = true) RenderType type,
+                                            @Local ObjectListIterator<RenderSection> sections) {
+        if (type == RenderType.tripwire()) haikalatHost$runtime.skipEmptyTripwire(sections);
+    }
+
     @WrapOperation(method = "compileSections", at = @At(value = "INVOKE",
             target = "Lnet/minecraft/core/SectionPos;of(Lnet/minecraft/core/BlockPos;)Lnet/minecraft/core/SectionPos;"))
     private SectionPos haikalatHost$sectionCoordinates(BlockPos origin, Operation<SectionPos> original,

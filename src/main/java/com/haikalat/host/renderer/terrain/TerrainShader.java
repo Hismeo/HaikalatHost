@@ -21,8 +21,8 @@ final class TerrainShader implements AutoCloseable {
     private static final String LIGHT = "shaders/include/light.glsl";
     private static final String FOG = "shaders/include/fog.glsl";
     private static final String STOCK_VERTEX = "e5ff19e08740d63b03e02b0bfa2ef970f53e47ad44c4ee1c390c670b8edadfa7";
-    private static final String OFFSETS = "HostSectionOffsets";
-    static final int OFFSET_BINDING = 0;
+    private static final String OFFSET = "HostSectionOffset";
+    static final int OFFSET_ATTRIBUTE = 4;
     private static final Map<String, String> HASHES = Map.of(
             "solid.json", "744c363515c1ae0c884122b210808cff6a80e106b0d06f5993abe14382b92b67",
             "solid.fsh", "fb2caedf67f76f7ee6b6a140209e5a10d6f3c409e5dbea39333f0ca462ec64a9",
@@ -56,9 +56,6 @@ final class TerrainShader implements AutoCloseable {
         if (program == 0) return;
         validateLayout(program, false);
         require(glGetFragDataLocation(program, "fragColor") == 0, "Unexpected MDI fragment output index");
-        int block = glGetProgramResourceIndex(program, GL_SHADER_STORAGE_BLOCK, OFFSETS);
-        require(block != GL_INVALID_INDEX, "Missing section offset block");
-        glShaderStorageBlockBinding(program, block, OFFSET_BINDING);
         for (int i = 0; i < UNIFORMS.length; i++) {
             from[i] = glGetUniformLocation(original.getId(), UNIFORMS[i]);
             to[i] = glGetUniformLocation(program, UNIFORMS[i]);
@@ -83,8 +80,8 @@ final class TerrainShader implements AutoCloseable {
         require(vertex.contains("uniform vec3 ChunkOffset;") && vertex.contains("Position + ChunkOffset;"),
                 "Unexpected section offset syntax");
         int vs = compile(GL_VERTEX_SHADER, version460(vertex)
-                .replace("uniform vec3 ChunkOffset;", "layout(std430) readonly buffer " + OFFSETS + " { vec4 sectionOffsets[]; };")
-                .replace("Position + ChunkOffset;", "Position + sectionOffsets[gl_DrawID].xyz;"));
+                .replace("uniform vec3 ChunkOffset;", "in vec3 " + OFFSET + ";")
+                .replace("Position + ChunkOffset;", "Position + " + OFFSET + ";"));
         int fs = 0;
         int program = 0;
         boolean published = false;
@@ -95,6 +92,7 @@ final class TerrainShader implements AutoCloseable {
             glAttachShader(program, vs);
             glAttachShader(program, fs);
             for (int i = 0; i < ATTRIBUTES.length; i++) glBindAttribLocation(program, i, ATTRIBUTES[i]);
+            glBindAttribLocation(program, OFFSET_ATTRIBUTE, OFFSET);
             glBindFragDataLocation(program, 0, "fragColor");
             glLinkProgram(program);
             require(glGetProgrami(program, GL_LINK_STATUS) == GL_TRUE, "Terrain shader link failed: " + glGetProgramInfoLog(program));
@@ -121,8 +119,9 @@ final class TerrainShader implements AutoCloseable {
             for (int i = 0; i < attributeCount; i++) {
                 String name = glGetActiveAttrib(id, i, length, type);
                 int slot = glGetAttribLocation(id, name);
-                // OpenGL 4.6 can enumerate gl_DrawID without assigning a vertex-array location.
-                if (!vanilla && name.equals("gl_DrawID") && slot == -1 && type.get(0) == GL_INT && length.get(0) == 1) {
+                if (!vanilla && name.equals(OFFSET) && slot == OFFSET_ATTRIBUTE
+                        && type.get(0) == GL_FLOAT_VEC3 && length.get(0) == 1) {
+                    userSlots |= 1 << slot;
                     continue;
                 }
                 require(slot >= 0 && slot < ATTRIBUTES.length && name.equals(ATTRIBUTES[slot])
@@ -130,7 +129,9 @@ final class TerrainShader implements AutoCloseable {
                         label + " unsupported attribute " + name + ", location " + slot + ", type " + type.get(0));
                 userSlots |= 1 << slot;
             }
-            require(userSlots == (1 << ATTRIBUTES.length) - 1, label + " missing vertex attribute(s)");
+            int expectedSlots = (1 << ATTRIBUTES.length) - 1;
+            if (!vanilla) expectedSlots |= 1 << OFFSET_ATTRIBUTE;
+            require(userSlots == expectedSlots, label + " missing vertex attribute(s)");
             for (int i = 0; i < uniformCount; i++) {
                 String name = glGetActiveUniform(id, i, length, type);
                 int expected = vanilla && name.equals("ChunkOffset") ? GL_FLOAT_VEC3 : 0;
@@ -180,6 +181,19 @@ final class TerrainShader implements AutoCloseable {
     ShaderInstance original() { return original; }
 
     /** Sample the linked values at draw time, including raw uniform writes made before this run. */
+    boolean allowsFaceCulling(FaceView view) {
+        if (!glIsEnabled(GL_CULL_FACE) || glGetInteger(GL_CULL_FACE_MODE) != GL_BACK
+                || glGetInteger(GL_FRONT_FACE) != GL_CCW || glGetInteger(GL_CLIP_ORIGIN) != GL_LOWER_LEFT) return false;
+        try (MemoryStack stack = MemoryStack.stackPush()) {
+            var matrix = stack.mallocFloat(16);
+            glGetUniformfv(original.getId(), from[0], matrix);
+            view.model.set(matrix);
+            glGetUniformfv(original.getId(), from[1], matrix);
+            view.projection.set(matrix);
+            return view.accepts();
+        }
+    }
+
     void copyUniforms(SolidFrustumCulling culling) {
         try (MemoryStack stack = MemoryStack.stackPush()) {
             var floats = stack.mallocFloat(16);

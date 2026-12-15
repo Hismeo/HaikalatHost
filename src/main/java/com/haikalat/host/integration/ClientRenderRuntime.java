@@ -54,9 +54,14 @@ public final class ClientRenderRuntime {
         var layer = TerrainLayer.select(type, HostOptions.TERRAIN);
         if (layer == null) return original;
         if (terrain == null) {
-            terrain = new NativeTerrainRenderer(frames, HostOptions.TERRAIN, HostOptions.TERRAIN_STATS);
+            terrain = new NativeTerrainRenderer(frames, HostOptions.TERRAIN, HostOptions.TERRAIN_STATS,
+                    HostOptions.EARLY_TERRAIN_FLUSH, HostOptions.NVIDIA_SYNC_DEBUG, HostOptions.TERRAIN_FACES);
         }
         return terrain.wrap(game, layer, original, x, y, z);
+    }
+
+    public void skipEmptyTripwire(ObjectListIterator<RenderSection> sections) {
+        if (terrain != null) terrain.skipEmptyTripwire(sections);
     }
 
     public void renderView(Minecraft game, Camera camera, Matrix4fc view, Matrix4fc projection, Runnable original) {

@@ -26,22 +26,41 @@ abstract class RenderSectionMixin implements SectionAccess {
     @Unique private CompiledSection haikalatHost$compiled;
     @Unique private VertexBuffer[] haikalatHost$buffers;
     @Unique private int haikalatHost$resolvedLayers;
+    @Unique private int haikalatHost$occupied = -1;
+
+    @Unique
+    private void haikalatHost$select(CompiledSection compiled) {
+        haikalatHost$compiled = compiled;
+        haikalatHost$resolvedLayers = 0;
+        haikalatHost$occupied = -1;
+        if (haikalatHost$buffers == null) haikalatHost$buffers = new VertexBuffer[4];
+    }
 
     @Override
     public VertexBuffer haikalatHost$buffer(CompiledSection compiled, RenderType layer, int slot) {
         // Vanilla populates hasBlocks before setCompiled publishes the mesh. An upload or
         // sort on the same VBO still has an independent, live backing revision.
-        if (compiled != haikalatHost$compiled) {
-            haikalatHost$compiled = compiled;
-            haikalatHost$resolvedLayers = 0;
-            if (haikalatHost$buffers == null) haikalatHost$buffers = new VertexBuffer[4];
-        }
+        if (compiled != haikalatHost$compiled) haikalatHost$select(compiled);
         int bit = 1 << slot;
         if ((haikalatHost$resolvedLayers & bit) == 0) {
-            haikalatHost$buffers[slot] = compiled.isEmpty(layer) ? null : Objects.requireNonNull(getBuffer(layer));
+            boolean empty = haikalatHost$occupied < 0 ? compiled.isEmpty(layer) : (haikalatHost$occupied & bit) == 0;
+            haikalatHost$buffers[slot] = empty ? null : Objects.requireNonNull(getBuffer(layer));
             haikalatHost$resolvedLayers |= bit;
         }
         return haikalatHost$buffers[slot];
+    }
+
+    @Override
+    public int haikalatHost$layerMask(CompiledSection compiled) {
+        if (compiled != haikalatHost$compiled) haikalatHost$select(compiled);
+        if (haikalatHost$occupied < 0) {
+            haikalatHost$occupied = (compiled.isEmpty(RenderType.solid()) ? 0 : 1)
+                    | (compiled.isEmpty(RenderType.cutoutMipped()) ? 0 : 2)
+                    | (compiled.isEmpty(RenderType.cutout()) ? 0 : 4)
+                    | (compiled.isEmpty(RenderType.translucent()) ? 0 : 8)
+                    | (compiled.isEmpty(RenderType.tripwire()) ? 0 : 16);
+        }
+        return haikalatHost$occupied;
     }
 
     @Override

@@ -1,16 +1,37 @@
 package com.haikalat.host.integration;
 
 import com.google.gson.JsonParser;
+import com.haikalat.host.renderer.terrain.TerrainMode;
 import org.junit.jupiter.api.Test;
 
 import java.io.IOException;
 import java.io.InputStreamReader;
 import java.nio.charset.StandardCharsets;
 import java.util.List;
+import java.util.Properties;
 
 import static org.junit.jupiter.api.Assertions.*;
 
 class HostOptionsTest {
+    @Test
+    void optimizedProfileIsExplicitAndRespectsEveryOverride() {
+        var settings = new Properties();
+        var off = new HostOptions.Profile(TerrainMode.VANILLA, false, false, false);
+        assertEquals(off, HostOptions.Profile.read(settings));
+        settings.setProperty("haikalathost.terrain", "ordered");
+        assertEquals(new HostOptions.Profile(TerrainMode.ORDERED, false, false, false), HostOptions.Profile.read(settings));
+        settings.clear();
+        settings.setProperty("haikalathost.optimized", "true");
+        assertEquals(new HostOptions.Profile(TerrainMode.ORDERED, true, true, true), HostOptions.Profile.read(settings));
+        settings.setProperty("haikalathost.earlyTerrainFlush", "false");
+        settings.setProperty("haikalathost.sceneColors", "false");
+        settings.setProperty("haikalathost.terrain", "solid-direct");
+        assertEquals(new HostOptions.Profile(TerrainMode.SOLID_DIRECT, false, false, true), HostOptions.Profile.read(settings));
+        settings.setProperty("haikalathost.linkedSamplers", "false");
+        settings.setProperty("haikalathost.terrain", "unknown");
+        assertEquals(off, HostOptions.Profile.read(settings));
+    }
+
     @Test
     void unconfiguredPluginNeverClaimsAnUnclassifiedOrImplicitStage() throws IOException {
         var plugin = new HostMixinPlugin();

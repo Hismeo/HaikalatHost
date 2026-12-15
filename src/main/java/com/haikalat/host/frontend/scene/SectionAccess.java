@@ -11,4 +11,6 @@ public interface SectionAccess {
     SectionPos haikalatHost$coordinates(BlockPos origin);
     /** The exact VBO for an occupied layer, or null for a confirmed empty layer. */
     VertexBuffer haikalatHost$buffer(CompiledSection compiled, RenderType layer, int slot);
+    /** Occupied stock layers in TerrainLayer order, with Tripwire at bit 4. */
+    int haikalatHost$layerMask(CompiledSection compiled);
 }
