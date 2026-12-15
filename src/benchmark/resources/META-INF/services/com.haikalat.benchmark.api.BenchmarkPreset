@@ -1,2 +1,12 @@
 com.haikalat.host.renderer.terrain.SolidDrawBatchPreset
+com.haikalat.host.renderer.terrain.MovingBatchPreset
+com.haikalat.host.renderer.terrain.VisibilityPreset
+com.haikalat.host.renderer.terrain.FrustumReplayPreset
+com.haikalat.host.renderer.terrain.LayerReplayPreset
+com.haikalat.host.renderer.terrain.FaceReplayPreset
+com.haikalat.host.renderer.terrain.RangeReplayPreset
+com.haikalat.host.renderer.particle.BillboardPreset
+com.haikalat.host.renderer.entity.CubePreset
+com.haikalat.host.renderer.entity.ItemViewsPreset
 com.haikalat.host.bridge.command.QuadOrderPreset
+com.haikalat.host.bridge.command.QuadReplayPreset

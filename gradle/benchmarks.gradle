@@ -8,8 +8,9 @@ if (hkl != null) {
     dependencies {
         benchmarkCompileOnly files(hostJar)
         benchmarkImplementation 'com.haikalat.benchmark:HKLBenchmark:0.1.0-SNAPSHOT'
-        // Same primitive sort dependency as Minecraft. No game classes or GL runtime in a JMH worker.
-        benchmarkRuntimeOnly 'it.unimi.dsi:fastutil:8.5.12'
+        // Same primitive sort and visible-section iterator as Minecraft. No game or GL classes in a worker.
+        benchmarkImplementation 'it.unimi.dsi:fastutil:8.5.12'
+        benchmarkImplementation 'org.joml:joml:1.10.5'
     }
 
     tasks.register('benchmark', JavaExec) {
