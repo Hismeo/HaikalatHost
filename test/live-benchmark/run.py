@@ -61,7 +61,7 @@ def prepare_probe(args, out, libs):
     semantic_mixins = ['TailProbeMixin', 'VisibleSectionsAccessor', 'OcclusionStatusAccessor', 'SectionBufferAccessor',
                        'LightTextureMixin', 'TextureAtlasMixin']
     sources = [SOURCES / (name + '.java') for name in ('LiveProbe', 'TraversalFixture', 'MouseMixin', 'ResortProbeMixin',
-        'SwapMixin', 'LevelTimerMixin', 'TerrainTimerMixin', 'SemanticsProbe', 'HiddenWindowMixin', 'MixedFixture',
+        'SwapMixin', 'LevelTimerMixin', 'TerrainTimerMixin', 'FrameTimerMixin', 'SemanticsProbe', 'HiddenWindowMixin', 'MixedFixture',
         'SamplerMapAccessor', 'ShaderTimerMixin', 'BufferTimerMixin', 'MotionCameraMixin', 'DenseFixture',
         'QuadCapture', 'QuadCaptureMixin', 'FrustumCapture', 'FrustumCaptureMixin', 'FrustumAccessor',
         'GuiTimerMixin', 'SortTimerMixin', 'RendererEvidence', 'LayerCapture', 'FaceCapture', 'FaceCaptureMixin',
@@ -87,7 +87,8 @@ config="hostperf.mixins.json"
             'client': ['MouseMixin', 'SwapMixin', 'LevelTimerMixin']
                 + (semantic_mixins if args.verify_semantics else [])
                 + (['ResortProbeMixin'] if args.resort else [])
-                + (['TerrainTimerMixin', 'BufferTimerMixin', 'ShaderTimerMixin', 'GuiTimerMixin', 'SortTimerMixin']
+                + (['TerrainTimerMixin', 'BufferTimerMixin', 'ShaderTimerMixin', 'GuiTimerMixin', 'SortTimerMixin',
+                    'FrameTimerMixin', 'PresentTimerMixin', 'ChunkTimerMixin']
                    if args.terrain_timing else [])
                 + (['ModelTimerMixin', 'ItemTimerMixin'] if args.terrain_timing and args.mixed else [])
                 + (['SamplerMapAccessor'] if args.mixed else [])
@@ -393,7 +394,7 @@ def verify_route_legs(folder, props, storage, storage_expected, frames):
     legs = int(props.get('traverse.legs', 1))
     samples = route_steps(folder, int(props['traverse.steps']), (int(f['interval_ns']) for f in frames))
     if legs == 1:
-        return
+        return []
     with (folder / 'route-legs.csv').open(newline='', encoding='utf8') as file:
         endpoints = list(csv.DictReader(file))
     steps = int(props['traverse.steps_per_leg'])
@@ -462,21 +463,25 @@ def verify_route_legs(folder, props, storage, storage_expected, frames):
             writer = csv.DictWriter(file, list(batches[0]))
             writer.writeheader()
             writer.writerows(batches)
+    return sections
 
 
-def summarize_terrain(folder, frames, phases, stride):
+def summarize_terrain(folder, frames, phases, stride, route_segments=None):
     with (folder / 'terrain-timing.csv').open(newline='', encoding='utf8') as source:
         timings = list(csv.DictReader(source))
     if len(timings) != len(frames) or any((row['phase'], row['frame']) != (ref['phase'], ref['frame'])
                                           for row, ref in zip(timings, frames)):
         raise RuntimeError('Terrain frame IDs do not match the game samples: ' + str(folder))
+    if timings and 'swap_buffers' in timings[0]:
+        summarize_frame_stages(folder, frames, timings, phases, route_segments)
     rows = []
     for phase in phases:
         samples = [row for row in timings if row['phase'] == phase]
         preparation = ('setup_render', 'apply_frustum', 'compile_sections', 'section_uploads')
         preparation += tuple(k for k in ('sky', 'sky_first_bind', 'clouds', 'entity_draws', 'vbo_bind',
                                           'vbo_upload', 'shader_apply', 'particles', 'hud', 'gui_flush', 'quad_sort',
-                                          'base_model', 'entity_layers', 'item_models')
+                                          'base_model', 'entity_layers', 'item_models', 'client_tasks', 'client_ticks',
+                                          'frame_clear', 'screen_blit', 'display', 'swap_buffers', 'chunk_receive', 'chunk_drop')
                              if k in timings[0])
         for layer in ('solid', 'cutout_mipped', 'cutout', 'translucent', 'tripwire', *preparation):
             cpu, gpu, attempted = [], [], 0
@@ -510,6 +515,54 @@ def summarize_terrain(folder, frames, phases, stride):
         writer = csv.DictWriter(source, list(rows[0]))
         writer.writeheader()
         writer.writerows(rows)
+
+
+def summarize_frame_stages(folder, frames, timings, phases, route_segments=None):
+    """Attribute long frame intervals using disjoint CPU spans from the very same frame."""
+    if route_segments:
+        segments = [dict(phase='traverse', leg=r['leg'], segment=r['segment'], frames=r['frames'])
+                    for r in route_segments]
+    else:
+        # One-way traversal has no endpoint holds. Summarize the entire phase.
+        segments = [dict(phase=p, leg='', segment='', frames=sum(f['phase'] == p for f in frames)) for p in phases]
+    if (not segments or any(row['frames'] <= 0 for row in segments)
+            or sum(row['frames'] for row in segments) != len(frames)):
+        raise RuntimeError(f'Incomplete frame timing segments in {folder}')
+    # Chunk operations are nested within other client work. Swap is inside display.
+    # Neither is counted a second time in the choice of the longest span.
+    names = ('client_tasks', 'client_ticks', 'frame_clear', 'screen_blit', 'display')
+    start = 0
+    for row in segments:
+        end = start + row['frames']
+        values = {k: [] for k in (*names, 'render', 'other', 'swap_buffers')}
+        largest = dict.fromkeys((*names, 'render', 'other'), 0)
+        slow = 0
+        for index in range(start, end):
+            frame, timing = frames[index], timings[index]
+            interval = int(frame['interval_ns'])
+            spans = {k: int(timing[k] or 0) for k in names}
+            spans['render'] = int(frame['render_wall_ns'])
+            spans['other'] = interval - sum(spans.values())
+            if (frame['phase'] != row['phase'] or not timing['display'] or not timing['swap_buffers']
+                    or min(spans.values()) < 0 or not 0 <= int(timing['swap_buffers']) <= spans['display']):
+                raise RuntimeError(f'Invalid display or overlapping frame spans at {folder}, frame {index}')
+            if interval * 60 > 1_000_000_000:
+                largest[max(spans, key=spans.get)] += 1
+            slow += interval > 50_000_000
+            spans['swap_buffers'] = int(timing['swap_buffers'])
+            for key, ns in spans.items():
+                values[key].append(ns / 1e6)
+        row.update(over_60hz_budget=sum(largest.values()), over_50ms=slow)
+        for name, count in largest.items():
+            row[name + '_largest_over_budget'] = count
+        for key, series in values.items():
+            row[key + '_p99_ms'] = percentile(series, .99)
+            row[key + '_max_ms'] = max(series)
+        start = end
+    with (folder / 'frame-stages.csv').open('w', newline='', encoding='utf8') as output:
+        writer = csv.DictWriter(output, list(segments[0]))
+        writer.writeheader()
+        writer.writerows(segments)
 
 
 def verify_renderer(run, props):
@@ -621,8 +674,6 @@ def summarize(folder, run, expected_legs=None, *, warmup=None, expected_phases=N
             row['display'] = during(run['display_events'], int(props[scene + '.warmup_start_epoch_ms']),
                                     int(props[scene + '.end_epoch_ms']))
         results.append(row)
-    if terrain_timing:
-        summarize_terrain(folder, frames, phases, int(props['gpu_stride']))
     storage = write_terrain_storage(folder, props, phases)
     for row in storage:
         validate_terrain_storage(folder, row)
@@ -631,6 +682,7 @@ def summarize(folder, run, expected_legs=None, *, warmup=None, expected_phases=N
                           (folder / 'console.log').read_text(encoding='utf8', errors='replace'))
         if not drain or int(drain[1]) != int(drain[2]) or int(drain[1]) <= storage[-1]['fenceIssued']:
             raise RuntimeError('Missing proof of final terrain completion: ' + str(folder))
+    route_segments = None
     if 'traverse' in phases:
         properties = dict(item[2:].split('=', 1) for item in run.get('host_properties', []))
         storage_expected = properties.get('haikalathost.terrainStats', '').lower() == 'true'
@@ -644,7 +696,9 @@ def summarize(folder, run, expected_legs=None, *, warmup=None, expected_phases=N
                                     for n, accepted, _, pending in admission):
                 raise RuntimeError('Unverified or undrained section admission: ' + str(folder))
             results[0]['peak_deferred_sections'] = max(int(entry[2]) for entry in admission)
-        verify_route_legs(folder, props, storage, storage_expected, frames)
+        route_segments = verify_route_legs(folder, props, storage, storage_expected, frames)
+    if terrain_timing:
+        summarize_terrain(folder, frames, phases, int(props['gpu_stride']), route_segments)
     return results
 
 

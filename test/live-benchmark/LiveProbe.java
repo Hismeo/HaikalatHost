@@ -200,7 +200,8 @@ public final class LiveProbe {
     public enum Preparation {
         SETUP_RENDER, APPLY_FRUSTUM, COMPILE_SECTIONS, SECTION_UPLOADS,
         SKY, SKY_FIRST_BIND, CLOUDS, ENTITY_DRAWS, VBO_BIND, VBO_UPLOAD, SHADER_APPLY,
-        PARTICLES, HUD, GUI_FLUSH, QUAD_SORT, BASE_MODEL, ENTITY_LAYERS, ITEM_MODELS
+        PARTICLES, HUD, GUI_FLUSH, QUAD_SORT, BASE_MODEL, ENTITY_LAYERS, ITEM_MODELS,
+        CLIENT_TASKS, CLIENT_TICKS, FRAME_CLEAR, SCREEN_BLIT, DISPLAY, SWAP_BUFFERS, CHUNK_RECEIVE, CHUNK_DROP
     }
 
     public static void terrainPreparation(Preparation stage, boolean begin) {
@@ -612,6 +613,9 @@ public final class LiveProbe {
         private final Timers[] gpuTimers = new Timers[layers.length];
         private final long[] starts = new long[spans.length], elapsed = new long[spans.length];
         private final int[] depths = new int[spans.length];
+        // An intercepted layer may return within one nanoTime tick. Its pending GPU
+        // query still owns this frame, even when the confirmed CPU duration is zero.
+        private final boolean[] observed = new boolean[spans.length];
 
         TerrainTimings() {
             for (int i = 0; i < spans.length; i++) spans[i] = new FrameSeries(SOURCE, 0, LIMIT);
@@ -639,6 +643,7 @@ public final class LiveProbe {
                 if (depths[i]++ == 0) starts[i] = System.nanoTime();
             } else if (--depths[i] == 0) {
                 elapsed[i] += System.nanoTime() - starts[i];
+                observed[i] = true;
             }
         }
 
@@ -646,7 +651,7 @@ public final class LiveProbe {
             int i = index(layer);
             if (i < 0 || depths[i]++ != 0) return;
             if (gpuTimers[i] != null && count % GPU_STRIDE == 0) {
-                if (elapsed[i] > 0) throw new IllegalStateException("Multiple independent layer spans in one sampled frame");
+                if (observed[i]) throw new IllegalStateException("Multiple independent layer spans in one sampled frame");
                 if (!gpuTimers[i].begin(count)) gpuSpans[i].mark(SOURCE, count, FrameSeries.Status.SKIPPED);
             }
             starts[i] = System.nanoTime();
@@ -656,6 +661,7 @@ public final class LiveProbe {
             int i = index(layer);
             if (i < 0 || --depths[i] != 0) return;
             elapsed[i] += System.nanoTime() - starts[i];
+            observed[i] = true;
             if (gpuTimers[i] != null) gpuTimers[i].end();
         }
 
@@ -665,12 +671,13 @@ public final class LiveProbe {
                     Object stage = i < layers.length ? layers[i] : Preparation.values()[i - layers.length];
                     throw new IllegalStateException("Unclosed terrain timing span " + stage + " depth=" + depths[i]);
                 }
-                if (elapsed[i] > 0) spans[i].record(SOURCE, frame, elapsed[i]);
+                if (observed[i]) spans[i].record(SOURCE, frame, elapsed[i]);
                 else spans[i].mark(SOURCE, frame, FrameSeries.Status.NOT_REQUESTED);
-                if (i < layers.length && gpuSpans[i] != null && (elapsed[i] == 0 || frame % GPU_STRIDE != 0)) {
+                if (i < layers.length && gpuSpans[i] != null && (!observed[i] || frame % GPU_STRIDE != 0)) {
                     gpuSpans[i].mark(SOURCE, frame, FrameSeries.Status.NOT_REQUESTED);
                 }
                 elapsed[i] = 0;
+                observed[i] = false;
             }
         }
 

@@ -9,8 +9,14 @@ import org.spongepowered.asm.mixin.injection.callback.CallbackInfo;
 
 @Mixin(Window.class)
 abstract class SwapMixin {
+    @Inject(method = "updateDisplay", at = @At("HEAD"))
+    private void hostperf$beforeSwap(CallbackInfo callback) {
+        LiveProbe.terrainPreparation(LiveProbe.Preparation.DISPLAY, true);
+    }
+
     @Inject(method = "updateDisplay", at = @At("TAIL"))
     private void hostperf$afterSwap(CallbackInfo callback) {
+        LiveProbe.terrainPreparation(LiveProbe.Preparation.DISPLAY, false);
         LiveProbe.swapped((Window) (Object) this);
     }
 }

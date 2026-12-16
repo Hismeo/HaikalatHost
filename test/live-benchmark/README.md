@@ -160,6 +160,8 @@ python $run --world $world --sodium $sodiumJar --variant stock=sodium --variant 
 
 ### 诊断驱动等待
 
+`--terrain-timing` 同时生成 `frame-stages.csv`。固定、转动和单程移动按阶段汇总，多程 `--traverse` 与 `route-segments.csv` 按相同的端点和区间分段。探针核对帧编号，用同一帧的交换间隔减去客户端任务、游戏刻、清屏、渲染事件、上屏拷贝和显示所用的墙钟时间，将剩余量列为 `other`。超过 60 Hz 帧预算时，每帧只给耗时最长的一项计数。交换缓冲 `swap_buffers` 包含在 `display` 内，区块接收及卸载也可能嵌在任务中。详细数据在 `terrain-timing.csv`，空值代表未调用，0 代表已调用但时钟读数未变化。对比移动流畅度时一起查看 `route-legs.csv` 的 `stable_elapsed_ns - arrived_elapsed_ns`，避免把延后补齐区段误判成总耗时减少。
+
 `--terrain-timing` 还会记录天空第一次绑定 VAO、实体、云、着色器 apply、VBO 绑定与上传。配合 `--mixed` 可看粒子绘制（`particles`）、整段 HUD（`hud`）、GameRenderer 直接调用的 GUI 提交（`gui_flush`）以及渲染线程上的 MeshData 透明四边形排序（`quad_sort`）。同帧重复调用按总耗时记录。窗口有嵌套，例如实体绘制中可能发生排序，不能相加。下面的小程序从一轮生产客户端的 classpath 取 LWJGL，单独创建隐藏 4.6 core 窗口。每轮都做真实 swap。比较查询、绑定和相同 600 µs CPU 工作的相对位置，观察等待是否随首个同步调用移动。
 
 ```powershell
