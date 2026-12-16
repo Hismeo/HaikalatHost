@@ -52,10 +52,10 @@ public final class HostMixinPlugin implements IMixinConfigPlugin {
     @Override
     public boolean shouldApplyMixin(String targetClass, String mixinClass) {
         return switch (mixinClass.substring(mixinClass.lastIndexOf('.') + 1)) {
-            case "LevelRendererMixin", "RenderSectionMixin", "VertexBufferMixin" -> terrain;
+            case "LevelRendererMixin", "RenderStageMixin", "RenderTargetMixin" -> terrain || post;
+            case "RenderSectionMixin", "VertexBufferMixin" -> terrain;
             case "SectionAdmissionMixin" -> terrain && HostOptions.SECTION_BUDGET > 0;
             case "BufferUploaderInvoker", "VertexBufferIndexInvoker", "PostChainMixin", "PostPassMixin" -> post;
-            case "RenderTargetMixin" -> terrain || post;
             case "ItemRendererMixin", "ItemBufferMixin", "ItemNormalMixin" -> itemQuads;
             case "ModelPartMixin", "ModelPoseStackMixin", "ModelPoseAccessor", "ModelCubeMixin" -> modelParts;
             case "CubeBatchMixin", "CubeBufferMixin" -> cubeBatch;

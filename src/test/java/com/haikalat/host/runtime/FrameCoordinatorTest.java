@@ -156,6 +156,67 @@ class FrameCoordinatorTest {
     }
 
     @Test
+    void ordersTerrainCallbackAndPostAcrossPipelineChangesAndStandaloneChains() {
+        var frames = new FrameCoordinator();
+        var device = new FakeDevice();
+        var world = new Object();
+        Runnable mustStayExternal = () -> assertFalse(frames.translatedPass(
+                () -> fail("unexpected preparation"), () -> fail("unexpected upload")));
+
+        assertTrue(begin(frames, world));
+        long pipeline = frames.framePipelineGeneration();
+        record(frames, device);
+        frames.external(() -> {
+            device.trace.add("event");
+            mustStayExternal.run();
+        });
+        assertFalse(frames.translatedPass(() -> false, () -> fail("unknown program consumed its quad")));
+        assertTrue(frames.translatedPass(() -> {
+            device.trace.add("prepare");
+            mustStayExternal.run();
+            return true;
+        }, () -> {
+            assertFalse(frames.canOwnStage());
+            assertThrows(IllegalStateException.class, frames::changePipeline);
+            assertThrows(IllegalStateException.class, () -> frames.external(() -> fail("reentry")));
+            device.trace.add("graph");
+        }));
+        record(frames, device);
+        frames.changePipeline();
+        frames.submit();
+        mustStayExternal.run();
+        assertEquals(List.of("invalidate", "submit", "restore", "invalidate", "event", "prepare", "graph"), device.trace);
+        frames.finish();
+
+        assertTrue(begin(frames, world));
+        assertEquals(pipeline + 1, frames.framePipelineGeneration());
+        assertEquals(0, frames.frameReloadGeneration());
+        var failure = new IllegalStateException("failed after quad upload");
+        assertSame(failure, assertThrows(IllegalStateException.class,
+                () -> frames.translatedPass(() -> true, () -> { throw failure; })));
+        assertFalse(frames.canOwnStage());
+        mustStayExternal.run();
+        frames.finish();
+        assertTrue(frames.translatedPass(() -> true, () -> device.trace.add("standalone")));
+        assertTrue(begin(frames, world));
+        assertTrue(frames.canOwnStage());
+        record(frames, device);
+        frames.abort();
+        assertEquals("standalone", device.trace.getLast());
+        assertTrue(begin(frames, world));
+        record(frames, device);
+        frames.finish();
+        frames.external(() -> {
+            mustStayExternal.run();
+            device.trace.add("after-level");
+        });
+        assertEquals(List.of("invalidate", "submit", "restore", "invalidate", "after-level"),
+                device.trace.subList(device.trace.size() - 5, device.trace.size()));
+        frames.close();
+        mustStayExternal.run();
+    }
+
+    @Test
     void dropsUnsubmittedCommandsOnReloadOrWorldChange() {
         var frames = new FrameCoordinator();
         var device = new FakeDevice();
@@ -184,7 +245,7 @@ class FrameCoordinatorTest {
         var source = new Matrix4f().translation(2, 5, 7);
         var projection = new Matrix4f().perspective(1, 1, 0.1f, 100);
         var expected = new Matrix4f(projection);
-        frame.capture(1, 0, 0, 64, 48, null, 0, 0, 0, source, projection);
+        frame.capture(1, 0, 0, 0, 64, 48, null, 0, 0, 0, source, projection);
         source.identity();
         projection.identity();
         assertEquals(new Matrix4f().translation(2, 5, 7), frame.copyView(new Matrix4f()));

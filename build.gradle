@@ -81,7 +81,7 @@ apply from: 'gradle/distribution.gradle'
 dependencies {
     testImplementation platform('org.junit:junit-bom:5.11.4')
     testImplementation 'org.junit.jupiter:junit-jupiter'
-    // Unit tests compare host math against the compiled game's implementations, without a client or GL context.
+    // Frame coordination tests use the game's types without starting a client or GL context.
     testImplementation files(sourceSets.main.compileClasspath)
     testRuntimeOnly 'org.junit.platform:junit-platform-launcher'
 }

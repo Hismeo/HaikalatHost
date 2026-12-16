@@ -8,6 +8,7 @@ import com.haikalat.host.runtime.FrameCoordinator;
 import com.mojang.logging.LogUtils;
 import it.unimi.dsi.fastutil.objects.ObjectListIterator;
 import net.minecraft.client.Camera;
+import net.minecraft.client.GraphicsStatus;
 import net.minecraft.client.Minecraft;
 import net.minecraft.client.renderer.RenderType;
 import net.minecraft.client.renderer.chunk.SectionRenderDispatcher;
@@ -16,6 +17,7 @@ import org.joml.Matrix4fc;
 
 import java.util.ArrayList;
 import java.util.List;
+import java.util.function.BooleanSupplier;
 
 /** One installation per Minecraft LevelRenderer. Vanilla controls the enclosing render loop. */
 public final class ClientRenderRuntime {
@@ -29,9 +31,10 @@ public final class ClientRenderRuntime {
     private SectionAdmission admission;
     private long terrainWorldGeneration;
     private BorrowedTarget targetLease;
+    private GraphicsStatus graphics;
 
     public void selectSections(SectionRenderDispatcher dispatcher, List<RenderSection> async) {
-        if (!frames.canOwnStage()) return;
+        if (!frames.canOwnStage() || frames.mainTarget() == null) return;
         if (async.isEmpty() && sectionsReady()) return;
         if (async.getClass() != ArrayList.class) {
             admission = null; // another renderer owns this list
@@ -65,10 +68,11 @@ public final class ClientRenderRuntime {
     }
 
     public void renderView(Minecraft game, Camera camera, Matrix4fc view, Matrix4fc projection, Runnable original) {
-        if (!HostOptions.terrainEnabled()) {
+        if (!HostOptions.terrainEnabled() && !HostOptions.POST_GRAPH) {
             original.run();
             return;
         }
+        checkPipeline(game);
         var window = game.getWindow();
         var target = game.getMainRenderTarget();
         if (targetLease == null || targetLease.identity() != target || !targetLease.isCurrent()) {
@@ -87,14 +91,32 @@ public final class ClientRenderRuntime {
                 terrainWorldGeneration = frames.frameWorldGeneration();
             }
             original.run();
-        } finally {
-            frames.finish();
+        } catch (RuntimeException | Error failure) {
+            frames.abort();
+            throw failure;
+        }
+        frames.finish();
+    }
+
+    public void external(Minecraft game, Runnable original) {
+        frames.external(original);
+        checkPipeline(game);
+    }
+
+    private void checkPipeline(Minecraft game) {
+        GraphicsStatus current = game.options.graphicsMode().get();
+        if (current != graphics) {
+            frames.changePipeline();
+            graphics = current;
         }
     }
 
-    public void external(Runnable original) {
-        if (HostOptions.terrainEnabled()) frames.external(original);
-        else original.run();
+    /** Flush before even an unknown pass changes bindings, clears its output or invokes suppliers. */
+    public void beforePostPass() { frames.submit(); }
+
+    /** Also handles standalone chains invoked after LevelRenderer has returned. */
+    public boolean translatedPass(BooleanSupplier prepare, Runnable issue) {
+        return frames.translatedPass(prepare, issue);
     }
 
     public void changeWorld(Object level) {

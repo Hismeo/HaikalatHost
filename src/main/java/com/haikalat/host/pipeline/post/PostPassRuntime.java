@@ -2,6 +2,7 @@ package com.haikalat.host.pipeline.post;
 
 import com.haikalat.host.integration.HostOptions;
 import com.haikalat.host.resource.BorrowedTarget;
+import com.haikalat.host.resource.ProgramGeneration;
 import com.kaleblangley.haikalat.backend.GlCapabilityContract;
 import com.kaleblangley.haikalat.backend.RenderFormat;
 import com.kaleblangley.haikalat.core.device.GlRenderDevice;
@@ -10,6 +11,7 @@ import com.kaleblangley.haikalat.core.presentation.ExternalAttachment;
 import com.kaleblangley.haikalat.core.presentation.PresentationTarget;
 import com.mojang.blaze3d.pipeline.RenderTarget;
 import com.mojang.logging.LogUtils;
+import net.minecraft.client.renderer.EffectInstance;
 import net.minecraft.client.renderer.PostPass;
 import org.slf4j.Logger;
 
@@ -28,6 +30,14 @@ public final class PostPassRuntime implements AutoCloseable {
     private record Read(String sampler, BorrowedTarget target, boolean depth) {
         int texture() { return depth ? target.depth() : target.color(); }
     }
+    private record Attachments(BorrowedTarget output, List<Read> inputs) {
+        boolean current() {
+            if (!output.isCurrent()) return false;
+            for (Read read : inputs) if (!read.target.isCurrent()) return false;
+            return true;
+        }
+    }
+    private record Plan(Attachments attachments, RenderGraph graph, PresentationTarget presentation) {}
 
     private final String name;
     private final RenderTarget input;
@@ -36,17 +46,18 @@ public final class PostPassRuntime implements AutoCloseable {
     private final List<Auxiliary> auxiliary;
     private final GlRenderDevice device = new GlRenderDevice();
     private final GlCapabilityContract.ContextIdentity dispatch = GlCapabilityContract.captureCurrentDispatch();
+    private final EffectInstance effect;
     private final int linkedProgram;
-    private List<Read> reads = List.of();
-    private BorrowedTarget destination;
-    private RenderGraph graph;
-    private PresentationTarget presentation;
+    private Plan active;
+    private Attachments rejected;
+    private boolean disabled;
     private int indexType;
     private long draws;
 
     public PostPassRuntime(PostPass pass, List<String> expectedSamplers) {
         name = pass.getName();
-        linkedProgram = pass.getEffect().getId();
+        effect = pass.getEffect();
+        linkedProgram = effect.getId();
         input = pass.inTarget;
         output = pass.outTarget;
         this.expectedSamplers = expectedSamplers;
@@ -57,49 +68,51 @@ public final class PostPassRuntime implements AutoCloseable {
         auxiliary.add(new Auxiliary(sampler, supplier, target, depth));
     }
 
-    public boolean prepare(List<String> names, List<IntSupplier> suppliers, int program) {
-        if (!names.equals(expectedSamplers) || suppliers.size() != expectedSamplers.size()
-                || auxiliary.size() != expectedSamplers.size() || program != linkedProgram
+    public boolean prepare(List<String> names, List<IntSupplier> suppliers, EffectInstance current) {
+        if (disabled || current != effect || !ProgramGeneration.originalLink(current) || current.getId() != linkedProgram
+                || !names.equals(expectedSamplers) || suppliers.size() != expectedSamplers.size()
+                || auxiliary.size() != expectedSamplers.size()
                 || !dispatch.matchesCurrentDispatch()) return false;
         for (int i = 0; i < auxiliary.size(); i++) {
             Auxiliary entry = auxiliary.get(i);
             if (entry.supplier != suppliers.get(i) || !entry.sampler.equals(names.get(i))
                     || entry.depth != entry.sampler.endsWith("DepthSampler")) return false;
         }
-        if (glGetInteger(GL_CURRENT_PROGRAM) != program || glIsEnabled(GL_SCISSOR_TEST)) return false;
-        if (!current()) {
-            rebuild();
-            if (!current()) return false;
+        if (glGetInteger(GL_CURRENT_PROGRAM) != linkedProgram || glIsEnabled(GL_SCISSOR_TEST)) return false;
+        if (active == null || !active.attachments.current()) {
+            if (rejected != null && rejected.current()) return false;
+            // The previous inputs have expired. Publish all graph-local objects together
+            // only after validation, compilation and sealing of the replacement.
+            Plan previous = active;
+            active = build();
+            if (previous != null) previous.graph.close();
+            if (active == null) return false;
         }
-        return graph != null && glGetInteger(GL_DRAW_FRAMEBUFFER_BINDING) == destination.framebuffer();
+        return glGetInteger(GL_DRAW_FRAMEBUFFER_BINDING) == active.attachments.output.framebuffer();
     }
 
-    private boolean current() {
-        if (destination == null || !destination.isCurrent()) return false;
-        for (Read read : reads) if (!read.target.isCurrent()) return false;
-        return true;
-    }
-
-    private void rebuild() {
+    private Plan build() {
+        rejected = null;
         var nextDestination = BorrowedTarget.tryCapture(output);
         var diffuse = BorrowedTarget.tryCapture(input);
-        if (nextDestination == null || !nextDestination.isCurrent() || diffuse == null || !diffuse.isCurrent()) return;
+        if (nextDestination == null || !nextDestination.isCurrent() || diffuse == null || !diffuse.isCurrent()) return null;
         var nextReads = new ArrayList<Read>(1 + auxiliary.size());
         nextReads.add(new Read("DiffuseSampler", diffuse, false));
         for (Auxiliary aux : auxiliary) {
             var target = BorrowedTarget.tryCapture(aux.target);
-            if (target == null || !target.isCurrent()) return;
+            if (target == null || !target.isCurrent()) return null;
             nextReads.add(new Read(aux.sampler, target, aux.depth));
         }
 
+        var attachments = new Attachments(nextDestination, List.copyOf(nextReads));
         RenderGraph candidate = null;
-        PresentationTarget nextPresentation = null;
+        boolean published = false;
         try {
             verifySamplerBindings(nextReads);
             validateTarget(nextDestination);
             ExternalAttachment color = describe(nextDestination, false);
             ExternalAttachment depth = output.useDepth ? describe(nextDestination, true) : null;
-            nextPresentation = PresentationTarget.borrowed(nextDestination.framebuffer(), color, depth,
+            var nextPresentation = PresentationTarget.borrowed(nextDestination.framebuffer(), color, depth,
                     nextDestination.width(), nextDestination.height(), nextDestination.generation());
             candidate = new RenderGraph(nextDestination.width(), nextDestination.height());
             candidate.importPresentationTarget(OUTPUT, nextPresentation);
@@ -126,19 +139,20 @@ public final class PostPassRuntime implements AutoCloseable {
             pass.execute((resources, commands) -> commands.drawElements(GL_TRIANGLES, 6, indexType));
             candidate.compile();
             candidate.sealTopology();
+            if (!attachments.current() || !ProgramGeneration.originalLink(effect)) return null;
             if (HostOptions.DIAGNOSTICS) LOG.info("Haikalat post graph {} reads={} output={} generation={}",
                     name, nextReads.stream().map(Read::sampler).toList(), nextDestination.framebuffer(), nextDestination.generation());
+            var plan = new Plan(attachments, candidate, nextPresentation);
+            published = true;
+            return plan;
         } catch (RuntimeException unavailable) {
-            if (candidate != null) candidate.close();
-            candidate = null;
-            nextPresentation = null;
+            // Cache a rejection for this exact generation, not for all future resizes.
+            rejected = attachments;
             if (HostOptions.DIAGNOSTICS) LOG.info("Haikalat post external {}: {}", name, unavailable.getMessage());
+            return null;
+        } finally {
+            if (!published && candidate != null) candidate.close();
         }
-        if (graph != null) graph.close();
-        graph = candidate;
-        presentation = nextPresentation;
-        destination = nextDestination;
-        reads = List.copyOf(nextReads);
     }
 
     /** Validate the actual units set by EffectInstance.apply once per attachment generation.
@@ -164,11 +178,19 @@ public final class PostPassRuntime implements AutoCloseable {
 
     /** The immediate quad has already been uploaded by Blaze3D. A failed submission cannot be replayed. */
     public void draw(int indexType) {
+        var plan = active;
+        if (disabled || plan == null || !plan.attachments.current() || !ProgramGeneration.originalLink(effect)
+                || !dispatch.matchesCurrentDispatch()) {
+            throw new IllegalStateException("PostPass changed during quad upload: " + name);
+        }
         this.indexType = indexType;
         device.invalidateState();
         try {
-            graph.execute(device, presentation);
+            plan.graph.execute(device, plan.presentation);
             draws++;
+        } catch (RuntimeException | Error failure) {
+            disabled = true;
+            throw failure;
         } finally {
             device.invalidateState();
         }
@@ -203,11 +225,12 @@ public final class PostPassRuntime implements AutoCloseable {
     }
 
     @Override public void close() {
-        if (graph != null) graph.close();
-        graph = null;
-        presentation = null;
-        destination = null;
-        reads = List.of();
+        disabled = true;
+        var previous = active;
+        active = null;
+        rejected = null;
+        auxiliary.clear();
+        if (previous != null) previous.graph.close();
         if (HostOptions.DIAGNOSTICS) LOG.info("Haikalat post totals: program={} translated_draws={}", name, draws);
     }
 }

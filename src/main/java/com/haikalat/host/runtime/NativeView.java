@@ -11,6 +11,7 @@ public interface NativeView {
     boolean canOwnStage();
     long frameId();
     long frameReloadGeneration();
+    long framePipelineGeneration();
     BorrowedTarget mainTarget();
     /** Diagnostic counters since this world's installation. No GPU wait is implied by any field. */
     record Boundaries(long callbacks, long forcedSubmits, long submissions, long playbackNs, long handoffNs) {}

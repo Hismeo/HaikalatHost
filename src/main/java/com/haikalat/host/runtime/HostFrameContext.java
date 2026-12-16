@@ -9,6 +9,7 @@ final class HostFrameContext {
     long id;
     long worldGeneration;
     long reloadGeneration;
+    long pipelineGeneration;
     int windowWidth;
     int windowHeight;
     BorrowedTarget mainTarget;
@@ -16,12 +17,14 @@ final class HostFrameContext {
     private final Matrix4f view = new Matrix4f();
     private final Matrix4f projection = new Matrix4f();
 
-    void capture(long id, long worldGeneration, long reloadGeneration, int windowWidth, int windowHeight,
+    void capture(long id, long worldGeneration, long reloadGeneration, long pipelineGeneration,
+                 int windowWidth, int windowHeight,
                  BorrowedTarget mainTarget, double cameraX, double cameraY, double cameraZ,
                  Matrix4fc view, Matrix4fc projection) {
         this.id = id;
         this.worldGeneration = worldGeneration;
         this.reloadGeneration = reloadGeneration;
+        this.pipelineGeneration = pipelineGeneration;
         this.windowWidth = windowWidth;
         this.windowHeight = windowHeight;
         this.mainTarget = mainTarget;
@@ -37,5 +40,6 @@ final class HostFrameContext {
 
     void release() {
         mainTarget = null;
+        id = 0;
     }
 }

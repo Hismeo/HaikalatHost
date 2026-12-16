@@ -7,12 +7,13 @@ import com.kaleblangley.haikalat.core.device.RenderDevice;
 import org.joml.Matrix4fc;
 
 import java.util.Objects;
+import java.util.function.BooleanSupplier;
 import java.util.function.Consumer;
 
 /** Owns one world view at a time. A reentrant view remains external and cancels open ownership. */
 public final class FrameCoordinator implements NativeView {
     public enum Owner { EXTERNAL, HOST_OWNED, TRANSLATED }
-    private enum Phase { INACTIVE, READY, RECORDING, RECORDED, SUBMITTING, FAILED, CLOSED }
+    private enum Phase { INACTIVE, READY, RECORDING, RECORDED, SUBMITTING, GRAPH, FAILED, CLOSED }
 
     private Thread renderThread;
     private final HostFrameContext frame = new HostFrameContext();
@@ -21,6 +22,7 @@ public final class FrameCoordinator implements NativeView {
     private long frameSequence;
     private long worldGeneration;
     private long reloadGeneration;
+    private long pipelineGeneration;
     private Owner owner = Owner.EXTERNAL;
     private Phase phase = Phase.INACTIVE;
     private RenderDevice device;
@@ -39,7 +41,7 @@ public final class FrameCoordinator implements NativeView {
         assertThread();
         if (phase != Phase.INACTIVE || externalDepth != 0) return false;
         changeWorld(currentWorld);
-        frame.capture(++frameSequence, worldGeneration, reloadGeneration,
+        frame.capture(++frameSequence, worldGeneration, reloadGeneration, pipelineGeneration,
                 width, height, target, cameraX, cameraY, cameraZ, view, projection);
         phase = Phase.READY;
         return true;
@@ -48,6 +50,7 @@ public final class FrameCoordinator implements NativeView {
     @Override public long frameId() { return activeFrame().id; }
     public long frameWorldGeneration() { return activeFrame().worldGeneration; }
     @Override public long frameReloadGeneration() { return activeFrame().reloadGeneration; }
+    @Override public long framePipelineGeneration() { return activeFrame().pipelineGeneration; }
     @Override public BorrowedTarget mainTarget() { return activeFrame().mainTarget; }
 
     @Override public Boundaries boundaries() {
@@ -58,7 +61,7 @@ public final class FrameCoordinator implements NativeView {
 
     private HostFrameContext activeFrame() {
         assertThread();
-        if (phase == Phase.INACTIVE || phase == Phase.CLOSED) throw new IllegalStateException("No active render view");
+        if (frame.id == 0 || phase == Phase.INACTIVE || phase == Phase.CLOSED) throw new IllegalStateException("No active render view");
         return frame;
     }
 
@@ -66,6 +69,9 @@ public final class FrameCoordinator implements NativeView {
         assertBoundary();
         if (phase == Phase.CLOSED || world == next) return false;
         discard();
+        // The old renderer can now close its device and all of its index/vertex mirrors.
+        device = null;
+        commands = null;
         world = next;
         worldGeneration++;
         if (metrics != null) metrics.reset();
@@ -79,17 +85,35 @@ public final class FrameCoordinator implements NativeView {
         reloadGeneration++;
     }
 
-    public void finish() {
+    /** Graphics mode changes invalidate a recorded view without retiring unchanged world meshes. */
+    public void changePipeline() {
+        assertBoundary();
+        if (phase == Phase.CLOSED) return;
+        discard();
+        pipelineGeneration++;
+    }
+
+    /** Hand off the last valid prefix before GameRenderer can dispatch AFTER_LEVEL. */
+    public void finish() { endView(true); }
+
+    /** A failed enclosing renderer cannot publish or replay its unfinished work. */
+    public void abort() { endView(false); }
+
+    private void endView(boolean completed) {
         assertBoundary();
         if (phase == Phase.CLOSED) return;
         if (externalDepth != 0) throw new IllegalStateException("Cannot end a view inside a callback");
-        discard();
-        phase = Phase.INACTIVE;
-        frame.release();
+        try {
+            if (completed && phase == Phase.RECORDED) submit();
+        } finally {
+            discard();
+            phase = Phase.INACTIVE;
+            frame.release();
+        }
     }
 
     public void close() {
-        finish();
+        abort();
         phase = Phase.CLOSED;
         world = null;
         device = null;
@@ -98,7 +122,38 @@ public final class FrameCoordinator implements NativeView {
 
     @Override public boolean canOwnStage() {
         return Thread.currentThread() == renderThread && phase == Phase.READY && externalDepth == 0 && owner == Owner.EXTERNAL
-                && frame.worldGeneration == worldGeneration && frame.reloadGeneration == reloadGeneration;
+                && currentView();
+    }
+
+    private boolean currentView() {
+        return frame.worldGeneration == worldGeneration && frame.reloadGeneration == reloadGeneration
+                && frame.pipelineGeneration == pipelineGeneration
+                && (frame.mainTarget == null || frame.mainTarget.isCurrent());
+    }
+
+    /**
+     * A known PostPass owns just its prepared quad. GameRenderer may invoke the same
+     * path after renderLevel, when no world view is open. A foreign callback, a stale
+     * view or an already executing pass must leave the entire operation in Blaze3D.
+     */
+    public boolean translatedPass(BooleanSupplier prepare, Runnable issue) {
+        assertThread();
+        if (externalDepth != 0 || phase != Phase.INACTIVE && !canOwnStage()) return false;
+        Phase previous = phase;
+        owner = Owner.TRANSLATED;
+        phase = Phase.GRAPH;
+        try {
+            if (!prepare.getAsBoolean() || previous == Phase.READY && !currentView()) return false;
+            issue.run();
+            return true;
+        } catch (RuntimeException | Error failure) {
+            // The upload may have consumed its mesh, even when graph playback failed.
+            if (previous == Phase.READY) phase = Phase.FAILED;
+            throw failure;
+        } finally {
+            owner = Owner.EXTERNAL;
+            if (phase == Phase.GRAPH) phase = previous;
+        }
     }
 
     @Override
@@ -139,6 +194,11 @@ public final class FrameCoordinator implements NativeView {
     @Override public void submit() {
         assertBoundary();
         if (phase != Phase.RECORDED) return;
+        if (!currentView()) {
+            phase = Phase.FAILED;
+            discard();
+            throw new IllegalStateException("Render target changed before submission");
+        }
         phase = Phase.SUBMITTING;
         try {
             if (commands.commandCount() != 0) ExternalGateway.submit(device, commands, restoreBoundary, metrics);
@@ -179,7 +239,7 @@ public final class FrameCoordinator implements NativeView {
 
     private void assertBoundary() {
         assertThread();
-        if (phase == Phase.RECORDING || phase == Phase.SUBMITTING) {
+        if (phase == Phase.RECORDING || phase == Phase.SUBMITTING || phase == Phase.GRAPH) {
             throw new IllegalStateException("Reentrant render boundary during " + phase);
         }
     }

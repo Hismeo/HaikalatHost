@@ -138,7 +138,7 @@ public final class NativeTerrainRenderer implements AutoCloseable {
                 || glGetInteger(GL_DRAW_FRAMEBUFFER_BINDING) != target.framebuffer()
                 || glGetBoolean(GL_TRANSFORM_FEEDBACK_ACTIVE)) return false;
         long reload = frames.frameReloadGeneration();
-        if (!layer.prepareShader(game, original, reload, direct)) return false;
+        if (!layer.prepareShader(game, original, reload, frames.framePipelineGeneration(), direct)) return false;
         if (device == null) {
             try {
                 initialize();
@@ -247,7 +247,7 @@ public final class NativeTerrainRenderer implements AutoCloseable {
         final TerrainLayer type;
         final Predicate<CompiledSection> stillEmpty;
         final TerrainRanges.Visibility visibility = new TerrainRanges.Visibility();
-        long reload = -1, nativeDraws, vanillaDraws, submissions, visibleVersion;
+        long reload = -1, pipeline = -1, nativeDraws, vanillaDraws, submissions, visibleVersion;
         boolean filtered;
         long skippedQuads;
         ShaderInstance original;
@@ -265,15 +265,18 @@ public final class NativeTerrainRenderer implements AutoCloseable {
         }
 
         BorrowedTarget target(Minecraft game, NativeView frames) {
-            if (!type.sorted() || !Minecraft.useShaderTransparency()) return target = frames.mainTarget();
+            if (!type.sorted() || !Minecraft.useShaderTransparency()) {
+                var main = frames.mainTarget();
+                return target = main != null && main.identity() == game.getMainRenderTarget() ? main : null;
+            }
             var current = game.levelRenderer.getTranslucentTarget();
             if (current == null) return target = null;
             if (target == null || target.identity() != current || !target.isCurrent()) target = BorrowedTarget.tryCapture(current);
             return target;
         }
 
-        boolean prepareShader(Minecraft game, ShaderInstance current, long generation, boolean direct) {
-            if (reload == generation && original == current) return shader != null;
+        boolean prepareShader(Minecraft game, ShaderInstance current, long generation, long configuration, boolean direct) {
+            if (reload == generation && pipeline == configuration && original == current) return shader != null;
             if (resident != null) resident.reset();
             TerrainShader candidate = null;
             try {
@@ -282,10 +285,12 @@ public final class NativeTerrainRenderer implements AutoCloseable {
                 LOG.info("Haikalat terrain layer {} left external for resource generation {}. {}",
                         type.resourceName(), generation, rejected.getMessage());
             }
-            if (shader != null) shader.close();
+            var previous = shader;
             shader = candidate;
             reload = generation;
+            pipeline = configuration;
             original = current;
+            if (previous != null) previous.close();
             return shader != null;
         }
     }
