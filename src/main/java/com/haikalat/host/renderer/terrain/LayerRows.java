@@ -2,7 +2,7 @@ package com.haikalat.host.renderer.terrain;
 
 import java.util.Arrays;
 
-/** Iterate an ordered projection one nonempty 64-row group at a time. */
+/** Occupancy of a single layer. Scans retain original row order, including reverse translucency. */
 final class LayerRows {
     private final long[] bits;
     private int size;

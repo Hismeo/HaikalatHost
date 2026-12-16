@@ -194,9 +194,8 @@ public final class LayerReplayPreset implements BenchmarkPreset.WithInput {
                 throw new IllegalStateException("Unsupported layer input");
             if (version != layers.version(layer)) {
                 long draws = 0;
-                int start = reverse ? layers.size() - 1 : 0;
-                for (int row = layers.next(layer, start, reverse); row >= 0;
-                     row = layers.next(layer, row + (reverse ? -1 : 1), reverse))
+                var scan = layers.scan(layer, reverse);
+                for (int row = scan.next(); row >= 0; row = scan.next())
                     draws = draws * 31 + layers.mesh(row).stamp;
                 previous = draws;
                 version = layers.version(layer);

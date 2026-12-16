@@ -87,7 +87,8 @@ public final class NativeTerrainRenderer implements AutoCloseable {
                                                    ObjectListIterator<RenderSection> original,
                                                    double x, double y, double z) {
         LayerState state = layers[layer.ordinal()];
-        return state == null || disabled || !frames.canOwnStage() ? original : new Cursor(game, state, original, x, y, z);
+        return state == null || disabled || !frames.canOwnStage() || original.getClass() != STOCK_ITERATOR
+                ? original : new Cursor(game, state, original, x, y, z);
     }
 
     /** Called after the real Tripwire shader applies. Only consume a proven empty stock loop.
@@ -538,7 +539,7 @@ public final class NativeTerrainRenderer implements AutoCloseable {
                     }
                     if (candidate != null && visible != null) {
                         long before = storageDiagnostics ? System.nanoTime() : 0;
-                        projected = original.getClass() == STOCK_ITERATOR && visible.capture(original, reverse);
+                        projected = visible.capture(original, reverse);
                         if (storageDiagnostics) projectionNs += System.nanoTime() - before;
                         if (!projected) {
                             // A partial or foreign list can overwrite the layer's driver buffers.
@@ -569,11 +570,12 @@ public final class NativeTerrainRenderer implements AutoCloseable {
                         draws.reset();
                         if (layer.cullState != null) culling.begin();
                         int row = start;
+                        var scan = projected ? visible.scan(slotIndex, reverse) : null;
                         while (count < RUN_LIMIT) {
                             RenderSection entry;
                             CompiledSection compiled;
-                            if (projected) {
-                                int position = visible.next(slotIndex, reverse ? row - 1 : row, reverse);
+                            if (scan != null) {
+                                int position = scan.next();
                                 if (position < 0) break;
                                 row = position + (reverse ? 0 : 1);
                                 entry = visible.section(position);
@@ -637,7 +639,7 @@ public final class NativeTerrainRenderer implements AutoCloseable {
                             count++;
                             last = vbo;
                         }
-                        if (projected) visible.resume(original, slotIndex, row, reverse, next != null, count == RUN_LIMIT);
+                        if (scan != null) visible.resume(original, row, next != null, count == RUN_LIMIT);
                         if (count > 0) {
                             x = draws.x(count - 1);
                             y = draws.y(count - 1);

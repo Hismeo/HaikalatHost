@@ -1,7 +1,6 @@
 package com.haikalat.host.renderer.terrain;
 
 import java.util.Arrays;
-import java.util.BitSet;
 import java.util.ListIterator;
 import java.util.function.Function;
 import java.util.function.ToIntBiFunction;
@@ -15,7 +14,8 @@ final class VisibleLayers<S, M> {
     static final int TRIPWIRE = 4;
     private final Object[] sections, meshes;
     private final byte[] masks;
-    private final BitSet[] rows = new BitSet[TRIPWIRE + 1];
+    private final LayerRows[] rows = new LayerRows[TRIPWIRE + 1];
+    private final LayerRows.Scan cursor = new LayerRows.Scan();
     private final long[] versions = new long[rows.length];
     private final Function<S, M> current;
     private final ToIntBiFunction<S, M> classify;
@@ -27,7 +27,7 @@ final class VisibleLayers<S, M> {
         sections = new Object[capacity];
         meshes = new Object[capacity];
         masks = new byte[capacity];
-        for (int i = 0; i < rows.length; i++) rows[i] = new BitSet(capacity);
+        for (int i = 0; i < rows.length; i++) rows[i] = new LayerRows(capacity);
     }
 
     /** An unknown section, mesh or iterator extent must leave the original cursor untouched. */
@@ -99,16 +99,19 @@ final class VisibleLayers<S, M> {
     int size() { return size; }
     long version(int layer) { return versions[layer]; }
     boolean empty(int layer) { return rows[layer].isEmpty(); }
-    int next(int layer, int from, boolean reverse) {
-        return reverse ? rows[layer].previousSetBit(from) : rows[layer].nextSetBit(from);
+
+    /** A view has one active selection at a time. Do not retain across a submit or callback. */
+    LayerRows.Scan scan(int layer, boolean reverse) {
+        cursor.start(rows[layer], size, reverse);
+        return cursor;
     }
 
     /**
      * capture() consumed the complete list. Resume just past a buffered external draw
      * or the last encoded command. Trailing empty rows alone need no second scan.
      */
-    void resume(ListIterator<S> original, int layer, int row, boolean reverse, boolean buffered, boolean full) {
-        if (buffered || full && next(layer, reverse ? row - 1 : row, reverse) >= 0) {
+    void resume(ListIterator<S> original, int row, boolean buffered, boolean full) {
+        if (buffered || full && cursor.next() >= 0) {
             ResidentRun.rewind(original, row);
         }
     }
