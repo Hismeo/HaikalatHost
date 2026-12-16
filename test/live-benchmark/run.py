@@ -65,7 +65,7 @@ def prepare_probe(args, out, libs):
         'SamplerMapAccessor', 'ShaderTimerMixin', 'BufferTimerMixin', 'MotionCameraMixin', 'DenseFixture',
         'QuadCapture', 'QuadCaptureMixin', 'FrustumCapture', 'FrustumCaptureMixin', 'FrustumAccessor',
         'GuiTimerMixin', 'SortTimerMixin', 'RendererEvidence', 'LayerCapture', 'FaceCapture', 'FaceCaptureMixin',
-        'RangeCapture', 'ModelTimerMixin', 'ItemTimerMixin', *semantic_mixins)]
+        'RangeCapture', 'VisibilityCapture', 'VisibilityCaptureMixin', 'ModelTimerMixin', 'ItemTimerMixin', *semantic_mixins)]
     if args.capture_ranges:
         sources.append(SOURCES / 'RangeCaptureMixin.java')
     argfile(javac_args, ['-proc:none', '--release', '21', '-encoding', 'UTF-8', '-cp', cp, '-d', classes, *sources])
@@ -97,6 +97,7 @@ config="hostperf.mixins.json"
                 + (['VisibleSectionsAccessor'] if args.capture_layers else [])
                 + (['FaceCaptureMixin'] if args.capture_faces else [])
                 + (['RangeCaptureMixin'] if args.capture_ranges else [])
+                + (['VisibilityCaptureMixin'] if args.capture_visibility else [])
                 + (['MotionCameraMixin'] if args.phase == 'motion' or args.camera_step else [])
                 + (['HiddenWindowMixin'] if args.hidden else []),
             'injectors': {'defaultRequire': 1},
@@ -113,23 +114,33 @@ config="hostperf.mixins.json"
     return probe
 
 
-def run_client(args, out, run, probe, world, launch):
+def install_archive(source, target, compact):
+    # Only link runner-owned frozen JARs inside this output, never an installed
+    # mod, a user input file, a mutable config or any part of a world.
+    if compact:
+        try:
+            os.link(source, target)
+            return
+        except OSError:
+            pass
+    shutil.copyfile(source, target)
+
+
+def run_client(args, out, run, probe, world, launch, world_hashes):
     folder = out / run['case']
-    (folder / 'mods').mkdir(parents=True)
-    shutil.copytree(world, folder / 'saves/Fixture', ignore=shutil.ignore_patterns('session.lock'))
-    if args.verify_semantics:
-        shutil.copytree(world, folder / 'saves/FixtureSecond', ignore=shutil.ignore_patterns('session.lock'))
-    shutil.copyfile(probe, folder / 'mods' / probe.name)
+    folder.mkdir()
+    (folder / 'mods').mkdir()
+    install_archive(probe, folder / 'mods' / probe.name, args.compact)
     if run['jar']:
         jar = Path(run['jar'])
         if digest(jar) != run['sha256']:
             raise RuntimeError('Frozen renderer changed: ' + str(jar))
-        shutil.copyfile(jar, folder / 'mods' / jar.name)
+        install_archive(jar, folder / 'mods' / jar.name, args.compact)
     for addon in run['addons']:
         jar = Path(addon['jar'])
         if digest(jar) != addon['sha256']:
             raise RuntimeError('Frozen add-on changed: ' + str(jar))
-        shutil.copyfile(jar, folder / 'mods' / jar.name)
+        install_archive(jar, folder / 'mods' / jar.name, args.compact)
     if run.get('config'):
         config = Path(run['config'])
         if digest(config) != run['config_sha256']:
@@ -157,11 +168,12 @@ def run_client(args, out, run, probe, world, launch):
                       terrainTiming=str(args.terrain_timing).lower(), requireGl46=str(args.require_gl46).lower(),
                       syncDebug=str(run['sync_debug']).lower(), noErrorContext=str(args.no_error_context).lower(),
                       cameraStep=str(args.camera_step).lower(), stepDistance=args.step_distance,
-                      tripwire=str(args.tripwire).lower(),
+                      tripwire=str(args.tripwire).lower(), compact=str(args.compact).lower(),
+                      postBoundary=str(args.post_boundary).lower(),
                       captureQuads=str(args.capture_quads).lower(), captureFrustum=str(args.capture_frustum).lower(),
                       captureLayers=str(args.capture_layers).lower(), captureFaces=str(args.capture_faces).lower(),
-                      captureRanges=str(args.capture_ranges).lower(),
-                      resort=str(args.resort).lower(), sharedVbo=str(args.shared_vbo).lower(),
+                      captureRanges=str(args.capture_ranges).lower(), captureVisibility=str(args.capture_visibility).lower(),
+                      resort=str(args.resort).lower(), sharedVbo=str(args.shared_vbo).lower(), relink=str(args.relink).lower(),
                       expectPack=str(bool(pack)).lower(),
                       expectAddons=','.join(addon['id'] for addon in run['addons']),
                       travelSteps=args.travel_steps, travelStepBlocks=args.travel_step_blocks,
@@ -188,11 +200,19 @@ def run_client(args, out, run, probe, world, launch):
     with (folder / 'console.log').open('wb') as log, (folder / 'gpu-system.csv').open('wb') as gpu_log, \
             observe_display() as displays:
         run['display_events'] = displays
-        monitor = None
-        if nv and not args.no_vram:
-            monitor = subprocess.Popen([nv, '--query-gpu=timestamp,uuid,name,memory.used,memory.total', '--format=csv', '-l', '1'],
-                cwd=folder, stdout=gpu_log, stderr=subprocess.STDOUT, creationflags=subprocess.CREATE_NO_WINDOW)
+        monitor = game = None
+        saves = folder / 'saves'
+        saves.mkdir()
+        created = saves.stat()
         try:
+            for name in (('Fixture', 'FixtureSecond') if args.verify_semantics else ('Fixture',)):
+                clone = saves / name
+                shutil.copytree(world, clone, ignore=shutil.ignore_patterns('session.lock'))
+                if args.compact and fingerprint_world(clone) != world_hashes:
+                    raise RuntimeError('Input world changed during comparison')
+            if nv and not args.no_vram:
+                monitor = subprocess.Popen([nv, '--query-gpu=timestamp,uuid,name,memory.used,memory.total', '--format=csv', '-l', '1'],
+                    cwd=folder, stdout=gpu_log, stderr=subprocess.STDOUT, creationflags=subprocess.CREATE_NO_WINDOW)
             with (folder / 'process.json').open('w', encoding='utf8') as state:
                 game = subprocess.Popen([str(args.java_home / 'bin/java.exe'), '@' + str(folder / 'java-args.txt')], cwd=folder,
                     stdout=log, stderr=subprocess.STDOUT, creationflags=subprocess.CREATE_NO_WINDOW)
@@ -213,6 +233,12 @@ def run_client(args, out, run, probe, world, launch):
             if monitor is not None and monitor.poll() is None:
                 monitor.terminate()
                 monitor.wait(timeout=10)
+            if args.compact and (game is None or game.poll() is not None):
+                # Also clean incomplete copies and timed-out clients. Never touch a live game's saves.
+                if (folder.parent != out or saves.resolve(strict=True) != saves
+                        or not os.path.samestat(created, saves.stat())):
+                    raise RuntimeError('Refusing to clean a redirected client folder')
+                shutil.rmtree(saves)
     result_file = 'semantics.ok' if args.verify_semantics else 'result.properties'
     if code or not (folder / result_file).is_file():
         detail = (folder / 'failure.txt').read_text('utf8') if (folder / 'failure.txt').exists() else 'see console.log'
@@ -236,6 +262,8 @@ def run_client(args, out, run, probe, world, launch):
         run['face_capture_sha256'] = digest(folder / 'faces.bin')
     if args.capture_ranges:
         run['range_capture_sha256'] = digest(folder / 'ranges.bin')
+    if args.capture_visibility:
+        run['visibility_capture_sha256'] = digest(folder / 'visibility.bin')
     if args.mixed:
         if args.capture_quads:
             run['quad_capture_sha256'] = digest(folder / 'quad-order.bin')
@@ -726,6 +754,8 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--out', type=Path, required=True, help='New output directory, never overwritten')
     parser.add_argument('--world', type=Path, required=True, help='Existing local fixture world, read-only input')
+    parser.add_argument('--compact', action='store_true',
+                        help='Verify each private world copy, discard it on exit and compress exact readbacks')
     parser.add_argument('--variant', action='append', required=True,
                         help='vanilla, label=vanilla, label=sodium (with --sodium) or label=Host.jar, in run order')
     parser.add_argument('--sodium', type=Path, help='Separate optional Sodium reference, without Host')
@@ -764,6 +794,8 @@ def main():
     parser.add_argument('--camera-step', type=float, nargs='?', const=.1875, metavar='BLOCKS',
                         help='Offset readback views by +/- this distance along X (default 0.1875, maximum 32)')
     parser.add_argument('--tripwire', action='store_true', help='Place real tripwire during the Fabulous resort check and count submitted vertices')
+    parser.add_argument('--relink', action='store_true', help='Relink the inactive stock Solid program after the first capture')
+    parser.add_argument('--post-boundary', action='store_true', help='Run a stock blur in AFTER_LEVEL and again outside dispatch')
     parser.add_argument('--resort', action='store_true', help='Move the camera between lifecycle checkpoints and require index uploads')
     parser.add_argument('--shared-vbo', action='store_true', help='Draw a real Solid VBO twice from a third-party callback and check its uniforms')
     parser.add_argument('--mixed', action='store_true', help='Measure a fixed world view with additional entities, particles and HUD')
@@ -772,6 +804,7 @@ def main():
     parser.add_argument('--capture-layers', action='store_true', help='Record visible section publications for HKLBenchmark replay')
     parser.add_argument('--capture-faces', action='store_true', help='Record sequential block meshes for HKLBenchmark replay')
     parser.add_argument('--capture-ranges', action='store_true', help='Record Host terrain arena lifetimes for HKLBenchmark')
+    parser.add_argument('--capture-visibility', action='store_true', help='Record stock voxel masks and flood-fill results for HKLBenchmark')
     parser.add_argument('--hidden', action='store_true', help='Create an invisible GL 4.6 window')
     parser.add_argument('--traverse', action='store_true', help='Replace fixed/turn with an acknowledged cold-approach route')
     parser.add_argument('--travel-steps', type=int, default=64, help='Acknowledged positions per leg')
@@ -799,6 +832,10 @@ def main():
         parser.error('--resort, --shared-vbo and --camera-step require --verify-semantics')
     if args.tripwire and (not args.resort or args.graphics != 'FABULOUS'):
         parser.error('--tripwire requires --resort --graphics FABULOUS')
+    if args.relink and not args.shared_vbo:
+        parser.error('--relink requires --shared-vbo and the stock Solid shader')
+    if args.post_boundary and not args.verify_semantics:
+        parser.error('--post-boundary requires --verify-semantics')
     if args.verify_semantics and (args.traverse or args.phase or args.mixed or args.jfr or args.terrain_timing
                                   or args.keep_window or args.require_gl46 or args.repeats != 1):
         parser.error('Semantic verification runs each variant once and exits after the lifecycle scenario')
@@ -820,9 +857,10 @@ def main():
     if args.capture_frustum and (args.phase != 'turn' or args.variant != ['vanilla'] or args.variant_addon
                                  or args.variant_pack or args.sodium or args.repeats != 1 or args.distance > 16):
         parser.error('--capture-frustum requires one --phase turn --distance 16 (or less) --variant vanilla run without addons or packs')
-    if (args.capture_layers or args.capture_faces) and (not args.traverse or args.variant != ['vanilla'] or args.variant_addon
+    if (args.capture_layers or args.capture_faces or args.capture_visibility) and (
+                                not args.traverse or args.variant != ['vanilla'] or args.variant_addon
                                 or args.variant_pack or args.sodium or args.repeats != 1 or args.distance > 16):
-        parser.error('Layer or face capture requires one --traverse --distance 16 (or less) --variant vanilla run without addons or packs')
+        parser.error('Layer, face or visibility capture requires one --traverse --distance 16 (or less) --variant vanilla run without addons or packs')
     args.phases = ['traverse'] if args.traverse else [args.phase or 'fixed'] if args.phase or args.mixed else ['fixed', 'turn']
     if not (args.world / 'level.dat').is_file() or not args.compile_mc.is_file() or not args.hkl_api.is_file():
         parser.error('World level.dat, Gradle-prepared compile JAR or HKLBenchmark API missing')
@@ -898,8 +936,9 @@ def main():
     except (OSError, ValueError) as error:
         parser.error(str(error))
     out.mkdir(parents=True, exist_ok=False)
-    world = out / 'world-input'
-    shutil.copytree(args.world, world, ignore=shutil.ignore_patterns('session.lock'))
+    world = args.world if args.compact else out / 'world-input'
+    if not args.compact:
+        shutil.copytree(args.world, world, ignore=shutil.ignore_patterns('session.lock'))
     world_hashes = fingerprint_world(world)
     launch = runtime(args.prism, out, args.runtime_cache.resolve(strict=True) if args.runtime_cache else None, args.neo_version)
     probe = prepare_probe(args, out, launch[0])
@@ -907,6 +946,7 @@ def main():
         subprocess.run([str(args.java_home / 'bin/jfr.exe'), 'configure', '--input',
                         str(args.java_home / 'lib/jfr/profile.jfc'), '--output', str(out / 'diagnostic.jfc'),
                         'jdk.Compilation#threshold=1ms'], check=True)
+    frozen_renderers = {}
     for setup in variants:
         name = setup['name']
         setup['sync_debug'] = name in args.sync_debug
@@ -917,7 +957,11 @@ def main():
         if source:
             frozen = artifact_dir / source.name
             artifact_dir.mkdir(parents=True, exist_ok=True)
-            shutil.copyfile(source, frozen)
+            if args.compact and source in frozen_renderers:
+                install_archive(frozen_renderers[source], frozen, True)
+            else:
+                shutil.copyfile(source, frozen)
+                frozen_renderers[source] = frozen
             setup.update(jar=str(frozen), sha256=digest(frozen))
             if name in configs:
                 config = artifact_dir / ('sodium-options.json' if setup['type'] == 'sodium' else 'haikalathost-client.toml')
@@ -944,9 +988,10 @@ def main():
                     focused=not args.allow_unfocused and not args.verify_semantics,
                     verify_semantics=args.verify_semantics, resort=args.resort, shared_vbo=args.shared_vbo, hidden=args.hidden,
                     camera_step=args.camera_step, step_distance=args.step_distance, yaw=args.yaw, pitch=args.pitch,
-                    tripwire=args.tripwire, capture_quads=args.capture_quads,
+                    tripwire=args.tripwire, relink=args.relink, post_boundary=args.post_boundary, capture_quads=args.capture_quads,
                     capture_frustum=args.capture_frustum, capture_layers=args.capture_layers, capture_faces=args.capture_faces,
                     capture_ranges=args.capture_ranges,
+                    capture_visibility=args.capture_visibility, compact=args.compact,
                     fixture='mixed' if args.mixed else 'dense' if args.dense else 'world',
                     warmup_min_frames=None if args.verify_semantics else args.warmup_frames,
                     short_warmup=not args.verify_semantics and (args.warmup < 30 or args.warmup_frames < 2000), options=options(args),
@@ -968,7 +1013,7 @@ def main():
                 manifest['runs'].append(run)
                 (out / 'manifest.json').write_text(json.dumps(manifest, indent=2), encoding='utf8')
                 try:
-                    rows.extend(run_client(args, out, run, probe, world, launch))
+                    rows.extend(run_client(args, out, run, probe, world, launch, world_hashes))
                     run['status'] = 'PASS'
                     if rows:
                         with (out / 'summary.csv').open('w', newline='', encoding='utf8') as file:

@@ -18,10 +18,32 @@ $compare = 'test/live-benchmark/compare_semantics.py'
 - 每次选**不存在**的输出目录。脚本冻结存档、模组、配置、资源包和探针，`manifest.json` 记录命令、哈希、变体和状态。每个进程使用自己的游戏目录，逐个运行。`--variant vanilla` 完全不安装 Host；`--variant "name=$hostJar"` 可以用不同名字重复安装同一版本到不同目录。`--host-property` 只用于有 Host 的变体，`--variant-property` 覆盖单个变体。
 - 命令均从 Host 根目录运行。以下是不同目的的例子，不是每次修改都要跑完的套件。
 
+### 用固定种子准备输入
+
+没有现成存档时，以下命令会创建独立的 1.21.1 创造模式存档，种子为 `20261216`。第一次由原版沿东西路线生成区域，保留生成结果。只取三个区域目录，玩家起点、视角和规则沿用初始 `level.dat`。每台机器只需准备一次，做对照时始终使用同一份冻结输入。预生成时也可以顺便录制地形与可见性。
+
+```powershell
+python -B test/live-benchmark/create_fixture.py run/seed
+if ($LASTEXITCODE) { throw 'Seed creation failed' }
+python -B $run --world run/seed --out run/pre --variant vanilla --hidden --allow-unfocused --no-vram `
+  --graphics FANCY --distance 16 --traverse --travel-steps 24 --travel-legs 2 --travel-interval-ticks 6 `
+  --travel-step-blocks 16 --travel-altitude 190 --yaw -90 --warmup 10 --warmup-frames 650 --seconds 7 `
+  --capture-layers --capture-visibility
+if ($LASTEXITCODE) { throw 'World generation failed' }
+if (Test-Path -LiteralPath run/frozen) { throw 'Choose a new world directory' }
+Copy-Item -LiteralPath run/seed -Destination run/frozen -Recurse -ErrorAction Stop
+foreach ($part in 'region','entities','poi') {
+  Copy-Item -LiteralPath "run/pre/01-vanilla/saves/Fixture/$part" -Destination "run/frozen/$part" -Recurse -ErrorAction Stop
+}
+$world = 'run/frozen'
+```
+
+在后续运行中添加 `--compact` 可减少磁盘占用。该模式逐份校验各进程的私有存档，省去额外的 `world-input` 副本，退出后清理本次私有存档。仅在本次输出内为已冻结的 JAR 创建硬链接，失败时改用复制。常规计时省略预览图，正确性读回使用无损 gzip，比较器按原始字节数逐像素核对。保留清单、日志、录制和测量结果。首次预生成需要取回区域文件，请保留上面命令的默认模式。
+
 ## 生命周期与像素
 
 ```powershell
-$scene = @('--world', $world, '--graphics', 'FABULOUS', '--distance', '8',
+$scene = @('--world', $world, '--compact', '--graphics', 'FABULOUS', '--distance', '8',
            '--width', '960', '--height', '540', '--hidden', '--verify-semantics', '--resort',
            '--host-property', 'postGraph=true', '--host-property', 'linkedSamplers=true',
            '--host-property', 'terrainStats=true', '--host-property', 'diagnostics=true')
@@ -47,6 +69,23 @@ python $compare run/check-fabulous/01-vanilla run/check-fabulous/01-cull `
 5. `--tripwire` 要求 Fabulous、`--resort` 和起始视野内没有绊线的存档。只在第一份私有副本中放置绊线，记录透明层与绊线层两个连续事件之间 GPU 实际收到的顶点数。四个检查点应依次为空、非空、同样非空、空。比较器的 `--empty-tripwire` 还要求执行过空层快速路径。
 6. `--shared-vbo` 要求原版 Solid shader。外部回调先核对最后一个 section 留下的实际 `ChunkOffset`，再绑定同一逻辑 VBO 的原始 VAO、顶点与索引进行两次绘制。每次修改同一对矩阵和颜色，检查链接后的三个 uniform 和实际提交顶点数。`GL_RASTERIZER_DISCARD` 仅用于这两个额外 draw，不改原画面。证据见 `shared-geometry.csv`。
 7. 单独给 `ordered` 变体设置 `--variant-property ordered:terrainFaces=true` 并在比较器加入 `--ordered-faces`。该检查要求非计算的 MDI、每个世界都有筛选记录、原版和候选的 Solid 输入相同、实际提交顶点减少。保留 `--require-reference --exact-all` 检查所有附件。
+
+### 程序重链接和阶段交接
+
+以下命令接上面的 `$scene`。两个进程都会在首次读回后，用原来的两个着色器阶段在同一 GL 编号上重新链接 Solid。探针要求原版的 uniform 位置保持一致。第二个检查点应回到原版顶点数，重载后和第二个世界重新出现可见面筛选。建议使用上面的固定种子，确保视野内有可裁掉的面和水面。
+
+```powershell
+python -B $run @scene --out run/check-stage --variant vanilla --variant "host=$hostJar" `
+  --shared-vbo --camera-step --tripwire --relink --post-boundary --host-property optimized=true `
+  --host-property terrainFaces=true --host-property sectionBudget=12 --host-property terrainArenaMiB=256
+python -B $compare run/check-stage/01-vanilla run/check-stage/01-host `
+  --require-reference --exact-all --resort --shared-vbo --tripwire --empty-tripwire --relink --post-boundary `
+  --resident --drained --camera-step --ordered-faces --section-budget 12 --early-flush `
+  --terrain-layer solid --terrain-layer cutout_mipped --terrain-layer cutout --terrain-layer translucent `
+  --sampler-linked minecraft:rendertype_solid --post-translated transparency --post-translated blit
+```
+
+`--post-boundary` 在 `AFTER_LEVEL` 事件和独立调用中分别运行原版六步模糊链，使用单独的 32×32 纹理。比较器要求事件中六个 Pass 的翻译次数都是 0，独立调用中各为 1，同时验证四张输出有实际渐变且逐字节相同。此检查需要 `postGraph=true` 和 `diagnostics=true`。正确性检查不启用 `--no-error-context`。
 
 ### 资源包与 ImmediatelyFast
 
@@ -182,19 +221,22 @@ $capture = @('--world', $world, '--variant', 'vanilla', '--hidden', '--allow-unf
 python $run @capture --out run/quad-trace --mixed --graphics FABULOUS --distance 8 --capture-quads
 python $run @capture --out run/frustum-trace --phase turn --graphics FANCY --distance 16 --capture-frustum
 python $run @capture --out run/layer-trace --traverse --travel-legs 2 --travel-steps 24 --yaw -90 `
-  --travel-interval-ticks 6 --travel-step-blocks 16 --travel-altitude 190 --graphics FANCY --distance 16 --capture-layers
+  --travel-interval-ticks 6 --travel-step-blocks 16 --travel-altitude 190 --graphics FANCY --distance 16 --capture-layers --capture-visibility --compact
 python $run @capture --out run/face-trace --traverse --travel-legs 2 --travel-steps 12 --yaw -90 `
   --travel-interval-ticks 6 --travel-step-blocks 16 --travel-altitude 190 --graphics FANCY --distance 16 --capture-faces
 .\gradlew.bat benchmark --args="--preset host-face-replay --input run/face-trace/01-vanilla/faces.bin --ab scalar,packed --forks 6 --warmup 5 --iterations 4 --time-ms 250"
 .\gradlew.bat benchmark --args="--preset host-layer-replay --input run/layer-trace/01-vanilla/layers.bin --ab strict,recheck --forks 6 --warmup 5 --iterations 4 --time-ms 250"
 .\gradlew.bat benchmark --args="--preset host-layer-replay --input run/layer-trace/01-vanilla/layers.bin --ab recheck,masks --forks 6 --warmup 5 --iterations 4 --time-ms 250"
 .\gradlew.bat benchmark --args="--preset host-layer-replay --input run/layer-trace/01-vanilla/layers.bin --ab masks,project --forks 6 --warmup 5 --iterations 4 --time-ms 285"
+.\gradlew.bat benchmark --args="--preset host-layer-replay --input run/layer-trace/01-vanilla/layers.bin --ab bits-scan,words-scan --forks 6 --warmup 5 --iterations 4 --time-ms 260"
+.\gradlew.bat benchmark --args="--preset host-section-visibility --input run/layer-trace/01-vanilla/visibility.bin --ab cells,spans --forks 6 --warmup 5 --iterations 4 --time-ms 260"
 .\gradlew.bat benchmark --args="--preset host-quad-replay --input run/quad-trace/01-vanilla/quad-order.bin --ab radix,reuse --forks 6 --warmup 5 --iterations 4 --time-ms 250"
 .\gradlew.bat benchmark --args="--preset host-frustum --input run/frustum-trace/01-vanilla/frustum.bin --ab stock,packed --forks 6 --warmup 5 --iterations 4 --time-ms 250"
 ```
 
 - `layers.bin` 最多保存 512 帧、16 MiB 的可见区段顺序、网格发布变化和五种图层的占用位。按原顺序回放三个不透明层和逆序透明层，用独立的原始占用位检查每帧的绘制顺序摘要和绊线状态。`strict` 遇到任何网格身份变更便重新遍历，`recheck` 允许重新验证原本跳过的空项，`masks` 还缓存绊线占用。`project` 逐层检查同一份可见列表，按变化行更新各层的占用位和版本。回放只计 CPU 选择，不模拟上传、范围退役或 GL。 `bits-scan,words-scan` 单独比较完整四层的有序遍历，排除网格发布、版本重用和构建位图的时间。
-- `quad-order.bin` 包含同一 BufferSource 连续匹配的 64 批等长距离键和实际原版索引。采集端检查每个四边形的两个三角形，回放端逐项核对次序。键可能保持不变，另用 `host-quad-order` 的移动与乱序输入覆盖变化情况。
+- `--capture-visibility` 写入 `visibility.bin`，录制 32 至 2,048 个需要实际扩散的原版区段。每个样本包含不透明位图、空格数、六个面之间的 36 个有向连通结果和求解后 4,096 个访问位。`cells` 与 `spans` 都先对照原版结果，再计时。采集时会在区段工作线程复制数据，请把录制与跑分分开。
+- `quad-order.bin` 包含同一 BufferSource 连续匹配的 64 批等长距离键和实际原版索引。采集端检查每个四边形的两个三角形，回放端逐项核对次序。键可能保持不变，另用 `host-quad-order` 的移动与乱序输入覆盖变化情况。将回放参数改成 `--ab shorts,packed` 或 `--ab packed,copy` 可单测 16 位索引逐项写入、成对写入与缓存复制，三种实现都会核对展开后的所有索引。仅供无头实验使用。
 - `frustum.bin` 包含 32 个视角的实际相机偏移、矩阵、遍历顺序与每个区段的原版可见性。先用相同版本的 JOML 验证所有录制结果。计时期间在首个图上轮流使用 32 个视角，包含完整顺序验证，比较不同实现返回的每一个区段。这里只测图稳定时的重筛成本。
 
 - `faces.bin` 从原版移动过程截取最多 24 MiB 的顺序索引 BLOCK 网格。回放先独立判定每个四边形方向，再逐项核对八种观察方向下保留的三角形。`reclassify,packed` 还能估算重复读取顶点的成本。

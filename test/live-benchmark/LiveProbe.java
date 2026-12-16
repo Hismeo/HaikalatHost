@@ -587,10 +587,11 @@ public final class LiveProbe {
         if (layers != null) layers.save(info);
         if (faces != null) faces.save(info);
         if (Boolean.getBoolean("hostperf.captureRanges")) RangeCapture.save(info);
+        if (Boolean.getBoolean("hostperf.captureVisibility")) VisibilityCapture.save(info);
         if (traversal != null) {
             info.setProperty("upload_ready_at_end", Boolean.toString(game.levelRenderer.hasRenderedAllSections()));
         }
-        screenshot(game, "scene.png");
+        if (!Boolean.getBoolean("hostperf.compact")) screenshot(game, "scene.png");
         try (var file = Files.newBufferedWriter(Path.of("result.properties.tmp"))) { info.store(file, "Accepted live client sampling"); }
         Files.move(Path.of("result.properties.tmp"), Path.of("result.properties"), StandardCopyOption.ATOMIC_MOVE);
         done = true;

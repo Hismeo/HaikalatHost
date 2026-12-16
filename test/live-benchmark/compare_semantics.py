@@ -2,6 +2,7 @@
 import argparse
 from array import array
 import csv
+import gzip
 import hashlib
 import json
 from pathlib import Path
@@ -26,6 +27,16 @@ TERRAIN_TOTALS = re.compile(r'Haikalat terrain totals: native_draws=(\d+).*? mod
 TERRAIN_LAYERS = re.compile(r'Haikalat terrain layer: layer=(\S+) native_draws=(\d+) vanilla_draws=(\d+) submissions=(\d+)')
 
 
+def readback(case, filename):
+    file = case / filename
+    return file if file.is_file() else case / (filename + '.gz')
+
+
+def pixels(path, count):
+    with (gzip.open(path, 'rb') if path.suffix == '.gz' else path.open('rb')) as source:
+        return source.read(count * 4 + 1)
+
+
 def console(case):
     return (case / 'console.log').read_text(encoding='utf8', errors='replace')
 
@@ -39,7 +50,7 @@ def check_reference(baseline, candidate):
             raise ValueError(f'Not a semantic run: {case}')
         state = {k: manifest.get(k) for k in ('minecraft', 'neoforge', 'compile_mc_sha256', 'world_sha256',
                                               'options', 'fixture', 'hidden', 'resort', 'shared_vbo', 'camera_step',
-                                              'step_distance', 'yaw', 'pitch', 'tripwire')}
+                                              'step_distance', 'yaw', 'pitch', 'tripwire', 'relink', 'post_boundary')}
         # Independent probe builds have different ZIP timestamps. Compare the actual
         # installed bytecode and configuration, not just the requested command line.
         expected = {'hostperf.jar': manifest['hostperf_sha256']}
@@ -162,10 +173,10 @@ def compare(baseline, candidate, required, vertices_must_drop, *, require_stock_
                 failures.append(checkpoint + ' (reference GPU vertex count does not match its input)')
         for kind, suffix in READBACKS.items():
             filename = checkpoint + suffix
-            original, updated = baseline / filename, candidate / filename
+            original, updated = readback(baseline, filename), readback(candidate, filename)
             if kind not in required and kind not in PRIMARY_READBACKS and not (original.is_file() and updated.is_file()):
                 continue
-            first, second = original.read_bytes(), updated.read_bytes()
+            first, second = pixels(original, count), pixels(updated, count)
             if len(first) != count * 4 or len(second) != count * 4:
                 raise ValueError(f'Incomplete {filename}, expected {count * 4} bytes per case')
             changed = 0
@@ -302,6 +313,36 @@ def check_shared_vbo(baseline, candidate):
     print('Shared Solid VBO: 8 external draws and 28 linked uniform checks per client')
 
 
+def check_post_boundary(baseline, candidate):
+    log = console(candidate)
+    first = None
+    for scope, draws in (('event', 0), ('standalone', 1)):
+        matches = re.findall(rf'HOSTPERF BLUR begin {scope}(.*?)HOSTPERF BLUR end {scope}', log, re.S)
+        if len(matches) != 1 or re.findall(r'Haikalat post totals: program=box_blur translated_draws=(\d+)',
+                                           matches[0]) != [str(draws)] * 6:
+            raise ValueError(f'Expected six box_blur passes with {draws} translated draws each in {scope}')
+        for case in (baseline, candidate):
+            image = pixels(readback(case, f'post-{scope}.rgba'), 32 * 32)
+            if len(image) != 32 * 32 * 4 or len(set(image[::4])) < 3 or (first is not None and first != image):
+                raise ValueError(f'Invalid or different blur result in {case} ({scope})')
+            first = image
+    print('Identical six-pass blur: external during AFTER_LEVEL, translated outside dispatch')
+
+
+def check_relink(baseline, candidate):
+    for case in (baseline, candidate):
+        if len(re.findall(r'HOSTPERF RELINK solid same_program=[1-9]\d*', console(case))) != 1:
+            raise ValueError(f'Missing unique same-program relink in {case}')
+    original, actual = submitted_vertices(baseline), submitted_vertices(candidate)
+    for checkpoint in CHECKPOINTS:
+        before, after = original[checkpoint], actual[checkpoint]
+        # Filtering changes the number of submitted vertices before relink and after reload.
+        # The relinked program should follow the unmodified, externally owned loop.
+        if not (0 < after <= before and (after == before) == (checkpoint == 'resized')):
+            raise ValueError(f'Unexpected Solid routing around relink in {checkpoint}: {before} -> {after}')
+    print('Solid same-name relink left filtering external until resource reload')
+
+
 def check_post(case, translated, external):
     if not (translated or external):
         return
@@ -337,6 +378,8 @@ def main():
     parser.add_argument('--tripwire', action='store_true', help='Require identical empty, nonempty, reload and world switch Tripwire counts')
     parser.add_argument('--empty-tripwire', action='store_true', help='Also require the native empty Tripwire fast path')
     parser.add_argument('--shared-vbo', action='store_true', help='Require identical external Solid draws and changing uniforms')
+    parser.add_argument('--relink', action='store_true', help='Verify fallback on a same-name link and recovery on reload')
+    parser.add_argument('--post-boundary', action='store_true', help='Check both event and standalone blur routing and pixels')
     parser.add_argument('--post-translated', action='append', default=[])
     parser.add_argument('--post-external', action='append', default=[])
     parser.add_argument('--terrain-mode', choices=['direct', 'mdi', 'mdi-cull', 'external'])
@@ -366,6 +409,14 @@ def main():
         if args.terrain_mode not in (None, 'mdi'):
             parser.error('--ordered-faces requires --terrain-mode mdi')
         check_ordered_faces(args.candidate)
+    if args.post_boundary:
+        if not args.require_reference:
+            parser.error('--post-boundary requires --require-reference')
+        check_post_boundary(args.baseline, args.candidate)
+    if args.relink:
+        if not (args.shared_vbo and args.ordered_faces and args.require_reference and args.exact_all):
+            parser.error('--relink requires --shared-vbo --ordered-faces --require-reference --exact-all')
+        check_relink(args.baseline, args.candidate)
     check_terrain(args.candidate, 'mdi' if args.ordered_faces else args.terrain_mode)
     check_terrain_layers(args.candidate, args.terrain_layer, args.terrain_external)
     check_post(args.candidate, args.post_translated, args.post_external)

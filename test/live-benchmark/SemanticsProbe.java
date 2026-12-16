@@ -3,6 +3,8 @@ package com.haikalat.check.performance;
 import com.haikalat.check.performance.mixin.OcclusionStatusAccessor;
 import com.haikalat.check.performance.mixin.SectionBufferAccessor;
 import com.haikalat.check.performance.mixin.VisibleSectionsAccessor;
+import com.mojang.blaze3d.pipeline.TextureTarget;
+import com.mojang.blaze3d.shaders.ProgramManager;
 import com.mojang.blaze3d.systems.RenderSystem;
 import com.mojang.blaze3d.vertex.DefaultVertexFormat;
 import com.mojang.blaze3d.vertex.MeshData;
@@ -12,8 +14,10 @@ import net.minecraft.client.Minecraft;
 import net.minecraft.client.gui.screens.TitleScreen;
 import net.minecraft.client.multiplayer.ClientLevel;
 import net.minecraft.client.renderer.GameRenderer;
+import net.minecraft.client.renderer.PostChain;
 import net.minecraft.client.renderer.RenderType;
 import net.minecraft.core.BlockPos;
+import net.minecraft.resources.ResourceLocation;
 import net.minecraft.world.level.block.Block;
 import net.minecraft.world.level.block.Blocks;
 import net.minecraft.world.level.block.TripWireBlock;
@@ -51,6 +55,8 @@ final class SemanticsProbe {
     private static final double STEP_DISTANCE = Double.parseDouble(System.getProperty("hostperf.stepDistance", "0.1875"));
     private static final boolean TRIPWIRE = Boolean.getBoolean("hostperf.tripwire");
     private static final boolean SHARED = Boolean.getBoolean("hostperf.sharedVbo");
+    private static final boolean RELINK = Boolean.getBoolean("hostperf.relink");
+    private static final boolean POST_BOUNDARY = Boolean.getBoolean("hostperf.postBoundary");
     private final StringBuilder trace = new StringBuilder("checkpoint,event,target,width,height\n");
     private final StringBuilder geometry = new StringBuilder("checkpoint,vertices_submitted\n");
     private final StringBuilder wires = new StringBuilder("checkpoint,vertices_submitted\n");
@@ -153,6 +159,7 @@ final class SemanticsProbe {
                 require(events.equals(STAGES), "unexpected stages: " + events);
                 require(tailDrawn && !tailPending, "shared tail was not consumed before AFTER_LEVEL");
                 capture(target.getColorTextureId(), 0, target.width, target.height, "-composited");
+                if (POST_BOUNDARY && checkpoint == 0) blur(game, "event");
                 armed = false;
                 complete = true;
             }
@@ -223,6 +230,8 @@ final class SemanticsProbe {
         complete = false;
         switch (checkpoint++) {
             case 0 -> {
+                if (POST_BOUNDARY) blur(game, "standalone");
+                if (RELINK) relinkSolid();
                 game.getWindow().setWindowed(reduced(Integer.getInteger("hostperf.width", 1280)),
                         reduced(Integer.getInteger("hostperf.height", 720)));
             }
@@ -252,6 +261,77 @@ final class SemanticsProbe {
     }
 
     boolean switchingWorld() { return checkpoint == 3; }
+
+    /** Execute the same stock six-pass chain inside AFTER_LEVEL and outside all stage dispatch. */
+    private static void blur(Minecraft game, String scope) {
+        final int size = 32, bytes = size * size * 4;
+        int draw = glGetInteger(GL_DRAW_FRAMEBUFFER_BINDING), read = glGetInteger(GL_READ_FRAMEBUFFER_BINDING);
+        int[] viewport = new int[4];
+        glGetIntegerv(GL_VIEWPORT, viewport);
+        require(!glIsEnabled(GL_SCISSOR_TEST) && glGetInteger(GL_PIXEL_PACK_BUFFER_BINDING) == 0
+                && glGetInteger(GL_PIXEL_UNPACK_BUFFER_BINDING) == 0, "unexpected blur boundary state");
+        var pixels = MemoryUtil.memAlloc(bytes);
+        TextureTarget target = null;
+        System.out.println("HOSTPERF BLUR begin " + scope);
+        try {
+            target = new TextureTarget(size, size, true, Minecraft.ON_OSX);
+            try (var chain = new PostChain(game.getTextureManager(), game.getResourceManager(), target,
+                    ResourceLocation.withDefaultNamespace("shaders/post/blur.json"))) {
+                chain.resize(size, size);
+                for (int i = 0; i < size * size; i++) {
+                    pixels.put((byte) (i % size < size / 2 ? 0 : 255)).put((byte) 77).put((byte) 138).put((byte) 255);
+                }
+                glTextureSubImage2D(target.getColorTextureId(), 0, 0, 0, size, size, GL_RGBA, GL_UNSIGNED_BYTE, pixels.flip());
+                chain.process(0.25F);
+                glGetTextureImage(target.getColorTextureId(), 0, GL_RGBA, GL_UNSIGNED_BYTE, pixels);
+                int middle = Byte.toUnsignedInt(pixels.get((size * size / 2 + size / 2) * 4));
+                require(middle > 0 && middle < 255 && pixels.get(0) != pixels.get((size - 1) * 4),
+                        "isolated blur did not draw a gradient");
+                var copy = new byte[bytes];
+                pixels.get(0, copy);
+                writePixels("post-" + scope + ".rgba", copy);
+            }
+        } catch (IOException failure) {
+            throw new UncheckedIOException(failure);
+        } finally {
+            MemoryUtil.memFree(pixels);
+            if (target != null) target.destroyBuffers();
+            glBindFramebuffer(GL_DRAW_FRAMEBUFFER, draw);
+            glBindFramebuffer(GL_READ_FRAMEBUFFER, read);
+            RenderSystem.viewport(viewport[0], viewport[1], viewport[2], viewport[3]);
+        }
+        require(glGetError() == GL_NO_ERROR, "GL error during " + scope + " blur");
+        System.out.println("HOSTPERF BLUR end " + scope);
+    }
+
+    /** Re-link the same program in this isolated client. The normal resource reload replaces it later. */
+    private static void relinkSolid() {
+        var shader = GameRenderer.getRendertypeSolidShader();
+        require(shader != null, "missing Solid shader at relink");
+        int program = shader.getId();
+        require(program > 0 && glGetInteger(GL_CURRENT_PROGRAM) != program
+                && glGetProgrami(program, GL_ATTACHED_SHADERS) == 2 && glGetError() == GL_NO_ERROR,
+                "expected an inactive stock Solid program with two stages");
+        int[] stages = new int[2];
+        glGetAttachedShaders(program, new int[1], stages);
+        for (int stage : stages) {
+            require(stage > 0 && glGetShaderi(stage, GL_DELETE_STATUS) == GL_FALSE, "non-reusable Solid stage");
+        }
+        String[] keys = {"ChunkOffset", "ModelViewMat", "ProjMat", "ColorModulator", "Sampler0", "Sampler2"};
+        int[] locations = new int[keys.length];
+        for (int i = 0; i < keys.length; i++) locations[i] = glGetUniformLocation(program, keys[i]);
+        // ProgramManager attaches both stages itself. Attaching them twice is a GL error.
+        for (int stage : stages) glDetachShader(program, stage);
+        ProgramManager.linkShader(shader);
+        require(shader.getId() == program && glGetProgrami(program, GL_LINK_STATUS) == GL_TRUE
+                && glGetProgrami(program, GL_ATTACHED_SHADERS) == 2, "Solid relink failed");
+        for (int i = 0; i < keys.length; i++) {
+            require(locations[i] >= 0 && locations[i] == glGetUniformLocation(program, keys[i]),
+                    "driver changed a vanilla Solid location at relink: " + keys[i]);
+        }
+        require(glGetError() == GL_NO_ERROR, "GL error during Solid relink");
+        System.out.println("HOSTPERF RELINK solid same_program=" + program);
+    }
 
     /** Don't spend vanilla's one-shot movement threshold on an empty post-resize view. */
     boolean beginResort(Minecraft game) {
@@ -459,6 +539,16 @@ final class SemanticsProbe {
         require(restored, "terrain layer leaked third-party indirect or SSBO bindings");
     }
 
+    private static void writePixels(String name, byte[] pixels) throws IOException {
+        if (Boolean.getBoolean("hostperf.compact")) {
+            try (var stream = new java.util.zip.GZIPOutputStream(Files.newOutputStream(Path.of(name + ".gz")))) {
+                stream.write(pixels);
+            }
+        } else {
+            Files.write(Path.of(name), pixels);
+        }
+    }
+
     private void capture(int color, int depth, int width, int height, String suffix) {
         require(glGetInteger(GL_PIXEL_PACK_BUFFER_BINDING) == 0, "unexpected pixel pack buffer");
         int bytes = Math.multiplyExact(Math.multiplyExact(width, height), Integer.BYTES);
@@ -467,11 +557,11 @@ final class SemanticsProbe {
             var copy = new byte[bytes];
             glGetTextureImage(color, 0, GL_RGBA, GL_UNSIGNED_BYTE, data);
             data.get(0, copy);
-            Files.write(Path.of(LABELS[checkpoint] + suffix + ".rgba"), copy);
+            writePixels(LABELS[checkpoint] + suffix + ".rgba", copy);
             if (depth != 0) {
                 glGetTextureImage(depth, 0, GL_DEPTH_COMPONENT, GL_UNSIGNED_INT, data);
                 data.get(0, copy);
-                Files.write(Path.of(LABELS[checkpoint] + suffix + ".depth"), copy);
+                writePixels(LABELS[checkpoint] + suffix + ".depth", copy);
             }
         } catch (IOException problem) {
             throw new UncheckedIOException(problem);
