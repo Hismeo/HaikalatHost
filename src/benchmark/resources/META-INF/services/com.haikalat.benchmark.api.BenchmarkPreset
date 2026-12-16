@@ -1,6 +1,7 @@
 com.haikalat.host.renderer.terrain.SolidDrawBatchPreset
 com.haikalat.host.renderer.terrain.MovingBatchPreset
 com.haikalat.host.renderer.terrain.VisibilityPreset
+com.haikalat.host.frontend.scene.SectionVisibilityPreset
 com.haikalat.host.renderer.terrain.FrustumReplayPreset
 com.haikalat.host.renderer.terrain.LayerReplayPreset
 com.haikalat.host.renderer.terrain.FaceReplayPreset

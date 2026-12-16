@@ -29,6 +29,7 @@ public final class HostOptions {
     public static final boolean LINKED_SAMPLERS = PROFILE.linkedSamplers();
     public static final boolean DIAGNOSTICS = Boolean.getBoolean("haikalathost.diagnostics");
     public static final boolean TERRAIN_STATS = Boolean.getBoolean("haikalathost.terrainStats");
+    public static final boolean SECTION_VISIBILITY = PROFILE.sectionVisibility();
     public static final int SECTION_BUDGET = sectionBudget(System.getProperty("haikalathost.sectionBudget", "0"));
     public static final int TERRAIN_ARENA_BYTES = terrainArenaBytes(
             TERRAIN, System.getProperty("haikalathost.terrainArenaMiB"));
@@ -36,7 +37,8 @@ public final class HostOptions {
     private HostOptions() {}
 
     /** One opt-in for the measured combination. Individual settings always take precedence. */
-    record Profile(TerrainMode terrain, boolean earlyTerrainFlush, boolean sceneColors, boolean linkedSamplers) {
+    record Profile(TerrainMode terrain, boolean earlyTerrainFlush, boolean sceneColors, boolean linkedSamplers,
+                   boolean sectionVisibility) {
         static Profile read(Properties settings) {
             boolean optimized = Boolean.parseBoolean(settings.getProperty("haikalathost.optimized"));
             String enabled = Boolean.toString(optimized);
@@ -44,7 +46,8 @@ public final class HostOptions {
                     TerrainMode.parse(settings.getProperty("haikalathost.terrain", optimized ? "ordered" : "vanilla")),
                     Boolean.parseBoolean(settings.getProperty("haikalathost.earlyTerrainFlush", enabled)),
                     Boolean.parseBoolean(settings.getProperty("haikalathost.sceneColors", enabled)),
-                    Boolean.parseBoolean(settings.getProperty("haikalathost.linkedSamplers", enabled)));
+                    Boolean.parseBoolean(settings.getProperty("haikalathost.linkedSamplers", enabled)),
+                    Boolean.parseBoolean(settings.getProperty("haikalathost.sectionVisibility", enabled)));
         }
     }
 

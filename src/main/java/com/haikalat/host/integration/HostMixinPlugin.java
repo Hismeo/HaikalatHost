@@ -44,9 +44,10 @@ public final class HostMixinPlugin implements IMixinConfigPlugin {
         sceneColors = HostOptions.SCENE_COLORS;
         linkedSamplers = HostOptions.LINKED_SAMPLERS;
         LogUtils.getLogger().info("Haikalat render hooks configured: terrain={}, faces={}, sectionBudget={}, "
-                        + "earlyFlush={}, linkedSamplers={}, sceneColors={}, postGraph={}, stockBatches={}",
+                        + "earlyFlush={}, linkedSamplers={}, sceneColors={}, postGraph={}, stockBatches={}, sectionVisibility={}",
                 HostOptions.TERRAIN, HostOptions.TERRAIN_FACES, HostOptions.SECTION_BUDGET,
-                HostOptions.EARLY_TERRAIN_FLUSH, linkedSamplers, sceneColors, post, stockBatches);
+                HostOptions.EARLY_TERRAIN_FLUSH, linkedSamplers, sceneColors, post, stockBatches,
+                terrain && HostOptions.SECTION_VISIBILITY);
     }
 
     @Override
@@ -55,6 +56,7 @@ public final class HostMixinPlugin implements IMixinConfigPlugin {
             case "LevelRendererMixin", "RenderStageMixin", "RenderTargetMixin" -> terrain || post;
             case "RenderSectionMixin", "VertexBufferMixin" -> terrain;
             case "SectionAdmissionMixin" -> terrain && HostOptions.SECTION_BUDGET > 0;
+            case "VisGraphMixin" -> terrain && HostOptions.SECTION_VISIBILITY;
             case "BufferUploaderInvoker", "VertexBufferIndexInvoker", "PostChainMixin", "PostPassMixin" -> post;
             case "ItemRendererMixin", "ItemBufferMixin", "ItemNormalMixin" -> itemQuads;
             case "ModelPartMixin", "ModelPoseStackMixin", "ModelPoseAccessor", "ModelCubeMixin" -> modelParts;
