@@ -18,7 +18,7 @@ Minecraft 1.21.1 · NeoForge 21.1.215 至 21.1.x · Java 21 · OpenGL 4.6 · Hai
 -Dhaikalathost.optimized=true
 ```
 
-这个组合开启 `terrain=ordered`、`linkedSamplers=true`、`sceneColors=true` 和 `earlyTerrainFlush=true`。单项设置优先。在其他驱动上可以加 `-Dhaikalathost.earlyTerrainFlush=false` 单独比较。GPU 剔除、区块限流、后处理和实体等路径仍需单独选择。移除所有开关即可恢复默认行为。
+这个组合开启 `terrain=ordered`、`linkedSamplers=true`、`sceneColors=true`、`sectionVisibility=true` 和 `earlyTerrainFlush=true`。单项设置优先。在其他驱动上可以加 `-Dhaikalathost.earlyTerrainFlush=false` 单独比较。GPU 剔除、区块限流、后处理和实体等路径仍需单独选择。移除所有开关即可恢复默认行为。
 
 ### 确认是否生效
 
@@ -48,15 +48,17 @@ Minecraft 1.21.1 · NeoForge 21.1.215 至 21.1.x · Java 21 · OpenGL 4.6 · Hai
 | `ordered` | 在 `opaque` 上增加反向遍历的 Translucent，保留原版透明排序与独立索引更新 |
 | `ordered-cull` | 实验性。对 `ordered` 的三个不透明层分别做 GPU 视锥剔除，透明层保持原顺序 |
 
-其余选项也以 `-Dhaikalathost.` 开头，均默认关闭：
+下表的选项都以 `-Dhaikalathost.` 开头。未指定启动参数时，所有渲染钩子均关闭。
 
 | 选项 | 用途和限制 |
 | --- | --- |
 | `terrainFaces=true` | 仅用于 `ordered`。根据原版 BLOCK 顶点位置和当前 GL 状态筛掉可证明不可见的矩形背面，保持剩余索引顺序。 |
+| `sectionVisibility=true` | 地形路径沿用原版区段构建线程，按连续空气区间计算六面连通性。若模组修改了 `VisGraph.resolve` 可显式设为 `false`。 |
+| `terrainArenaMiB=256` | 单个世界的顶点镜像上限，可选 64–512 的整数。默认单层 96 MiB、多层 160 MiB，非法值恢复对应默认值。索引缓冲另计。仅在有显存余量且 `capacityMisses` 持续增加时试调，并检查移动时的 P99。 |
 | `earlyTerrainFlush=true` | 在 Cutout 最后一段提交后调用一次 `glFlush`，让驱动提前处理地形。只对多层路径生效，收益取决于驱动和场景。 |
 | `sectionBudget=12` | 实验性。地形模式下每次限制普通异步重建派发，范围 1–128。减少加载尖峰，但新网格可能晚几帧出现。不会拆分已排队的上传。 |
 | `nvidiaSyncDebug=true` | 单独选择。在 NVIDIA 的普通 GL 上下文中开启同步调试消息投递，可能改变驱动提交时机。影响当前上下文的调试回调，卸载地形时恢复。不会改驱动设置。 |
-| `postGraph=true` | 按真实 PostPass 实例和附件翻译白名单后处理，包括 Fabulous 透明合成。 |
+| `postGraph=true` | 可单独开启。按 PostPass 实例和附件翻译已知后处理，包括 Fabulous 透明合成。NeoForge 阶段回调内的 Pass 仍由调用方执行。 |
 | `sceneColors=true` | 天空和雾颜色的保序立方采样，减少中间向量。 |
 | `linkedSamplers=true` | 对原版资源复用 sampler 名称和链接位置。仍按序读取全部 12 个槽，apply 绑定当次纹理。 |
 | `itemQuads=true` | 仅对确认的物品网格和消费者复用亮度、光照输入与法线向量。 |
@@ -124,7 +126,7 @@ ModDev 客户端用 `-Phaikalathost.*` 转交参数；不会写入发布包。�
 
 ## 性能排查
 
-先用 **HKLBenchmark 自带无头入口** 检查 CPU 热点，只有需要游戏语义、实际 GPU 或整帧回归时才启动客户端。
+先用 **HKLBenchmark 自带无头入口** 检查 CPU 热点，只有需要游戏语义、实际 GPU 或整帧回归时才启动客户端。[测试说明](test/live-benchmark/README.md)提供固定种子、`--compact`、可见性录制和同编号重链接的复现步骤。
 
 ```powershell
 .\gradlew.bat benchmark --args="--list"

@@ -1,0 +1,4 @@
+candidate_sha256_prefix,vertex_mib,capacity_misses,budget_misses,vanilla_draws,submissions,evictions,fence_issued,fence_complete,east_travel_fps,east_travel_p95_ms,east_travel_p99_ms,east_hold_fps,return_travel_fps,return_travel_p95_ms,return_travel_p99_ms
+261e98c25c11,160,108132,1618,109750,117125,8080,1304,1304,150.11,12.121,17.417,201.61,199.26,8.468,13.038
+261e98c25c11,256,45,1264,1307,49994,4396,1190,1190,152.02,12.580,32.204,295.98,219.97,8.637,12.389
+261e98c25c11,320,56,470,524,47914,2729,1203,1203,134.20,17.705,49.563,302.38,224.65,8.341,10.962

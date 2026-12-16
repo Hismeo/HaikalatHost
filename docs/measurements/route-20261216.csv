@@ -1,0 +1,5 @@
+variant,jar_sha256_prefix,east_frames,east_fps,east_p50_ms,east_p95_ms,east_p99_ms,east_worst_ms,east_over_50ms,east_over_50ms_mostly_outside_render,east_hold_fps,return_frames,return_fps,return_p50_ms,return_p95_ms,return_p99_ms,origin_hold_fps
+legacy,bbf63bf7d1cd,201,27.104,25.882,110.037,169.810,198.024,63,0,169.296,910,130.975,5.939,16.291,28.094,227.556
+before,40963780ccc0,650,90.134,5.117,44.804,75.165,160.430,25,24,149.104,1160,167.768,5.240,10.317,18.631,298.226
+release,37cd593201d8,826,115.285,5.847,24.969,60.804,177.754,15,15,160.315,1288,185.303,4.862,9.127,15.203,335.131
+sodium,2cb5842101f4,1884,261.441,3.534,6.298,8.534,26.594,0,0,279.541,1758,253.747,3.702,6.099,8.360,326.981

@@ -13,3 +13,9 @@ item-white,host-item-views,vertex,190056.52,quad,68791.91,0.36212,-63.79,6,B_FAS
 item-tint,host-item-views,tinted-vertex,181983.68,tinted-quad,144461.46,0.79237,-20.76,6,B_FASTER
 billboard-camera,host-billboards,stock,13825.45,cached,5209.02,0.37636,-62.36,6,B_FASTER
 billboard-roll,host-billboards,roll-stock,13610.94,roll-cached,11619.49,0.85370,-14.63,6,B_FASTER
+visibility-20261216,host-section-visibility,cells,20770.72,spans,6441.34,0.31360,-68.64,6,B_FASTER
+layer-candidate-20261216,host-layer-replay,project,19143.38,words,17638.39,0.90199,-9.80,6,B_FASTER
+layer-integrated-20261216,host-layer-replay,masks,31810.12,project,16501.78,0.52220,-47.78,6,B_FASTER
+layer-iterator-20261216,host-layer-replay,bits-scan,2361.35,words-scan,1153.20,0.48965,-51.03,6,B_FASTER
+quad-expansion-20261216,host-quad-replay,shorts,9176.87,packed,8404.75,0.92742,-7.26,6,B_FASTER
+quad-copy-20261216,host-quad-replay,packed,8522.82,copy,4425.54,0.50995,-49.00,6,B_FASTER

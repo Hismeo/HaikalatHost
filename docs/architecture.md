@@ -1,6 +1,6 @@
 # Minecraft 渲染边界
 
-这里描述本仓库实际执行的路径。启动参数见 [README](../README.md)，测量环境和结果见[本次报告](../REPORT.md)和[性能记录](performance.md)。
+这里描述本仓库实际执行的路径。启动参数见 [README](../README.md)，测量环境和结果见[本次报告](../REPORT.md)和[性能记录](performance.md)。M0 至 M5 按实际接管范围列出。通用场景和第三方渲染仍需另行验证。
 
 ## 范围
 
@@ -8,7 +8,7 @@
 | --- | --- | --- |
 | M0 | 固定 Core 版本、审计 API、HKLBenchmark composite build、独立游戏探针和旧 Host 对照 | 不将 CPU 微基准视作整帧收益 |
 | M1 | 单上下文、每个 LevelRenderer 一个运行时、帧代次、目标借用和事件交接 | 启动、世界管理、原版渲染循环及未知 GL |
-| M2 | Solid VBO 生命周期、镜像、共享索引和直接绘制 | 烘焙、可见性、原有 VBO 和不兼容 section |
+| M2 | Solid VBO 生命周期、镜像、共享索引、直接绘制和区段六面连通性 | 烘焙调度、遮挡图遍历、原有 VBO 和不兼容 section |
 | M3 | 直接绘制、MDI、可选 Core 视锥剔除、完整层复用和冷槽位回收 | 非标准布局和不能证明安全的绘制 |
 | M4 | 三个不透明层、反向透明层、独立索引修订、按 PostPass 实例建立的局部图 | 透明排序决策、Tripwire、未知材质和未知 PostPass |
 | M5 | 经采样后优化的模型叶子与共享角点、物品顶点视图、四种粒子批量写入、即时尾批排序、环境颜色和 sampler 查找，另有区块派发限流实验 | 通用实体动画、第三方 VFX、整套 GUI 和任意光影包未被接管 |
@@ -25,15 +25,24 @@
 INACTIVE → READY → RECORDING → RECORDED → SUBMITTING → READY
                     │                         │
                     └─ 放弃未提交录制 → READY   └─ 已可能产生副作用 → FAILED
-原版视图结束 → INACTIVE；容器销毁 → CLOSED
+READY 或 INACTIVE → GRAPH → 返回原状态
+视图内图执行异常 → FAILED
+视图结束 → INACTIVE
+容器销毁 → CLOSED
 ```
 
+- [RenderStageMixin](../src/main/java/com/haikalat/host/mixin/RenderStageMixin.java) 包装 NeoForge 实际派发 Stage 的入口。地形的 RenderType 重载会转到这里，`GameRenderer` 在视图外触发的 `AFTER_LEVEL` 也会经过这里。回调深度大于零时，嵌套视图和已知 PostPass 都走原路径。正常退出视图前提交最后一个有效区间，异常退出只丢弃未提交内容。
+- 世界对象、资源重载、画质模式和目标存储分别失效。主目标的对象、存储代次、FBO、附件名称和有效尺寸须在录制与提交时仍然匹配。画质变更会阻断旧视图并重新评估下一视图的着色器，仍有效的世界网格可以继续驻留。
 - Native 批次按层录制，Translated 批次保留原始顺序。录制失败且输入仍在时才能回拨当前迭代器。提交开始后不得从头重画；设备执行和恢复都失败时保留第一个异常。
 - 在实际 NeoForge 阶段回调前提交必要前缀。每个区间只恢复自己触碰的绑定：包括 indirect、通用/索引 SSBO 及区间、当前 program、原版 ChunkOffset 和最后一个 VBO。设备缓存对外部前后失效；下一段重新验证目标和程序。不会强制清空共享 BufferSource，也不在交接处等待 GPU。
 - 原版 `AFTER_PARTICLES` 事件和尾批仍可能在不同阶段、不同目标执行。探针从第三方事件向共享缓冲写入标记，并在实际消费点验证目标和次序。它也能在 Solid 阶段交权后用原版 VBO 连续提交两次不同变换和颜色的绘制。无法观察的原生代码直接修改 VBO、重复链接或切换上下文不在自动兼容承诺里。
 - Game/render 线程完成上传、录制、GL 和事件。区块仍由原版 worker 基于原版发布的区域快照生成；不从新线程读取活跃世界，不新建 GL context。
 
 ## 从区段到一次提交
+
+开启 `sectionVisibility` 时，[VisGraphMixin](../src/main/java/com/haikalat/host/mixin/VisGraphMixin.java) 仅接收原版 VisGraph 和标准 BitSet。空腔计算保留原版的 `empty` 计数阈值，在原任务线程内用 [SectionFlood](../src/main/java/com/haikalat/host/frontend/scene/SectionFlood.java) 按 X 轴连续空气段扩散。每行至多 8 段，线程各有 2,048 个整数的队列。只从边界进入，封闭空腔的访问位保持不变。每次返回新的 VisibilitySet。
+
+原版的着色器实例和数字 GL 名称都可能在重新链接时保持不变。[ProgramGeneration](../src/main/java/com/haikalat/host/resource/ProgramGeneration.java) 由 Blaze3D 的 `ProgramManager` 在链接或释放前推进。首次链接后才接受构造时建立的位置映射。同一实例再链接时，地形、sampler 和后处理都停止沿用旧表，待新实例完成验证再接管。直接绕过 Blaze3D 的原生 GL 变更需要明确的适配边界。
 
 1. `RenderSection` 只标记启用层的原版 VBO。`setOrigin → reset` 使缓存坐标、已发布网格关联和旧镜像失效。`VertexBuffer.upload` 入口先撤销旧修订，成功返回后才发布物理来源。`uploadIndexBuffer` 仅推进透明索引修订。`close` 撤销关联，Host 从不删除原版对象。
 2. 仅接受原版 BLOCK 32 字节四边形、可证明的索引和范围。透明层验证每个无符号短索引，超范围、异常大或非标准输入回到原版。镜像采用一次 GPU 到 GPU 拷贝，仍保留原版 VBO 供外部使用。`TerrainArena` 合计每视图至多 128 个拷贝、8 MiB；超过预算的原版绘制留在原位置。
@@ -45,6 +54,8 @@ INACTIVE → READY → RECORDING → RECORDED → SUBMITTING → READY
 7. `TerrainRanges` 仅管理 Minecraft 镜像的优先级和引用。Core `BufferArena` 分配、合并；分配失败后，直到确认归还才重试同等或更大的不可能请求。压力下每次最多检查 8,192 个槽位、撤销 512 个，不驱逐上次可见的完整重放。撤销逻辑引用不等于物理可复用。`ResourceRetirementQueue` 与 `GpuFence` 覆盖同一上下文的前序使用；平时非阻塞收集，世界退出时补最后一个完成点并等待。绝不凭帧号猜测 GPU 已完成。
 
 有序多层在原版 Tripwire shader 应用后，再次检查实际顺序和已发布网格。此时仍能证明为空才跳过遍历。若前面某个阶段新增了绊线或无法确认，恢复原始迭代位置。非空层、shader、FBO 和 NeoForge 阶段事件均由原版执行。
+
+可见集合每层使用一组 64 位字。单个扫描器只服务当前连续区间，正向按位序展开，透明层反向展开，既不缓存跨回调迭代器也不重排。若中途交还原版 VBO，下一段先核对上下文、程序、目标和变换反馈状态，再操作镜像。自定义迭代器直接留在原版。顶点池按世界固定，默认 96 或 160 MiB，可用 `terrainArenaMiB` 指定 64–512 MiB。申请失败时受影响的绘制按原顺序回退。
 
 ### 保序的背面筛选
 
@@ -66,7 +77,8 @@ INACTIVE → READY → RECORDING → RECORDED → SUBMITTING → READY
 
 [PostPassRuntime](../src/main/java/com/haikalat/host/pipeline/post/PostPassRuntime.java) 按实际 PostPass 持有图。白名单包括 `blit`、`box_blur`、`entity_outline`、`entity_outline_box_blur` 和 `transparency`。只接纳匹配的资源、链接阶段、输入输出目标、aux 名称、供应者身份及链接程序。初次建立或附件换代时，还要校验真正使用的纹理单元、目标附件、尺寸和内部格式；防止读写同一纹理。
 
-- 原版负责清除、FBO、动态 uniform、采样器和全屏网格上传。图只在原版 `BufferUploader.draw` 的位置提交这一实例的已知绘制。
+- `PostPass.process` 开始时先处理前序命令。原版负责清除、FBO、动态 uniform、采样器和全屏网格上传。图只在原版 `BufferUploader.draw` 的位置提交这一实例的已知绘制。
+- 输出、所有输入的借用信息、编译封存后的图及呈现目标作为一个候选发布。失败时关闭未发布图，仅对本次失效的附件组合缓存拒绝。上传之前可以保留原调用，上传之后出错则终止这次提交，不能再次消费网格。
 - 导入借用的 `PresentationTarget`，使用 `writeToExternalTarget().noClear().borrowsExternalStorage(...)`，避免另一种呈现路径改写原版已设置的混合、深度掩码、sRGB 或视口。外部颜色用 `readsColorAttachment`，已有深度通过 `importExternalDepth` 和 `samplesStorageImage` 声明采样，不捏造 Core 内部的深度生产者。
 - 目标租约在调用纹理 getter 前排除未知目标子类。只接受原版 MainTarget 和 TextureTarget，核对 Java 身份、创建/销毁代次、FBO、纹理及视口尺寸。地形与后处理都核对 LWJGL dispatch 身份。先编译并封存候选图，再替换旧图；不承认已失效的借用目标。未知程序或附件由原调用执行。图与 Host 都不销毁外部纹理。
 
