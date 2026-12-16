@@ -1,5 +1,7 @@
 # 生产客户端回归与帧测量
 
+`--shared-vbo` 同时核对四层的全部 ViewArea 顶点分配。独立的 `--geometry-inventory` 只用于有错误检查的多段移动诊断，写入 `geometry-storage.csv` 和逐路点的不透明 VAO 顺序 `vertex-runs.bin`。三个不透明层全部直传时，可用 `host-block-runs` 分析连续段划分成本，用 `host-terrain-plan` 比较场景更新和命令录制。查询成本会扰动帧时，`compare_frames.py` 会拒绝此类输入。
+
 **纯 Java 热点先用 [HKLBenchmark 的无头 runner](../../README.md#性能排查)**。这里只做需要 Minecraft、NeoForge 回调或真实 OpenGL 的验证。`--hidden` 是隐藏的真实客户端，不是无头 JMH；它不代表有焦点的前台游戏表现。探针独立编译，只带 HKLBenchmark 的 API，使用 `FrameSeries` 对齐异步查询，不进入发布包。
 
 ## 准备
@@ -41,6 +43,8 @@ $world = 'run/frozen'
 在后续运行中添加 `--compact` 可减少磁盘占用。该模式逐份校验各进程的私有存档，省去额外的 `world-input` 副本，退出后清理本次私有存档。仅在本次输出内为已冻结的 JAR 创建硬链接，失败时改用复制。常规计时省略预览图，正确性读回使用无损 gzip，比较器按原始字节数逐像素核对。保留清单、日志、录制和测量结果。首次预生成需要取回区域文件，请保留上面命令的默认模式。
 
 ## 生命周期与像素
+
+启用 `--shared-vbo` 时还会生成 `solid-storage.csv`，记录可见 Solid 的私有存储、共享范围和外部绘制选中的 VBO。用 `--rejected-close` 可在每个检查点验证原版拒绝错误线程关闭后仍能绘制。与开启实验的 Host 对照时，比较器增加 `--virtual-storage`，同时指定 `--shared-vbo --exact-all --require-reference`。启用 `--terrain-timing --traverse` 时，`result.properties` 中的 `section.*` 提供跨工作线程的区段阶段统计。
 
 ```powershell
 $scene = @('--world', $world, '--compact', '--graphics', 'FABULOUS', '--distance', '8',

@@ -55,12 +55,15 @@ final class SemanticsProbe {
     private static final double STEP_DISTANCE = Double.parseDouble(System.getProperty("hostperf.stepDistance", "0.1875"));
     private static final boolean TRIPWIRE = Boolean.getBoolean("hostperf.tripwire");
     private static final boolean SHARED = Boolean.getBoolean("hostperf.sharedVbo");
+    private static final boolean REJECTED_CLOSE = Boolean.getBoolean("hostperf.rejectedClose");
     private static final boolean RELINK = Boolean.getBoolean("hostperf.relink");
     private static final boolean POST_BOUNDARY = Boolean.getBoolean("hostperf.postBoundary");
     private final StringBuilder trace = new StringBuilder("checkpoint,event,target,width,height\n");
     private final StringBuilder geometry = new StringBuilder("checkpoint,vertices_submitted\n");
     private final StringBuilder wires = new StringBuilder("checkpoint,vertices_submitted\n");
     private final StringBuilder shared = new StringBuilder("checkpoint,origin,indices,vertices_submitted,uniform_checks\n");
+    private final StringBuilder storage = new StringBuilder(
+            "checkpoint,sections,virtual_sections,private_bytes,shared_bytes,arena_bytes,external_virtual\n");
     private final List<RenderLevelStageEvent.Stage> events = new ArrayList<>();
     private final int[] markerBuffers = new int[2 + SSBO_SLOTS], oldIndexed = new int[SSBO_SLOTS];
     private final long[] oldStart = new long[SSBO_SLOTS], oldSize = new long[SSBO_SLOTS];
@@ -251,7 +254,10 @@ final class SemanticsProbe {
                 Files.writeString(Path.of("semantics.csv"), trace);
                 Files.writeString(Path.of("solid-geometry.csv"), geometry);
                 if (TRIPWIRE) Files.writeString(Path.of("tripwire-geometry.csv"), wires);
-                if (SHARED) Files.writeString(Path.of("shared-geometry.csv"), shared);
+                if (SHARED) {
+                    Files.writeString(Path.of("shared-geometry.csv"), shared);
+                    Files.writeString(Path.of("solid-storage.csv"), storage);
+                }
                 if (RESORT) Files.writeString(Path.of("resort-uploads.txt"), resortUploads + "\n");
                 return true;
             }
@@ -419,6 +425,7 @@ final class SemanticsProbe {
                 .append(" yaw=").append(camera.getYRot()).append(" pitch=").append(camera.getXRot()).append('\n');
         var geometry = new StringBuilder("x,y,z,indices\n");
         VertexBuffer reusable = null;
+        boolean externalVirtual = false;
         BlockPos last = null;
         long key = Long.MAX_VALUE;
         for (var section : sections) {
@@ -430,12 +437,22 @@ final class SemanticsProbe {
             geometry.append(pos.getX()).append(',').append(pos.getY()).append(',').append(pos.getZ())
                     .append(',').append(source.hostperf$indexCount()).append('\n');
             last = pos;
-            if (SHARED && pos.asLong() < key && source.hostperf$indexCount() > 0) {
-                key = pos.asLong();
-                reusable = buffer;
+            if (SHARED && source.hostperf$indexCount() > 0) {
+                if (pos.asLong() < key) {
+                    key = pos.asLong();
+                    reusable = buffer;
+                    externalVirtual = glGetVertexArrayIndexedi(source.hostperf$vao(), 0, GL_VERTEX_BINDING_BUFFER)
+                            != source.hostperf$privateBuffer();
+                }
             }
         }
-        if (SHARED) drawSharedBuffer(game, event, reusable, key, last);
+        if (SHARED) {
+            drawSharedBuffer(game, event, reusable, key, last);
+            var inventory = VertexInventory.capture(game, LABELS[checkpoint]);
+            storage.append(LABELS[checkpoint]).append(',').append(inventory.visible()).append(',').append(inventory.virtual())
+                    .append(',').append(inventory.privateBytes()).append(',').append(inventory.sharedBytes())
+                    .append(',').append(inventory.capacity()).append(',').append(externalVirtual).append('\n');
+        }
         try {
             Files.writeString(Path.of(LABELS[checkpoint] + "-solid-inputs.txt"), text);
             Files.writeString(Path.of(LABELS[checkpoint] + "-solid-indices.csv"), geometry);
@@ -450,6 +467,26 @@ final class SemanticsProbe {
         var shader = GameRenderer.getRendertypeSolidShader();
         require(buffer != null && !buffer.isInvalid() && buffer.getFormat() == DefaultVertexFormat.BLOCK
                 && shader != null && shader == RenderSystem.getShader(), "missing original section VBO or shader");
+        if (REJECTED_CLOSE) {
+            // Stock 1.21.1 checks the thread before issuing the first GL deletion.
+            // A rejected close must leave the VAO and its Host range intact.
+            var rejected = new CompletableFuture<Boolean>();
+            Thread.ofPlatform().daemon().start(() -> {
+                try {
+                    buffer.close();
+                    rejected.complete(false);
+                } catch (IllegalStateException wrongThread) {
+                    rejected.complete(Arrays.stream(wrongThread.getStackTrace()).anyMatch(frame ->
+                            frame.getClassName().equals(RenderSystem.class.getName())
+                                    && frame.getMethodName().equals("assertOnRenderThread")));
+                } catch (Throwable failure) {
+                    rejected.completeExceptionally(failure);
+                }
+            });
+            require(rejected.orTimeout(3, java.util.concurrent.TimeUnit.SECONDS).join() && !buffer.isInvalid(),
+                    "wrong-thread close did not preserve the original buffer");
+            System.out.println("HOSTPERF REJECTED_CLOSE " + LABELS[checkpoint]);
+        }
         require(glGetInteger(GL_CURRENT_PROGRAM) == 0 && glGetInteger(GL_VERTEX_ARRAY_BINDING) == 0
                 && !glIsEnabled(GL_RASTERIZER_DISCARD) && glGetQueryi(GL_VERTICES_SUBMITTED, GL_CURRENT_QUERY) == 0,
                 "unexpected state at the vanilla Solid handoff");

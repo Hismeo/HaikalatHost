@@ -65,7 +65,8 @@ def prepare_probe(args, out, libs):
         'SamplerMapAccessor', 'ShaderTimerMixin', 'BufferTimerMixin', 'MotionCameraMixin', 'DenseFixture',
         'QuadCapture', 'QuadCaptureMixin', 'FrustumCapture', 'FrustumCaptureMixin', 'FrustumAccessor',
         'GuiTimerMixin', 'SortTimerMixin', 'RendererEvidence', 'LayerCapture', 'FaceCapture', 'FaceCaptureMixin',
-        'RangeCapture', 'VisibilityCapture', 'VisibilityCaptureMixin', 'ModelTimerMixin', 'ItemTimerMixin', *semantic_mixins)]
+        'RangeCapture', 'VisibilityCapture', 'VisibilityCaptureMixin', 'ModelTimerMixin', 'ItemTimerMixin',
+        'SectionTimings', 'SectionTimerMixin', 'VertexInventory', 'BlockOrderCapture', *semantic_mixins)]
     if args.capture_ranges:
         sources.append(SOURCES / 'RangeCaptureMixin.java')
     argfile(javac_args, ['-proc:none', '--release', '21', '-encoding', 'UTF-8', '-cp', cp, '-d', classes, *sources])
@@ -91,10 +92,12 @@ config="hostperf.mixins.json"
                     'FrameTimerMixin', 'PresentTimerMixin', 'ChunkTimerMixin']
                    if args.terrain_timing else [])
                 + (['ModelTimerMixin', 'ItemTimerMixin'] if args.terrain_timing and args.mixed else [])
+                + (['RegionTimerMixin', 'SectionTimerMixin'] if args.terrain_timing and args.traverse else [])
                 + (['SamplerMapAccessor'] if args.mixed else [])
                 + (['QuadCaptureMixin'] if args.capture_quads else [])
                 + (['FrustumAccessor', 'FrustumCaptureMixin'] if args.capture_frustum else [])
-                + (['VisibleSectionsAccessor'] if args.capture_layers else [])
+                + (['VisibleSectionsAccessor'] if args.capture_layers or args.geometry_inventory else [])
+                + (['SectionBufferAccessor'] if args.geometry_inventory else [])
                 + (['FaceCaptureMixin'] if args.capture_faces else [])
                 + (['RangeCaptureMixin'] if args.capture_ranges else [])
                 + (['VisibilityCaptureMixin'] if args.capture_visibility else [])
@@ -174,6 +177,7 @@ def run_client(args, out, run, probe, world, launch, world_hashes):
                       captureLayers=str(args.capture_layers).lower(), captureFaces=str(args.capture_faces).lower(),
                       captureRanges=str(args.capture_ranges).lower(), captureVisibility=str(args.capture_visibility).lower(),
                       resort=str(args.resort).lower(), sharedVbo=str(args.shared_vbo).lower(), relink=str(args.relink).lower(),
+                      rejectedClose=str(args.rejected_close).lower(), geometryInventory=str(args.geometry_inventory).lower(),
                       expectPack=str(bool(pack)).lower(),
                       expectAddons=','.join(addon['id'] for addon in run['addons']),
                       travelSteps=args.travel_steps, travelStepBlocks=args.travel_step_blocks,
@@ -258,6 +262,8 @@ def run_client(args, out, run, probe, world, launch, world_hashes):
         run['frustum_capture_sha256'] = digest(folder / 'frustum.bin')
     if args.capture_layers:
         run['layer_capture_sha256'] = digest(folder / 'layers.bin')
+    if args.geometry_inventory:
+        run['block_order_sha256'] = digest(folder / 'vertex-runs.bin')
     if args.capture_faces:
         run['face_capture_sha256'] = digest(folder / 'faces.bin')
     if args.capture_ranges:
@@ -798,6 +804,8 @@ def main():
     parser.add_argument('--post-boundary', action='store_true', help='Run a stock blur in AFTER_LEVEL and again outside dispatch')
     parser.add_argument('--resort', action='store_true', help='Move the camera between lifecycle checkpoints and require index uploads')
     parser.add_argument('--shared-vbo', action='store_true', help='Draw a real Solid VBO twice from a third-party callback and check its uniforms')
+    parser.add_argument('--geometry-inventory', action='store_true', help='Diagnostic traversal only. Read private and shared storage for every section at settled endpoints')
+    parser.add_argument('--rejected-close', action='store_true', help='Exercise the stock render-thread guard before shared VBO draws')
     parser.add_argument('--mixed', action='store_true', help='Measure a fixed world view with additional entities, particles and HUD')
     parser.add_argument('--capture-quads', action='store_true', help='Record 64 stock mixed batches for HKLBenchmark replay')
     parser.add_argument('--capture-frustum', action='store_true', help='Record 32 stock culling views for HKLBenchmark replay')
@@ -834,6 +842,8 @@ def main():
         parser.error('--tripwire requires --resort --graphics FABULOUS')
     if args.relink and not args.shared_vbo:
         parser.error('--relink requires --shared-vbo and the stock Solid shader')
+    if args.rejected_close and not args.shared_vbo:
+        parser.error('--rejected-close requires --shared-vbo')
     if args.post_boundary and not args.verify_semantics:
         parser.error('--post-boundary requires --verify-semantics')
     if args.verify_semantics and (args.traverse or args.phase or args.mixed or args.jfr or args.terrain_timing
@@ -896,6 +906,9 @@ def main():
     setups = {variant['name']: variant for variant in variants}
     if len(variants) != len(setups):
         parser.error('Duplicate variant label')
+    if args.geometry_inventory and (not args.traverse or args.travel_legs < 2 or args.variant_addon or args.no_error_context
+                                    or any(v['type'] == 'sodium' for v in variants)):
+        parser.error('--geometry-inventory requires a checked, multi-leg stock traversal without renderer replacements')
     if args.capture_ranges:
         if not args.traverse or len(variants) != 1 or variants[0]['type'] != 'host' or args.variant_addon:
             parser.error('--capture-ranges requires a single Host traversal without addons')
@@ -987,6 +1000,7 @@ def main():
                     terrain_timing=args.terrain_timing, require_gl46=args.require_gl46, no_error_context=args.no_error_context,
                     focused=not args.allow_unfocused and not args.verify_semantics,
                     verify_semantics=args.verify_semantics, resort=args.resort, shared_vbo=args.shared_vbo, hidden=args.hidden,
+                    rejected_close=args.rejected_close, geometry_inventory=args.geometry_inventory,
                     camera_step=args.camera_step, step_distance=args.step_distance, yaw=args.yaw, pitch=args.pitch,
                     tripwire=args.tripwire, relink=args.relink, post_boundary=args.post_boundary, capture_quads=args.capture_quads,
                     capture_frustum=args.capture_frustum, capture_layers=args.capture_layers, capture_faces=args.capture_faces,

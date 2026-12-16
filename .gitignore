@@ -17,6 +17,18 @@ out
 build
 .gradle
 
+# Local experiment notes, measurements and standalone prototypes
+/docs/phase[0-9]*/
+/test/phase[0-9]*/
+/test/adapter/
+/test/virtual-vbo/
+
+# JVM diagnostics and captures created outside build/ or run/
+hs_err_pid*.log
+replay_pid*.log
+*.hprof
+*.jfr
+
 # other
 eclipse
 run

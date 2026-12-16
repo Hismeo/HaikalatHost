@@ -46,7 +46,8 @@ public final class NativeTerrainRenderer implements AutoCloseable {
 
     private final NativeView frames;
     private final boolean direct, useCuller, ordered, storageDiagnostics, earlyFlush, nvidiaSyncDebug;
-    private final int arenaBytes;
+    private final ArenaLayout layout;
+    private final boolean directUpload;
     private final FaceView faceView;
     private long skippedQuads;
     private final LayerState[] layers = new LayerState[TerrainLayer.values().length];
@@ -61,14 +62,14 @@ public final class NativeTerrainRenderer implements AutoCloseable {
     private boolean disabled, ownsDebugSync;
     private VisibleLayers<RenderSection, CompiledSection> visible;
     private long skippedTripwire;
-    private long nativeDraws, vanillaDraws, submissions, cullSubmissions, uploadBytes;
+    private long nativeDraws, vanillaDraws, submissions, cullSubmissions, uploadBytes, blockSplits;
     private long reusedRuns, reusedDraws, encodedBytes;
     private long rebasedDraws, earlyFlushes, lastFlushFrame = -1;
     private long selectionNs, recordNs, projectionNs, tripwireNs;
     private long nextStorageReport;
 
     public NativeTerrainRenderer(NativeView frames, TerrainMode mode, boolean storageDiagnostics, boolean earlyFlush,
-                                 boolean nvidiaSyncDebug, boolean terrainFaces, int arenaBytes) {
+                                 boolean nvidiaSyncDebug, boolean terrainFaces, ArenaLayout layout, boolean directUpload) {
         this.frames = frames;
         direct = mode == TerrainMode.SOLID_DIRECT;
         useCuller = mode.cull();
@@ -77,7 +78,8 @@ public final class NativeTerrainRenderer implements AutoCloseable {
         this.earlyFlush = earlyFlush && mode.cutouts();
         this.nvidiaSyncDebug = nvidiaSyncDebug;
         this.faceView = terrainFaces && mode == TerrainMode.ORDERED ? new FaceView() : null;
-        this.arenaBytes = arenaBytes;
+        this.layout = layout;
+        this.directUpload = directUpload;
         for (var layer : TerrainLayer.values()) {
             if (TerrainLayer.select(layer.type(), mode) != null) layers[layer.ordinal()] = new LayerState(layer);
         }
@@ -116,6 +118,17 @@ public final class NativeTerrainRenderer implements AutoCloseable {
     private static int layerMask(RenderSection section, CompiledSection mesh) {
         if (mesh == CompiledSection.EMPTY || mesh == CompiledSection.UNCOMPILED) return 0;
         return mesh.getClass() == CompiledSection.class ? ((SectionAccess) section).haikalatHost$layerMask(mesh) : -1;
+    }
+
+    public boolean tryDirectUpload(TerrainGeometry geometry, ByteBuffer bytes, TerrainGeometry.VertexBinding binding) {
+        if (!directUpload || disabled || arena == null || !dispatch.matchesCurrentDispatch()) return false;
+        LayerState layer = layers[geometry.layer().ordinal()];
+        if (layer == null || layer.type.sorted() || layer.shader == null || layer.reload != frames.frameReloadGeneration()
+                || layer.pipeline != frames.framePipelineGeneration() || layer.original != layer.type.shader()
+                || !ProgramGeneration.originalLink(layer.original)) {
+            return false;
+        }
+        return arena.upload(geometry, bytes, binding);
     }
 
     private boolean prepare(Minecraft game, LayerState layer) {
@@ -163,7 +176,7 @@ public final class NativeTerrainRenderer implements AutoCloseable {
         if (DefaultVertexFormat.BLOCK.getVertexSize() != TerrainGeometry.STRIDE) {
             throw new IllegalStateException("Unsupported Minecraft block stride");
         }
-        arena = new TerrainArena(arenaBytes, ordered, faceView != null, storageDiagnostics);
+        arena = new TerrainArena(layout, ordered, faceView != null, storageDiagnostics, directUpload);
         if (faceView == null) {
             index = GlBuffer.staticIndexBuffer();
             var indexData = MemoryUtil.memAllocInt(TerrainGeometry.MAX_VERTICES / 4 * 6);
@@ -202,8 +215,9 @@ public final class NativeTerrainRenderer implements AutoCloseable {
         draws = new SolidDrawBatch(RUN_LIMIT, commands, offsetData, direct);
         for (LayerState layer : layers) {
             if (layer == null) continue;
-            layer.vao = glCreateVertexArrays();
-            configureArray(layer.vao, layer.type.sorted() || faceView != null ? arena.indexBufferId() : index.id(), layer.offsets);
+            layer.arrays = new int[layout.maxBlocks()];
+            if (layer.arrays.length > 1) layer.runs = new BlockRuns(RUN_LIMIT);
+            array(layer, 0);
         }
         device = new GlRenderDevice();
         // Explicit per-context opt-in. Minecraft enables GL_DEBUG_OUTPUT even in a normal
@@ -215,12 +229,23 @@ public final class NativeTerrainRenderer implements AutoCloseable {
             ownsDebugSync = true;
             LOG.info("Haikalat NVIDIA synchronous debug flag enabled for this terrain context");
         }
-        LOG.info("Haikalat 0.29.2 terrain ready with a {} MiB vertex arena ({})", arenaBytes >> 20, mode());
+        LOG.info("Haikalat 0.29.2 terrain ready with a {} MiB vertex arena ({}), max={} MiB, budgetLayers={}",
+                layout.initialBytes() >> 20, mode(), layout.maximumBytes() >> 20, layout.budgetLayers());
     }
 
-    private void configureArray(int vao, int elementBuffer, GlBuffer offsets) {
+    private int array(LayerState layer, int block) {
+        int vao = layer.arrays[block];
+        if (vao == 0) {
+            vao = layer.arrays[block] = glCreateVertexArrays();
+            configureArray(vao, arena.bufferId(block), layer.type.sorted() || faceView != null
+                    ? arena.indexBufferId() : index.id(), layer.offsets);
+        }
+        return vao;
+    }
+
+    private void configureArray(int vao, int vertices, int elementBuffer, GlBuffer offsets) {
         if (vao == 0) throw new IllegalStateException("Cannot allocate terrain VAO");
-        glVertexArrayVertexBuffer(vao, 0, arena.bufferId(), 0, TerrainGeometry.STRIDE);
+        glVertexArrayVertexBuffer(vao, 0, vertices, 0, TerrainGeometry.STRIDE);
         glVertexArrayElementBuffer(vao, elementBuffer);
         var format = DefaultVertexFormat.BLOCK;
         glVertexArrayAttribFormat(vao, 0, 3, GL_FLOAT, false, format.getOffset(VertexFormatElement.POSITION));
@@ -253,7 +278,9 @@ public final class NativeTerrainRenderer implements AutoCloseable {
         TerrainShader shader;
         BorrowedTarget target;
         GlBuffer indirect, offsets;
-        int vao;
+        int[] arrays;
+        BlockRuns runs;
+        long blockSplits;
         ResidentRun<VertexBuffer> resident;
         SolidFrustumCulling.Layer cullState;
 
@@ -303,8 +330,18 @@ public final class NativeTerrainRenderer implements AutoCloseable {
             int chunkOffset = original.CHUNK_OFFSET.getLocation();
             frames.recordNative(device,
                     () -> restoreVanilla(original, lastVbo, x, y, z),
-                    buffer -> buffer.useProgram(original.getId()).bindVertexArray(layer.vao)
-                            .custom(() -> drawDirect(count, original.getId(), chunkOffset)));
+                    buffer -> {
+                        buffer.useProgram(original.getId());
+                        if (layer.runs == null) {
+                            buffer.bindVertexArray(layer.arrays[0]).custom(() -> drawDirect(0, count, original.getId(), chunkOffset));
+                        } else {
+                            for (int i = 0; i < layer.runs.size(); i++) {
+                                int start = layer.runs.start(i), end = layer.runs.end(i);
+                                buffer.bindVertexArray(array(layer, layer.runs.block(i)))
+                                        .custom(() -> drawDirect(start, end, original.getId(), chunkOffset));
+                            }
+                        }
+                    });
             return Dispatch.NONE;
         }
         GlBuffer indirect = layer.indirect, offsets = layer.offsets;
@@ -328,8 +365,13 @@ public final class NativeTerrainRenderer implements AutoCloseable {
                 restoreVanilla(original, lastVbo, x, y, z);
             }, buffer -> {
                 frustum.record(buffer, layer.cullState, dispatch, batch);
-                buffer.useProgram(current.program()).bindVertexArray(layer.vao);
-                batch.recordDraw(buffer, IndexedDraw.Topology.TRIANGLES, IndexedDraw.IndexType.UINT32);
+                buffer.useProgram(current.program());
+                if (layer.runs == null) {
+                    buffer.bindVertexArray(layer.arrays[0]);
+                    batch.recordDraw(buffer, IndexedDraw.Topology.TRIANGLES, IndexedDraw.IndexType.UINT32);
+                } else {
+                    recordBatch(buffer, layer, GL_UNSIGNED_INT, count);
+                }
             });
             return dispatch;
         }
@@ -340,11 +382,22 @@ public final class NativeTerrainRenderer implements AutoCloseable {
         };
         boolean sorted = layer.type.sorted();
         int indexType = sorted || faceView != null ? GL_UNSIGNED_SHORT : GL_UNSIGNED_INT;
-        Consumer<CommandBuffer> recorder = buffer -> buffer.useProgram(current.program()).bindVertexArray(layer.vao)
-                .multiDrawElementsIndirect(GL_TRIANGLES, indexType, indirect, 0L, count, 0);
+        Consumer<CommandBuffer> recorder = buffer -> recordBatch(buffer.useProgram(current.program()), layer, indexType, count);
         if (sorted) frames.recordTranslated(device, restore, recorder);
         else frames.recordNative(device, restore, recorder);
         return Dispatch.NONE;
+    }
+
+    private void recordBatch(CommandBuffer commands, LayerState layer, int indexType, int count) {
+        BlockRuns runs = layer.runs;
+        if (runs == null) {
+            commands.bindVertexArray(layer.arrays[0]).multiDrawElementsIndirect(GL_TRIANGLES, indexType, layer.indirect, 0L, count, 0);
+            return;
+        }
+        for (int i = 0; i < runs.size(); i++) {
+            commands.bindVertexArray(array(layer, runs.block(i)))
+                    .multiDrawElementsIndirect(GL_TRIANGLES, indexType, layer.indirect, runs.offset(i), runs.count(i), 0);
+        }
     }
 
     private void reportStorage() {
@@ -378,11 +431,12 @@ public final class NativeTerrainRenderer implements AutoCloseable {
                 + " uploadBytes=" + uploadBytes + " encodedBytes=" + encodedBytes
                 + " reusedRuns=" + reusedRuns + " reusedDraws=" + reusedDraws + " nativeDraws=" + nativeDraws
                 + " rebasedDraws=" + rebasedDraws + " earlyFlushes=" + earlyFlushes + " emptyTripwire=" + skippedTripwire
-                + " vanillaDraws=" + vanillaDraws + " submissions=" + submissions + " cullSubmissions=" + cullSubmissions);
+                + " vanillaDraws=" + vanillaDraws + " submissions=" + submissions + " cullSubmissions=" + cullSubmissions
+                + " blockSplits=" + blockSplits);
     }
 
-    private void drawDirect(int count, int program, int chunkOffset) {
-        for (int i = 0; i < count; i++) {
+    private void drawDirect(int start, int end, int program, int chunkOffset) {
+        for (int i = start; i < end; i++) {
             glProgramUniform3f(program, chunkOffset, draws.x(i), draws.y(i), draws.z(i));
             glDrawElementsBaseVertex(GL_TRIANGLES, draws.indexCount(i), GL_UNSIGNED_INT, 0L, draws.baseVertex(i));
         }
@@ -417,12 +471,12 @@ public final class NativeTerrainRenderer implements AutoCloseable {
         releaseGpu();
         if (faceView != null) LOG.info("Haikalat ordered face filtering: skipped_quads={}", skippedQuads);
         LOG.info("Haikalat terrain totals: native_draws={} vanilla_draws={} submissions={} mirror_bytes={} mode={} native_gl_draw_calls={} cull_submissions={} reused_runs={} reused_draws={} encoded_bytes={} rebased_draws={} early_flushes={} empty_tripwire={} offset_stride={}",
-                nativeDraws, vanillaDraws, submissions, uploadBytes, mode, direct ? nativeDraws : submissions, cullSubmissions,
+                nativeDraws, vanillaDraws, submissions, uploadBytes, mode, direct ? nativeDraws : submissions + blockSplits, cullSubmissions,
                 reusedRuns, reusedDraws, encodedBytes, rebasedDraws, earlyFlushes, skippedTripwire, SolidDrawBatch.OFFSET_BYTES);
         for (LayerState layer : layers) {
             if (layer == null) continue;
-            LOG.info("Haikalat terrain layer: layer={} native_draws={} vanilla_draws={} submissions={}",
-                    layer.type.resourceName(), layer.nativeDraws, layer.vanillaDraws, layer.submissions);
+            LOG.info("Haikalat terrain layer: layer={} native_draws={} vanilla_draws={} submissions={} block_splits={}",
+                    layer.type.resourceName(), layer.nativeDraws, layer.vanillaDraws, layer.submissions, layer.blockSplits);
             if (layer.shader != null) {
                 layer.shader.close();
                 layer.shader = null;
@@ -437,6 +491,7 @@ public final class NativeTerrainRenderer implements AutoCloseable {
             long start = storageDiagnostics ? System.nanoTime() : 0;
             arena.close();
             if (storageDiagnostics) {
+                LOG.info("Haikalat terrain transfers:{}", arena.transferCounters());
                 LOG.info("Haikalat terrain drained: fence_issued={} fence_complete={} teardown_ns={} index_bytes={} budget_misses={} capacity_misses={} failed_searches={} evictions={}",
                         arena.submittedThrough(), arena.completedThrough(), System.nanoTime() - start,
                         arena.indexBytes(), arena.budgetMisses(), arena.capacityMisses(), arena.failedSearches(), arena.evictions());
@@ -446,7 +501,10 @@ public final class NativeTerrainRenderer implements AutoCloseable {
         if (culling != null) { culling.close(); culling = null; }
         for (LayerState layer : layers) {
             if (layer == null) continue;
-            if (layer.vao != 0) { glDeleteVertexArrays(layer.vao); layer.vao = 0; }
+            if (layer.arrays != null) {
+                for (int vao : layer.arrays) if (vao != 0) glDeleteVertexArrays(vao);
+                layer.arrays = null;
+            }
             if (layer.cullState != null) { layer.cullState.close(); layer.cullState = null; }
             if (layer.offsets != null) { layer.offsets.close(); layer.offsets = null; }
             if (layer.indirect != null) { layer.indirect.close(); layer.indirect = null; }
@@ -550,6 +608,7 @@ public final class NativeTerrainRenderer implements AutoCloseable {
                     if (candidate != null && matches(candidate, projected, filter)) {
                         skipped = layer.skippedQuads;
                         layer.visibility.visit(budgetFrame, true);
+                        arena.replay(layer.type);
                         count = candidate.draws();
                         last = candidate.tail();
                         if (candidate.sameCamera(cameraX, cameraY, cameraZ)) {
@@ -568,6 +627,7 @@ public final class NativeTerrainRenderer implements AutoCloseable {
                         layer.visibility.visit(budgetFrame, false);
                         if (candidate != null) candidate.reset();
                         draws.reset();
+                        if (layer.runs != null) layer.runs.reset();
                         if (layer.cullState != null) culling.begin();
                         int row = start;
                         var scan = projected ? visible.scan(slotIndex, reverse) : null;
@@ -599,7 +659,7 @@ public final class NativeTerrainRenderer implements AutoCloseable {
                                 continue;
                             }
                             TerrainGeometry geometry = vbo instanceof TerrainBufferAccess access ? access.haikalatHost$geometry() : null;
-                            if (geometry == null || geometry.sorted() != reverse
+                            if (geometry == null || geometry.layer() != layer.type
                                     || faceView != null && geometry.vertices() > QuadFaces.MAX_VERTICES) {
                                 next = entry;
                                 break;
@@ -631,6 +691,7 @@ public final class NativeTerrainRenderer implements AutoCloseable {
                             }
                             draws.appendIndexed(indexCount, firstIndex, slot.offset(),
                                     origin.getX(), origin.getY(), origin.getZ(), cameraX, cameraY, cameraZ);
+                            if (layer.runs != null) layer.runs.append(slot.block());
                             if (layer.cullState != null) {
                                 culling.append(geometry.bounds(), draws.x(count), draws.y(count), draws.z(count));
                             } else if (candidate != null) {
@@ -683,6 +744,11 @@ public final class NativeTerrainRenderer implements AutoCloseable {
                         submissions++;
                         layer.nativeDraws += count;
                         layer.submissions++;
+                        if (layer.runs != null) {
+                            int splits = layer.runs.size() - 1;
+                            blockSplits += splits;
+                            layer.blockSplits += splits;
+                        }
                         if (dispatch == Dispatch.CULL) cullSubmissions++;
                         if (update == Update.REPLAY) {
                             reusedRuns++;

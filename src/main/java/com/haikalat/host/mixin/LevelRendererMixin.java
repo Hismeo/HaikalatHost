@@ -69,8 +69,10 @@ abstract class LevelRendererMixin implements ClientRenderRuntime.Access {
         return original.call(origin);
     }
 
-    @Inject(method = "setLevel", at = @At("HEAD"))
-    private void haikalatHost$world(ClientLevel level, CallbackInfo ci) { haikalatHost$runtime.changeWorld(level); }
+    @WrapMethod(method = "setLevel")
+    private void haikalatHost$world(ClientLevel level, Operation<Void> original) {
+        haikalatHost$runtime.changeWorld(level, () -> original.call(level));
+    }
 
     @Inject(method = "onResourceManagerReload", at = @At("HEAD"))
     private void haikalatHost$reload(CallbackInfo ci) { haikalatHost$runtime.reload(); }

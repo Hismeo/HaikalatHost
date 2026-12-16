@@ -12,6 +12,7 @@
     "RenderTargetMixin",
     "RenderSectionMixin",
     "VertexBufferMixin",
+    "VirtualVertexBufferMixin",
     "BufferUploaderInvoker",
     "VertexBufferIndexInvoker",
     "PostChainMixin",

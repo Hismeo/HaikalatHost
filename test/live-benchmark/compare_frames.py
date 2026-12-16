@@ -170,7 +170,7 @@ def load(folder, names, noise, details=False):
     manifest = json.loads((folder / 'manifest.json').read_text(encoding='utf8'))
     if (manifest['verify_semantics'] or manifest['jfr'] or manifest['terrain_timing']
             or manifest.get('capture_quads') or manifest.get('capture_frustum') or manifest.get('capture_layers')
-            or manifest.get('capture_faces') or manifest.get('capture_ranges')):
+            or manifest.get('capture_faces') or manifest.get('capture_ranges') or manifest.get('geometry_inventory')):
         raise ValueError('Use separate non-profiled runs for frame comparisons')
     matched = manifest.get('matched_display')
     if matched:

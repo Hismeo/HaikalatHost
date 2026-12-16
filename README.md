@@ -54,7 +54,7 @@ Minecraft 1.21.1 · NeoForge 21.1.215 至 21.1.x · Java 21 · OpenGL 4.6 · Hai
 | --- | --- |
 | `terrainFaces=true` | 仅用于 `ordered`。根据原版 BLOCK 顶点位置和当前 GL 状态筛掉可证明不可见的矩形背面，保持剩余索引顺序。 |
 | `sectionVisibility=true` | 地形路径沿用原版区段构建线程，按连续空气区间计算六面连通性。若模组修改了 `VisGraph.resolve` 可显式设为 `false`。 |
-| `terrainArenaMiB=256` | 单个世界的顶点镜像上限，可选 64–512 的整数。默认单层 96 MiB、多层 160 MiB，非法值恢复对应默认值。索引缓冲另计。仅在有显存余量且 `capacityMisses` 持续增加时试调，并检查移动时的 P99。 |
+| `terrainArenaMiB=256` | 常规配置下单个世界的顶点镜像上限，可选 64–512 的整数。默认单层 96 MiB、多层 160 MiB，非法值恢复对应默认值。索引缓冲另计。仅在有显存余量且 `capacityMisses` 持续增加时试调，并检查移动时的 P99。 |
 | `earlyTerrainFlush=true` | 在 Cutout 最后一段提交后调用一次 `glFlush`，让驱动提前处理地形。只对多层路径生效，收益取决于驱动和场景。 |
 | `sectionBudget=12` | 实验性。地形模式下每次限制普通异步重建派发，范围 1–128。减少加载尖峰，但新网格可能晚几帧出现。不会拆分已排队的上传。 |
 | `nvidiaSyncDebug=true` | 单独选择。在 NVIDIA 的普通 GL 上下文中开启同步调试消息投递，可能改变驱动提交时机。影响当前上下文的调试回调，卸载地形时恢复。不会改驱动设置。 |
@@ -73,7 +73,14 @@ Minecraft 1.21.1 · NeoForge 21.1.215 至 21.1.x · Java 21 · OpenGL 4.6 · Hai
 
 检测到 ImmediatelyFast 时停用 `itemStream`、`cubeBatch`、`particleBatch` 和 `immediateSort`。这些选项只用于保留原版顶点布局和写入合同的客户端。
 
-地形保留原有 VBO，**额外**使用 96 MiB（单层）或 160 MiB（多层）顶点镜像，两个 `ordered` 模式另用 16 MiB 动态索引（`terrainFaces` 使用 32 MiB 加 192 KiB 顺序前缀），另有共享索引及小型命令缓冲。检测到 Sodium、Embeddium、Rubidium、Iris、Oculus 或 VulkanMod 时让出全部渲染钩子。未知 shader、附件、网格或没有足够镜像空间时允许原版执行。不会拦截任意第三方 raw GL。
+常规地形路径保留原有 VBO，**额外**使用 96 MiB（单层）或 160 MiB（多层）顶点镜像，两个 `ordered` 模式另用 16 MiB 动态索引（`terrainFaces` 使用 32 MiB 加 192 KiB 顺序前缀），另有共享索引及小型命令缓冲。检测到 Sodium、Embeddium、Rubidium、Iris、Oculus 或 VulkanMod 时让出全部渲染钩子。未知 shader、附件、网格或没有足够镜像空间时允许原版执行。不会拦截任意第三方 raw GL。
+
+### 可选的地形存储实验
+
+下列选项沿用 `-Dhaikalathost.` 前缀，默认和 `optimized` 都不会启用。需要原始 VBO 名称的模组可能无法识别共享存储，建议只在独立测试实例启用。
+
+- 同时设置 `experimental.virtualBuffers=true` 和 `experimental.directUpload=true` 可让受支持的 Solid 网格直接写入共享顶点池。多层模式再加 `experimental.virtualOpaque=true` 可覆盖两种 Cutout。透明层保留原版排序和私有存储。
+- `experimental.unifiedArena=true` 开启按层预算。此时 `terrainArenaMiB` 为初始容量，`experimental.arenaMaxMiB` 默认为初始容量，显式提高后才按需增长。`experimental.arenaBlockMiB` 指定增长块大小，默认 64 MiB。`experimental.arenaAffinity=relocate` 允许为减少跨块绘制而搬迁已有范围。容量只统计顶点池。
 
 ## 构建与开发
 

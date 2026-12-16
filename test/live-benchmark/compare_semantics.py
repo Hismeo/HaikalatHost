@@ -50,7 +50,8 @@ def check_reference(baseline, candidate):
             raise ValueError(f'Not a semantic run: {case}')
         state = {k: manifest.get(k) for k in ('minecraft', 'neoforge', 'compile_mc_sha256', 'world_sha256',
                                               'options', 'fixture', 'hidden', 'resort', 'shared_vbo', 'camera_step',
-                                              'step_distance', 'yaw', 'pitch', 'tripwire', 'relink', 'post_boundary')}
+                                              'step_distance', 'yaw', 'pitch', 'tripwire', 'relink', 'post_boundary',
+                                              'rejected_close')}
         # Independent probe builds have different ZIP timestamps. Compare the actual
         # installed bytecode and configuration, not just the requested command line.
         expected = {'hostperf.jar': manifest['hostperf_sha256']}
@@ -299,6 +300,9 @@ def check_resort(baseline, candidate):
 
 def check_shared_vbo(baseline, candidate):
     def counts(case):
+        if json.loads((case.parent / 'manifest.json').read_text(encoding='utf8')).get('rejected_close'):
+            if tuple(re.findall(r'HOSTPERF REJECTED_CLOSE (\S+)', console(case))) != CHECKPOINTS:
+                raise ValueError(f'Incomplete rejected-close check in {case}')
         with (case / 'shared-geometry.csv').open(encoding='utf8', newline='') as source:
             rows = list(csv.DictReader(source))
         if tuple(row['checkpoint'] for row in rows) != CHECKPOINTS or any(
@@ -311,6 +315,35 @@ def check_shared_vbo(baseline, candidate):
     if reference != counts(candidate):
         raise ValueError('The external caller saw different Solid VBOs or submitted different amounts of geometry')
     print('Shared Solid VBO: 8 external draws and 28 linked uniform checks per client')
+
+
+def check_virtual_storage(baseline, candidate):
+    def read(case):
+        with (case / 'solid-storage.csv').open(encoding='utf8', newline='') as source:
+            rows = list(csv.DictReader(source))
+        if tuple(r['checkpoint'] for r in rows) != CHECKPOINTS:
+            raise ValueError(f'Missing storage observations in {case}')
+        return rows
+
+    ref, actual = read(baseline), read(candidate)
+    for a, b in zip(ref, actual):
+        private = int(b['private_bytes'])
+        shared = int(b['shared_bytes'])
+        if (int(a['virtual_sections']) or int(a['shared_bytes']) or int(a['arena_bytes'])
+                or a['sections'] != b['sections'] or not 0 < int(b['virtual_sections']) <= int(b['sections'])
+                or not 0 < shared <= int(b['arena_bytes']) or private < 0 or private + shared != int(a['private_bytes'])):
+            raise ValueError(f'Visible Solid storage mismatch: {a}, {b}')
+        print(f"{b['checkpoint']}: {b['virtual_sections']}/{b['sections']} virtual, {shared:,} fewer private bytes")
+    if not any(r['external_virtual'] == 'true' for r in actual):
+        raise ValueError('External draw never used a virtual Solid buffer')
+    transfers = re.findall(r'Haikalat terrain transfers: ([^\r\n]+)', console(candidate))
+    if len(transfers) < 2:
+        raise ValueError('Expected transfer totals for both worlds')
+    for line in transfers:
+        stats = {k: int(v) for k, v in re.findall(r'(\w+)=(\d+)', line)}
+        if (stats['directBytes'] <= 0 or stats['directRetiredBytes'] != stats['directBytes']
+                or stats['directLiveBytes'] or stats['directPendingBytes']):
+            raise ValueError(f'Unbalanced virtual storage after world close: {stats}')
 
 
 def check_post_boundary(baseline, candidate):
@@ -378,6 +411,7 @@ def main():
     parser.add_argument('--tripwire', action='store_true', help='Require identical empty, nonempty, reload and world switch Tripwire counts')
     parser.add_argument('--empty-tripwire', action='store_true', help='Also require the native empty Tripwire fast path')
     parser.add_argument('--shared-vbo', action='store_true', help='Require identical external Solid draws and changing uniforms')
+    parser.add_argument('--virtual-storage', action='store_true', help='Check private allocations, VAO redirection and retirement')
     parser.add_argument('--relink', action='store_true', help='Verify fallback on a same-name link and recovery on reload')
     parser.add_argument('--post-boundary', action='store_true', help='Check both event and standalone blur routing and pixels')
     parser.add_argument('--post-translated', action='append', default=[])
@@ -403,6 +437,12 @@ def main():
         check_resort(args.baseline, args.candidate)
     if args.tripwire or args.empty_tripwire:
         check_tripwire(args.baseline, args.candidate, args.empty_tripwire)
+    if args.virtual_storage:
+        if not (args.shared_vbo and args.require_reference and args.exact_all):
+            parser.error('--virtual-storage requires --shared-vbo --require-reference --exact-all')
+        check_virtual_storage(args.baseline, args.candidate)
+        if not args.drained and args.section_budget is None:
+            check_retirement(args.candidate, None)
     if args.shared_vbo:
         check_shared_vbo(args.baseline, args.candidate)
     if args.ordered_faces:

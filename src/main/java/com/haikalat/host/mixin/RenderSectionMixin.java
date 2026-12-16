@@ -3,6 +3,7 @@ package com.haikalat.host.mixin;
 import com.haikalat.host.frontend.blaze3d.TerrainBufferAccess;
 import com.haikalat.host.frontend.scene.SectionAccess;
 import com.haikalat.host.integration.HostOptions;
+import com.haikalat.host.renderer.terrain.TerrainLayer;
 import com.mojang.blaze3d.vertex.VertexBuffer;
 import net.minecraft.client.renderer.RenderType;
 import net.minecraft.client.renderer.chunk.SectionRenderDispatcher;
@@ -72,14 +73,14 @@ abstract class RenderSectionMixin implements SectionAccess {
     }
 
     @Inject(method = "<init>", at = @At("RETURN"))
-    private void haikalatHost$trackTerrain(CallbackInfo ci) {
+    private void haikalatHost$trackTerrain(SectionRenderDispatcher dispatcher, int index, int x, int y, int z, CallbackInfo ci) {
         if (HostOptions.terrainEnabled() && ((Object) this).getClass() == SectionRenderDispatcher.RenderSection.class) {
-            haikalatHost$track(RenderType.solid());
+            haikalatHost$track(TerrainLayer.SOLID, dispatcher);
             if (HostOptions.TERRAIN.cutouts()) {
-                haikalatHost$track(RenderType.cutoutMipped());
-                haikalatHost$track(RenderType.cutout());
+                haikalatHost$track(TerrainLayer.CUTOUT_MIPPED, dispatcher);
+                haikalatHost$track(TerrainLayer.CUTOUT, dispatcher);
             }
-            if (HostOptions.TERRAIN.translucent()) haikalatHost$track(RenderType.translucent());
+            if (HostOptions.TERRAIN.translucent()) haikalatHost$track(TerrainLayer.TRANSLUCENT, dispatcher);
         }
     }
 
@@ -100,10 +101,14 @@ abstract class RenderSectionMixin implements SectionAccess {
     }
 
     @Unique
-    private void haikalatHost$track(RenderType layer) {
-        VertexBuffer buffer = getBuffer(layer);
+    private void haikalatHost$track(TerrainLayer layer, SectionRenderDispatcher dispatcher) {
+        VertexBuffer buffer = getBuffer(layer.type());
         if (buffer instanceof TerrainBufferAccess access && buffer.getClass() == VertexBuffer.class) {
-            access.haikalatHost$trackTerrainGeometry(layer == RenderType.translucent());
+            access.haikalatHost$trackTerrainGeometry(layer);
+            if (HostOptions.DIRECT_UPLOAD && !layer.sorted() && (layer == TerrainLayer.SOLID || HostOptions.VIRTUAL_OPAQUE)
+                    && buffer instanceof TerrainBufferAccess.Virtual virtual) {
+                virtual.haikalatHost$ownOpaque(dispatcher);
+            }
         }
     }
 
@@ -111,7 +116,7 @@ abstract class RenderSectionMixin implements SectionAccess {
     private void haikalatHost$retire(RenderType layer) {
         if (getBuffer(layer) instanceof TerrainBufferAccess access) {
             var geometry = access.haikalatHost$geometry();
-            if (geometry != null) geometry.invalidate();
+            if (geometry != null) geometry.resetSection();
         }
     }
 }

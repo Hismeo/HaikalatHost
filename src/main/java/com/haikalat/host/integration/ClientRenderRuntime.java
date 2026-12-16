@@ -2,6 +2,7 @@ package com.haikalat.host.integration;
 
 import com.haikalat.host.frontend.scene.SectionAdmission;
 import com.haikalat.host.renderer.terrain.NativeTerrainRenderer;
+import com.haikalat.host.renderer.terrain.TerrainGeometry;
 import com.haikalat.host.renderer.terrain.TerrainLayer;
 import com.haikalat.host.resource.BorrowedTarget;
 import com.haikalat.host.runtime.FrameCoordinator;
@@ -15,6 +16,7 @@ import net.minecraft.client.renderer.chunk.SectionRenderDispatcher;
 import net.minecraft.client.renderer.chunk.SectionRenderDispatcher.RenderSection;
 import org.joml.Matrix4fc;
 
+import java.nio.ByteBuffer;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.function.BooleanSupplier;
@@ -50,6 +52,13 @@ public final class ClientRenderRuntime {
 
     public boolean sectionsReady() { return admission == null || !admission.hasDeferred(); }
 
+    /** Uploads before the first admitted view, in callbacks or in a stale view stay with Blaze3D. */
+    public boolean tryDirectUpload(TerrainGeometry geometry, ByteBuffer bytes, TerrainGeometry.VertexBinding binding) {
+        return HostOptions.DIRECT_UPLOAD && (geometry.layer() == TerrainLayer.SOLID || HostOptions.VIRTUAL_OPAQUE)
+                && terrain != null && frames.canOwnStage() && frames.mainTarget() != null
+                && terrainWorldGeneration == frames.frameWorldGeneration() && terrain.tryDirectUpload(geometry, bytes, binding);
+    }
+
     public ObjectListIterator<RenderSection> terrainIterator(Minecraft game, RenderType type,
                                                             ObjectListIterator<RenderSection> original,
                                                             double x, double y, double z) {
@@ -59,7 +68,7 @@ public final class ClientRenderRuntime {
         if (terrain == null) {
             terrain = new NativeTerrainRenderer(frames, HostOptions.TERRAIN, HostOptions.TERRAIN_STATS,
                     HostOptions.EARLY_TERRAIN_FLUSH, HostOptions.NVIDIA_SYNC_DEBUG, HostOptions.TERRAIN_FACES,
-                    HostOptions.TERRAIN_ARENA_BYTES);
+                    HostOptions.ARENA, HostOptions.DIRECT_UPLOAD);
         }
         return terrain.wrap(game, layer, original, x, y, z);
     }
@@ -120,10 +129,21 @@ public final class ClientRenderRuntime {
         return frames.translatedPass(prepare, issue);
     }
 
-    public void changeWorld(Object level) {
-        if (frames.changeWorld(level)) {
-            targetLease = null;
+    public void changeWorld(Object level, Runnable install) {
+        if (!frames.changeWorld(level)) {
+            install.run();
+            return;
+        }
+        targetLease = null;
+        if (!HostOptions.DIRECT_UPLOAD || terrain == null) {
             closeTerrain();
+            install.run();
+            return;
+        }
+        // Revoke old commands immediately. Vanilla releases the old ViewArea during setLevel.
+        // Keep its VAOs readable until then and only materialize any survivors, even on failure.
+        try (var previous = detachTerrain()) {
+            frames.external(install);
         }
     }
 
@@ -133,13 +153,18 @@ public final class ClientRenderRuntime {
     }
 
     private void closeTerrain() {
+        var previous = detachTerrain();
+        if (previous != null) previous.close();
+    }
+
+    private NativeTerrainRenderer detachTerrain() {
         if (admission != null && HostOptions.TERRAIN_STATS) {
             LogUtils.getLogger().info("Haikalat section admission: {}", admission.summary());
         }
         admission = null;
         var previous = terrain;
         terrain = null;
-        if (previous != null) previous.close();
+        return previous;
     }
 
     public void close() {

@@ -8,15 +8,22 @@ import com.mojang.blaze3d.vertex.VertexFormatElement;
 import java.nio.ByteBuffer;
 import java.nio.ByteOrder;
 
-/** Stable identity attached to one logical terrain VBO. It never owns the original buffer. */
+/** Stable identity attached to one logical terrain VBO. The original GL name remains vanilla's. */
 public final class TerrainGeometry {
+    /** Implemented by the frontend. Both operations run on the GL owner, with byte offsets. */
+    public interface VertexBinding {
+        void bind(int arenaBuffer, long byteOffset);
+        void materialize(int arenaBuffer, long byteOffset, int byteLength);
+    }
+
     static final int MAX_VERTICES = 262_144;
     static final int STRIDE = 32;
     private final boolean captureBounds, sorted, captureFaces;
+    private final TerrainLayer layer;
 
     private long revision, indexRevision;
     private int prospectiveVertices;
-    private boolean prospectiveResort;
+    private boolean prospectiveResort, external;
     private int source, indexSource;
     private int vertices;
     private Bounds bounds;
@@ -29,14 +36,25 @@ public final class TerrainGeometry {
     }
 
     public TerrainGeometry(boolean captureBounds, boolean sorted, boolean captureFaces) {
-        this.captureBounds = captureBounds;
-        this.sorted = sorted;
+        this(captureBounds, sorted, captureFaces, false);
+    }
+
+    public TerrainGeometry(boolean captureBounds, boolean sorted, boolean captureFaces, boolean solid) {
+        this(captureBounds, sorted ? TerrainLayer.TRANSLUCENT : solid ? TerrainLayer.SOLID : TerrainLayer.CUTOUT, captureFaces);
+    }
+
+    public TerrainGeometry(boolean captureBounds, TerrainLayer layer, boolean captureFaces) {
+        this.layer = layer;
+        this.sorted = layer.sorted();
+        this.captureBounds = captureBounds && !sorted;
         this.captureFaces = captureFaces && !sorted;
     }
 
     public void beginUpload(MeshData mesh) {
-        invalidate();
-        if (mesh == null || mesh.getClass() != MeshData.class) return;
+        // An exception or an unsupported mesh may leave the previous VAO in use.
+        // Revoke cached draws now, but keep its backing until the VAO actually changes.
+        revoke();
+        if (external || mesh == null || mesh.getClass() != MeshData.class) return;
         MeshData.DrawState draw = mesh.drawState();
         int count = draw.vertexCount();
         if (draw.format() != DefaultVertexFormat.BLOCK || draw.mode() != VertexFormat.Mode.QUADS
@@ -56,12 +74,37 @@ public final class TerrainGeometry {
         }
     }
 
+    boolean acceptsDirect(ByteBuffer data) {
+        return !sorted && !external && prospectiveVertices > 0 && data.isDirect()
+                && data.remaining() == prospectiveVertices * STRIDE;
+    }
+
+    /** The old range is still authoritative during allocation and upload of the replacement. */
+    void bind(TerrainRanges.Slot replacement, int arenaBuffer, VertexBinding binding) {
+        if (external || sorted) throw new IllegalStateException("Cannot bind external or sorted geometry");
+        replacement.bind(this, arenaBuffer, binding);
+        if (slot != null) slot.retire();
+        slot = replacement;
+    }
+
+    /** Called after vanilla has successfully replaced the original storage and restored its VAO. */
+    public void uploadedDedicated() {
+        if (slot != null) slot.retire();
+    }
+
+    public boolean virtual() {
+        return slot != null && slot.virtual();
+    }
+
     public void finishUpload(int source, int indexSource) {
-        if (source > 0 && prospectiveVertices != 0 && (sorted ? indexSource > 0 : indexSource == 0)) {
+        if (source > 0 && prospectiveVertices != 0 && (sorted ? indexSource > 0 : indexSource == 0)
+                && (slot == null || slot.revision() == revision)) {
+            // Retain the name, never expose it as a source until a pressure migration has restored its data.
             this.source = source;
             this.indexSource = indexSource;
             vertices = prospectiveVertices;
         } else {
+            if (virtual()) slot.materialize();
             bounds = null;
             faces = null;
         }
@@ -100,19 +143,48 @@ public final class TerrainGeometry {
         prospectiveResort = false;
     }
 
-    public void invalidate() {
+    private void revoke() {
         invalidateIndices();
-        if (slot != null) slot.retire();
+        if (virtual()) slot.forgetDraws();
+        else if (slot != null) slot.retire();
         revision++;
         source = vertices = prospectiveVertices = 0;
         bounds = null;
         faces = null;
     }
 
+    /** A repurposed section may still have a readable vanilla VBO. Keep its only store
+     * until replacement, close, explicit access or pressure actually requires migration. */
+    public void resetSection() {
+        revoke();
+        if (virtual()) slot.markReset();
+    }
+
+    /** An independent opaque EBO or world teardown can leave the VBO drawable. */
+    public void invalidate() {
+        revoke();
+        if (virtual()) slot.materialize();
+    }
+
+    /** A native name can be retained and mutated indefinitely by an external caller. */
+    public void expose() {
+        invalidate();
+        external = true;
+    }
+
+    /** Vanilla deletes its own objects. No private copy is needed on this path. */
+    public void close() {
+        revoke();
+        uploadedDedicated();
+        external = true;
+    }
+
     long revision() { return revision; }
     long indexRevision() { return indexRevision; }
+    public TerrainLayer layer() { return layer; }
+    boolean solid() { return layer == TerrainLayer.SOLID; }
     boolean sorted() { return sorted; }
-    int source() { return source; }
+    int source() { return virtual() ? 0 : source; }
     int indexSource() { return indexSource; }
     int vertices() { return vertices; }
     int indexCount() { return vertices / 4 * 6; }

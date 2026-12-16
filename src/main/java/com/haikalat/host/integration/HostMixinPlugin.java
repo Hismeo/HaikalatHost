@@ -33,6 +33,10 @@ public final class HostMixinPlugin implements IMixinConfigPlugin {
             return;
         }
         terrain = HostOptions.TERRAIN_REQUESTED;
+        if (terrain && HostOptions.DIRECT_UPLOAD) {
+            LogUtils.getLogger().info("Haikalat experimental direct upload enabled for stock {} section buffers",
+                    HostOptions.VIRTUAL_OPAQUE ? "Solid, Cutout Mipped and Cutout" : "Solid");
+        }
         post = HostOptions.POST_GRAPH;
         itemQuads = HostOptions.ITEM_QUADS;
         modelParts = HostOptions.MODEL_PARTS;
@@ -55,6 +59,7 @@ public final class HostMixinPlugin implements IMixinConfigPlugin {
         return switch (mixinClass.substring(mixinClass.lastIndexOf('.') + 1)) {
             case "LevelRendererMixin", "RenderStageMixin", "RenderTargetMixin" -> terrain || post;
             case "RenderSectionMixin", "VertexBufferMixin" -> terrain;
+            case "VirtualVertexBufferMixin" -> terrain && HostOptions.DIRECT_UPLOAD;
             case "SectionAdmissionMixin" -> terrain && HostOptions.SECTION_BUDGET > 0;
             case "VisGraphMixin" -> terrain && HostOptions.SECTION_VISIBILITY;
             case "BufferUploaderInvoker", "VertexBufferIndexInvoker", "PostChainMixin", "PostPassMixin" -> post;

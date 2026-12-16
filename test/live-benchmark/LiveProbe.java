@@ -242,6 +242,7 @@ public final class LiveProbe {
                 setCamera(game, YAW);
                 validate(game, window);
                 RendererEvidence.verify(info);
+                if (VertexInventory.TRAVEL) VertexInventory.capture(game, "start");
                 startPhase();
                 if (traversal != null) traversal.start();
                 return;
@@ -536,6 +537,7 @@ public final class LiveProbe {
         int error = GL11C.glGetError();
         require(error == GL11C.GL_NO_ERROR, "GL error before sampling: 0x" + Integer.toHexString(error));
         System.out.println("HOSTPERF START " + PHASES[phase]);
+        if (terrain != null && traversal != null) SectionTimings.start();
         threadStart = threads.getCurrentThreadCpuTime();
         allocatedStart = allocated();
         phaseStart = previousSwap = nextCheck = System.nanoTime();
@@ -555,6 +557,7 @@ public final class LiveProbe {
         }
         long cpuEnd = threads.getCurrentThreadCpuTime(), allocatedEnd = allocated();
         info.setProperty(key + ".end_epoch_ms", Long.toString(System.currentTimeMillis()));
+        if (terrain != null && traversal != null) SectionTimings.stop(info);
         info.setProperty(key + ".elapsed_ns", Long.toString(now - phaseStart));
         info.setProperty(key + ".thread_cpu_ns", Long.toString(threadStart < 0 ? -1 : cpuEnd - threadStart));
         info.setProperty(key + ".thread_allocated_bytes", Long.toString(allocatedStart < 0 ? -1 : allocatedEnd - allocatedStart));

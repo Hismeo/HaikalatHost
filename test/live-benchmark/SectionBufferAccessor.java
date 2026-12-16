@@ -8,4 +8,10 @@ import org.spongepowered.asm.mixin.gen.Accessor;
 public interface SectionBufferAccessor {
     @Accessor("indexCount")
     int hostperf$indexCount();
+
+    @Accessor("vertexBufferId")
+    int hostperf$privateBuffer();
+
+    @Accessor("arrayObjectId")
+    int hostperf$vao();
 }
