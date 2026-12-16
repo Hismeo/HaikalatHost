@@ -2,6 +2,7 @@ package com.haikalat.host.mixin;
 
 import com.haikalat.host.frontend.blaze3d.LinkedShaderStages;
 import com.haikalat.host.integration.HostOptions;
+import com.haikalat.host.resource.ProgramGeneration;
 import com.llamalad7.mixinextras.injector.ModifyExpressionValue;
 import com.llamalad7.mixinextras.injector.wrapoperation.Operation;
 import com.llamalad7.mixinextras.injector.wrapoperation.WrapOperation;
@@ -39,6 +40,7 @@ abstract class ShaderInstanceMixin {
             at = @At("RETURN"))
     private void haikalatHost$linked(ResourceProvider resources, ResourceLocation name, VertexFormat format, CallbackInfo ci) {
         haikalatHost$stockSamplers = ((Object) this).getClass() == ShaderInstance.class
+                && ProgramGeneration.originalLink(this)
                 && !samplerLocations.isEmpty() && samplerNames.size() == samplerLocations.size()
                 && LinkedShaderStages.stockSamplers(resources, name);
         if (HostOptions.DIAGNOSTICS && !samplerLocations.isEmpty()) {
@@ -54,7 +56,8 @@ abstract class ShaderInstanceMixin {
             slice = @Slice(to = @At(value = "INVOKE", target =
                     "Lcom/mojang/blaze3d/systems/RenderSystem;getShaderTexture(I)I")), allow = 1)
     private int haikalatHost$defaultSamplers(int limit, @Local(ordinal = 0) int slot) {
-        if (!haikalatHost$stockSamplers || slot != 0 || limit != haikalatHost$keys.length) return limit;
+        if (!haikalatHost$stockSamplers || slot != 0 || limit != haikalatHost$keys.length
+                || !ProgramGeneration.originalLink(this)) return limit;
         for (int i = 0; i < limit; i++) setSampler(haikalatHost$keys[i], RenderSystem.getShaderTexture(i));
         return 0;
     }
@@ -65,7 +68,8 @@ abstract class ShaderInstanceMixin {
                                              @Local(ordinal = 1) int slot) {
         // updateLocations removes missing names and stores active locations in that same order.
         // apply still uploads every texture unit and resolves its current texture on every call.
-        if (haikalatHost$stockSamplers && program == programId && samplerNames.size() == samplerLocations.size()
+        if (haikalatHost$stockSamplers && ProgramGeneration.originalLink(this)
+                && program == programId && samplerNames.size() == samplerLocations.size()
                 && samplerNames.get(slot) == name) return samplerLocations.get(slot);
         return original.call(program, name);
     }

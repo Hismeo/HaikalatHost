@@ -63,6 +63,7 @@ public final class HostMixinPlugin implements IMixinConfigPlugin {
             case "ParticleBatchMixin", "ParticleBufferMixin" -> particleBatch;
             case "ImmediateBatchMixin", "ImmediateMeshMixin" -> immediateSort;
             case "LevelSkyColorMixin", "FogColorMixin" -> sceneColors;
+            case "LinkedProgramMixin", "ProgramManagerMixin" -> terrain || post || linkedSamplers;
             case "ShaderInstanceMixin" -> linkedSamplers;
             default -> throw new IllegalArgumentException("Unclassified Haikalat mixin " + mixinClass);
         };

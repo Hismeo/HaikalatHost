@@ -3,6 +3,7 @@ package com.haikalat.host.renderer.terrain;
 import com.haikalat.host.frontend.blaze3d.TerrainBufferAccess;
 import com.haikalat.host.frontend.scene.SectionAccess;
 import com.haikalat.host.resource.BorrowedTarget;
+import com.haikalat.host.resource.ProgramGeneration;
 import com.haikalat.host.renderer.terrain.SolidFrustumCulling.Dispatch;
 import com.haikalat.host.runtime.NativeView;
 import com.kaleblangley.haikalat.backend.GlCapabilityContract;
@@ -123,7 +124,7 @@ public final class NativeTerrainRenderer implements AutoCloseable {
         BorrowedTarget target = layer.target(game, frames);
         if (target == null || !target.isCurrent()) return false;
         ShaderInstance original = RenderSystem.getShader();
-        if (original == null || original != layer.type.shader()) return false;
+        if (original == null || original != layer.type.shader() || !ProgramGeneration.originalLink(original)) return false;
         if (device == null) {
             var capabilities = GlCapabilityContract.inspectCurrent();
             if (!capabilities.meetsRequirements()) {
@@ -463,7 +464,7 @@ public final class NativeTerrainRenderer implements AutoCloseable {
         private final ObjectListIterator<RenderSection> original;
         private final double cameraX, cameraY, cameraZ;
         private RenderSection next;
-        private boolean started, useNative;
+        private boolean started, useNative, yielded;
 
         Cursor(Minecraft game, LayerState layer, ObjectListIterator<RenderSection> original, double x, double y, double z) {
             this.game = game;
@@ -496,15 +497,20 @@ public final class NativeTerrainRenderer implements AutoCloseable {
         private boolean hasSection() {
             if (next != null) return true;
             ResidentRun<VertexBuffer> candidate = null;
-            if (!started) {
-                started = true;
-                try {
+            try {
+                if (!started) {
+                    started = true;
                     useNative = prepare(game, layer);
                     if (useNative) candidate = layer.resident;
                     if (candidate != null && !hasOriginal()) candidate.reset();
-                } catch (RuntimeException failure) {
-                    failedBeforeIssue(failure);
+                } else if (yielded && useNative) {
+                    // Another VBO ran through the real loop. Revalidate before accessing mirrors again.
+                    yielded = false;
+                    if (!hasOriginal() || !canSubmit() || glGetBoolean(GL_TRANSFORM_FEEDBACK_ACTIVE)) useNative = false;
                 }
+            } catch (RuntimeException failure) {
+                useNative = false;
+                failedBeforeIssue(failure);
             }
             while (useNative && hasOriginal()) {
                 int start = original.nextIndex();
@@ -698,9 +704,13 @@ public final class NativeTerrainRenderer implements AutoCloseable {
         }
 
         private boolean canSubmit() {
-            if (!frames.canOwnStage() || glGetInteger(GL_CURRENT_PROGRAM) != layer.shader.original().getId()) return false;
+            if (disabled || !frames.canOwnStage() || !dispatch.matchesCurrentDispatch()
+                    || layer.shader == null || layer.original != RenderSystem.getShader() || layer.original != layer.type.shader()
+                    || !ProgramGeneration.originalLink(layer.original)
+                    || glGetInteger(GL_CURRENT_PROGRAM) != layer.original.getId()) return false;
             var target = layer.target;
-            return target.isCurrent() && glGetInteger(GL_DRAW_FRAMEBUFFER_BINDING) == target.framebuffer();
+            return target != null && target.isCurrent() && target == layer.target(game, frames)
+                    && glGetInteger(GL_DRAW_FRAMEBUFFER_BINDING) == target.framebuffer();
         }
 
         private RenderSection takeSection() {
@@ -709,6 +719,7 @@ public final class NativeTerrainRenderer implements AutoCloseable {
             if (next != null) {
                 entry = next;
                 next = null;
+                yielded = true;
             } else {
                 entry = takeOriginal();
             }

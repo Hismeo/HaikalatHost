@@ -30,6 +30,8 @@
     "ImmediateMeshMixin",
     "LevelSkyColorMixin",
     "FogColorMixin",
+    "LinkedProgramMixin",
+    "ProgramManagerMixin",
     "ShaderInstanceMixin"
   ],
   "injectors": {
