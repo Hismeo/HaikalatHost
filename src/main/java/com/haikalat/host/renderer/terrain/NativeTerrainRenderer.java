@@ -42,8 +42,6 @@ public final class NativeTerrainRenderer implements AutoCloseable {
     private static final int RUN_LIMIT = 4096;
     // At high view distances most rows do not contribute a draw to the current layer.
     private static final int VISIBLE_LIMIT = 4 * RUN_LIMIT;
-    private static final int SOLID_ARENA_BYTES = 96 << 20;
-    private static final int OPAQUE_ARENA_BYTES = 160 << 20;
     private static final Class<?> STOCK_ITERATOR = new ObjectArrayList<>().listIterator(0).getClass();
 
     private final NativeView frames;
@@ -70,7 +68,7 @@ public final class NativeTerrainRenderer implements AutoCloseable {
     private long nextStorageReport;
 
     public NativeTerrainRenderer(NativeView frames, TerrainMode mode, boolean storageDiagnostics, boolean earlyFlush,
-                                 boolean nvidiaSyncDebug, boolean terrainFaces) {
+                                 boolean nvidiaSyncDebug, boolean terrainFaces, int arenaBytes) {
         this.frames = frames;
         direct = mode == TerrainMode.SOLID_DIRECT;
         useCuller = mode.cull();
@@ -79,7 +77,7 @@ public final class NativeTerrainRenderer implements AutoCloseable {
         this.earlyFlush = earlyFlush && mode.cutouts();
         this.nvidiaSyncDebug = nvidiaSyncDebug;
         this.faceView = terrainFaces && mode == TerrainMode.ORDERED ? new FaceView() : null;
-        arenaBytes = mode.cutouts() ? OPAQUE_ARENA_BYTES : SOLID_ARENA_BYTES;
+        this.arenaBytes = arenaBytes;
         for (var layer : TerrainLayer.values()) {
             if (TerrainLayer.select(layer.type(), mode) != null) layers[layer.ordinal()] = new LayerState(layer);
         }

@@ -30,6 +30,8 @@ public final class HostOptions {
     public static final boolean DIAGNOSTICS = Boolean.getBoolean("haikalathost.diagnostics");
     public static final boolean TERRAIN_STATS = Boolean.getBoolean("haikalathost.terrainStats");
     public static final int SECTION_BUDGET = sectionBudget(System.getProperty("haikalathost.sectionBudget", "0"));
+    public static final int TERRAIN_ARENA_BYTES = terrainArenaBytes(
+            TERRAIN, System.getProperty("haikalathost.terrainArenaMiB"));
 
     private HostOptions() {}
 
@@ -52,6 +54,18 @@ public final class HostOptions {
             return limit >= 1 && limit <= 128 ? limit : 0;
         } catch (NumberFormatException invalid) {
             return 0;
+        }
+    }
+
+    /** One fixed vertex mirror per world. Never grow it on the rendering thread under pressure. */
+    static int terrainArenaBytes(TerrainMode mode, String value) {
+        int fallback = mode.cutouts() ? 160 : 96;
+        if (value == null) return fallback << 20;
+        try {
+            int mib = Integer.parseInt(value);
+            return (mib >= 64 && mib <= 512 ? mib : fallback) << 20;
+        } catch (NumberFormatException invalid) {
+            return fallback << 20;
         }
     }
 

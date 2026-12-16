@@ -58,7 +58,8 @@ public final class ClientRenderRuntime {
         if (layer == null) return original;
         if (terrain == null) {
             terrain = new NativeTerrainRenderer(frames, HostOptions.TERRAIN, HostOptions.TERRAIN_STATS,
-                    HostOptions.EARLY_TERRAIN_FLUSH, HostOptions.NVIDIA_SYNC_DEBUG, HostOptions.TERRAIN_FACES);
+                    HostOptions.EARLY_TERRAIN_FLUSH, HostOptions.NVIDIA_SYNC_DEBUG, HostOptions.TERRAIN_FACES,
+                    HostOptions.TERRAIN_ARENA_BYTES);
         }
         return terrain.wrap(game, layer, original, x, y, z);
     }
