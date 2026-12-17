@@ -7,9 +7,7 @@ modId="${mod_id}"
 version="${mod_version}"
 displayName="${mod_name}"
 description='''
-Client-side terrain rendering for Minecraft 1.21.1 and OpenGL 4.6.
-Add -Dhaikalathost.optimized=true to your launcher's JVM arguments to enable rendering.
-Rendering hooks stay off by default and when another renderer owns the scene.
+Development scaffold for Minecraft 1.21.1. No rendering hooks are installed.
 '''
 
 [[dependencies.${mod_id}]]

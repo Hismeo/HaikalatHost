@@ -1,24 +1,27 @@
+# Active entries must match the Core types referenced by Host bytecode.
+# The empty NeoForge entry currently references no Core types.
+# Reference from remake 1625481, enable individual entries as they are used.
 # Host's audited v0.29.2 surface, including types inferred from return values and lambdas.
 # Matches learnopengl/docs/architecture/public-api/ at a86a5bce524dba2d5c9d5596f0bdacba0bc14933.
-advanced com.kaleblangley.haikalat.backend.GlCapabilityContract
-advanced com.kaleblangley.haikalat.backend.RenderFormat
-advanced com.kaleblangley.haikalat.backend.buffer.BufferUploadTarget
-advanced com.kaleblangley.haikalat.backend.buffer.GlBuffer
-advanced com.kaleblangley.haikalat.backend.state.HostGlState
-advanced com.kaleblangley.haikalat.backend.sync.GpuFence
-advanced com.kaleblangley.haikalat.core.command.CommandBuffer
-advanced com.kaleblangley.haikalat.core.device.ExecutionModel
-advanced com.kaleblangley.haikalat.core.device.GlRenderDevice
-advanced com.kaleblangley.haikalat.core.device.RenderDevice
-advanced com.kaleblangley.haikalat.core.graph.HostPassPipeline
-advanced com.kaleblangley.haikalat.core.graph.PassResources
-advanced com.kaleblangley.haikalat.core.graph.RenderGraph
-stable com.kaleblangley.haikalat.core.presentation.ExternalAttachment
-stable com.kaleblangley.haikalat.core.presentation.PresentationResult
-stable com.kaleblangley.haikalat.core.presentation.PresentationTarget
-advanced com.kaleblangley.haikalat.gpu.memory.BufferArena
-advanced com.kaleblangley.haikalat.gpu.resource.ResourceRetirementQueue
-advanced com.kaleblangley.haikalat.gpu.transfer.UploadBudget
-advanced com.kaleblangley.haikalat.graph.compiler.PassDependencyCompiler
-advanced com.kaleblangley.haikalat.render3d.geometry.GpuIndexedDrawCuller
-advanced com.kaleblangley.haikalat.rendering.geometry.IndexedDraw
+# advanced com.kaleblangley.haikalat.backend.GlCapabilityContract
+# advanced com.kaleblangley.haikalat.backend.RenderFormat
+# advanced com.kaleblangley.haikalat.backend.buffer.BufferUploadTarget
+# advanced com.kaleblangley.haikalat.backend.buffer.GlBuffer
+# advanced com.kaleblangley.haikalat.backend.state.HostGlState
+# advanced com.kaleblangley.haikalat.backend.sync.GpuFence
+# advanced com.kaleblangley.haikalat.core.command.CommandBuffer
+# advanced com.kaleblangley.haikalat.core.device.ExecutionModel
+# advanced com.kaleblangley.haikalat.core.device.GlRenderDevice
+# advanced com.kaleblangley.haikalat.core.device.RenderDevice
+# advanced com.kaleblangley.haikalat.core.graph.HostPassPipeline
+# advanced com.kaleblangley.haikalat.core.graph.PassResources
+# advanced com.kaleblangley.haikalat.core.graph.RenderGraph
+# stable com.kaleblangley.haikalat.core.presentation.ExternalAttachment
+# stable com.kaleblangley.haikalat.core.presentation.PresentationResult
+# stable com.kaleblangley.haikalat.core.presentation.PresentationTarget
+# advanced com.kaleblangley.haikalat.gpu.memory.BufferArena
+# advanced com.kaleblangley.haikalat.gpu.resource.ResourceRetirementQueue
+# advanced com.kaleblangley.haikalat.gpu.transfer.UploadBudget
+# advanced com.kaleblangley.haikalat.graph.compiler.PassDependencyCompiler
+# advanced com.kaleblangley.haikalat.render3d.geometry.GpuIndexedDrawCuller
+# advanced com.kaleblangley.haikalat.rendering.geometry.IndexedDraw
