@@ -2,7 +2,7 @@
 
 本页记录重写初期至 `d07ef63` 的实验。当前实现与旧 Host 的帧时对照、波动估计及复现方式见[性能记录](performance.md)。
 
-这里区分生产客户端、无头微基准和单轮诊断。相关运行的名称对应本机 `run/next-bench/<名称>` 中的 `manifest.json`、`summary.csv`、各进程 CSV、控制台和 JFR。原始存档、模组、录制文件不入库。历史实验不是当前 JAR 的重复跑分；复现命令见[客户端探针](../test/live-benchmark/README.md)和[无头入口](../README.md#性能排查)。
+这里区分生产客户端、无头微基准和单轮诊断。相关运行的名称对应本机 `run/next-bench/<名称>` 中的 `manifest.json`、`summary.csv`、各进程 CSV、控制台和 JFR。原始存档、模组、录制文件不入库。文中单元测试和局部基准均属于历史版本。当前只保留[客户端整管线回归](../test/live-benchmark/README.md)。
 
 ## 条件与接入
 

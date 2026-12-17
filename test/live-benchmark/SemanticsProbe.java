@@ -97,6 +97,14 @@ final class SemanticsProbe {
             var stage = event.getStage();
             events.add(stage);
             log(stage.toString(), targetName(game, draw));
+            // Correct pixels alone cannot distinguish takeover from an intact fallback.
+            // Inspect only the 11 callbacks on each readback frame, never measured frames.
+            int owners = StackWalker.getInstance().walk(stack -> stack.mapToInt(frame -> switch (frame.getClassName()) {
+                case "com.haikalat.host.renderer.world.WorldRenderer" -> frame.getMethodName().equals("render") ? 1 : 0;
+                case "com.haikalat.host.renderer.terrain.NativeTerrainRenderer" -> frame.getMethodName().equals("drawWorld") ? 2 : 0;
+                default -> 0;
+            }).reduce(0, (a, b) -> a | b));
+            System.out.println("HOSTPERF WORLD_STAGE " + LABELS[checkpoint] + " " + events.size() + " " + owners);
             require(glGetError() == GL_NO_ERROR, "GL error at " + stage);
             if (stage == AFTER_SKY) {
                 require(!CAMERA_STEP || cameraStepped, "readback did not run the camera step");

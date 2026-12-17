@@ -192,6 +192,17 @@ def compare(baseline, candidate, required, vertices_must_drop, *, require_stock_
         raise ValueError('Did not observe a reduction in submitted Solid vertices at equal camera and section inputs')
 
 
+def check_world_stages(baseline, candidate):
+    # 1 = world active, 2 = world terrain call. AFTER_LEVEL belongs to GameRenderer.
+    expected = (1, 3, 3, 3, 1, 1, 3, 3, 1, 1, 0)
+    for case, masks in ((baseline, (0,) * len(expected)), (candidate, expected)):
+        found = re.findall(r'HOSTPERF WORLD_STAGE (\S+) (\d+) (\d+)', console(case))
+        wanted = [(name, str(index), str(mask)) for name in CHECKPOINTS for index, mask in enumerate(masks, 1)]
+        if found != wanted:
+            raise ValueError(f'Unexpected world or layer owner, stage order or missing checkpoint in {case}')
+    print('World and five terrain stages owned at every checkpoint, AFTER_LEVEL outside the world view')
+
+
 def check_terrain(case, mode):
     if mode is None:
         return
@@ -417,6 +428,7 @@ def main():
     parser.add_argument('--post-translated', action='append', default=[])
     parser.add_argument('--post-external', action='append', default=[])
     parser.add_argument('--terrain-mode', choices=['direct', 'mdi', 'mdi-cull', 'external'])
+    parser.add_argument('--world-renderer', action='store_true', help='Require an owned world and all five terrain stages at each checkpoint')
     parser.add_argument('--terrain-layer', action='append', choices=['solid', 'cutout_mipped', 'cutout', 'translucent'], default=[])
     parser.add_argument('--terrain-external', action='append', choices=['solid', 'cutout_mipped', 'cutout', 'translucent'], default=[])
     parser.add_argument('--renderer-owner', help='Require the Host to yield its render hooks to this mod in the candidate')
@@ -457,6 +469,8 @@ def main():
         if not (args.shared_vbo and args.ordered_faces and args.require_reference and args.exact_all):
             parser.error('--relink requires --shared-vbo --ordered-faces --require-reference --exact-all')
         check_relink(args.baseline, args.candidate)
+    if args.world_renderer:
+        check_world_stages(args.baseline, args.candidate)
     check_terrain(args.candidate, 'mdi' if args.ordered_faces else args.terrain_mode)
     check_terrain_layers(args.candidate, args.terrain_layer, args.terrain_external)
     check_post(args.candidate, args.post_translated, args.post_external)

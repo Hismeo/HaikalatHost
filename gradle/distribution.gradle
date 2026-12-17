@@ -2,7 +2,17 @@ import java.security.MessageDigest
 
 // A local handoff. Package only build inputs, not the working trees or any game data.
 def core = project.ext.hostCore
-def benchmarkRoot = gradle.includedBuilds.find { it.name == 'HKLBenchmark' }?.projectDir
+def hkl = gradle.includedBuilds.find { it.name == 'HKLBenchmark' }
+def apiName = 'HKLBenchmark-0.1.0-SNAPSHOT-api.jar'
+def apiRoot = hkl?.projectDir ?: file('vendor/HKLBenchmark')
+def frameApi = new File(apiRoot, hkl == null ? apiName : "build/libs/${apiName}")
+def hasFrameApi = hkl != null || frameApi.isFile()
+tasks.register('benchmarkApi') {
+    group = 'verification'
+    description = 'Prepare the HKLBenchmark API used by the full client regression.'
+    if (hkl != null) dependsOn hkl.task(':apiJar')
+    else if (!hasFrameApi) doLast { throw new GradleException('Check out ../HKLBenchmark or set -PhklBenchmarkDir=<path>.') }
+}
 def modJar = tasks.named('jar', Jar).flatMap { it.archiveFile }
 def metadata = layout.buildDirectory.dir('distribution-files')
 def coreName = "haikalat-${core.version}.jar"
@@ -11,6 +21,10 @@ def gitFiles = [file('.gitignore'), file('.gitattributes')]
 def prepare = tasks.register('prepareDistribution') {
     inputs.file(modJar)
     inputs.file(core.jar)
+    if (hasFrameApi) {
+        dependsOn tasks.named('benchmarkApi')
+        inputs.file(frameApi)
+    }
     inputs.files(gitFiles)
     outputs.dir(metadata)
     doLast {
@@ -21,7 +35,9 @@ def prepare = tasks.register('prepareDistribution') {
         def hash = { File file ->
             MessageDigest.getInstance('SHA-256').digest(file.bytes).encodeHex().toString()
         }
-        new File(target, 'SHA256SUMS').setText("${hash(mod)}  mods/${mod.name}\n${hash(core.jar)}  vendor/${coreName}\n", 'US-ASCII')
+        def sums = "${hash(mod)}  mods/${mod.name}\n${hash(core.jar)}  vendor/${coreName}\n"
+        if (hasFrameApi) sums += "${hash(frameApi)}  vendor/HKLBenchmark/${frameApi.name}\n"
+        new File(target, 'SHA256SUMS').setText(sums, 'US-ASCII')
     }
 }
 
@@ -29,7 +45,6 @@ tasks.register('portableProject', Zip) {
     group = 'distribution'
     description = 'Build a verified NeoForge mod and a self-contained source tree for other developers.'
     dependsOn tasks.named('build'), prepare
-    if (benchmarkRoot != null) dependsOn tasks.named('benchmarkClasses'), tasks.named('benchmarkApi')
     archiveFileName.set("HaikalatHost-${project.version}-mc${minecraft_version}-neoforge.zip")
     destinationDirectory.set(layout.buildDirectory.dir('distributions'))
     preserveFileTimestamps = false
@@ -54,7 +69,7 @@ tasks.register('portableProject', Zip) {
             include 'gradlew', 'gradlew.bat', 'gradle.properties', 'settings.gradle', 'build.gradle',
                     'gradle/*.gradle', 'gradle/*.allowlist', 'gradle/wrapper/gradle-wrapper.*',
                     'README.md', 'REPORT.md',
-                    'src/**/*.java', 'src/main/resources/**', 'src/main/templates/**', 'src/benchmark/resources/**',
+                    'src/main/java/**/*.java', 'src/main/resources/**', 'src/main/templates/**',
                     'docs/*.md', 'docs/measurements/*.csv',
                     'test/live-benchmark/*.java', 'test/live-benchmark/*.py', 'test/live-benchmark/*.md'
         }
@@ -72,12 +87,10 @@ tasks.register('portableProject', Zip) {
                             'src/demo/resources/vfx/**/*.png'
                 }
             }
-            if (benchmarkRoot != null) {
+            if (hasFrameApi) {
                 into('HKLBenchmark') {
-                    from(benchmarkRoot) {
-                        include 'build.gradle', 'gradle.properties', 'settings.gradle',
-                                'src/main/java/**/*.java', 'src/main/resources/**', 'src/test/java/**/*.java'
-                    }
+                    from(frameApi)
+                    from(apiRoot) { include 'src/main/java/com/haikalat/benchmark/api/*.java' }
                 }
             }
         }

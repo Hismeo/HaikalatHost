@@ -20,7 +20,6 @@ import static org.lwjgl.opengl.GL45C.*;
 
 /** Independent DSA census. Include off-screen and reset VAOs, without invoking the Host adapter. */
 final class VertexInventory {
-    static final boolean TRAVEL = Boolean.getBoolean("hostperf.geometryInventory");
     private static final Path OUTPUT = Path.of("geometry-storage.csv");
 
     private VertexInventory() {}

@@ -40,7 +40,7 @@ neoForge {
         client {
             client()
             gameDirectory = file('run/client')
-            // -Phaikalathost.* configures only ModDev's client, never the JMH workers or the mod JAR.
+            // -Phaikalathost.* configures only ModDev's client.
             systemProperties.putAll(providers.gradlePropertiesPrefixedBy('haikalathost.'))
         }
     }
@@ -75,18 +75,7 @@ tasks.withType(JavaCompile).configureEach {
 }
 
 apply from: 'gradle/haikalat.gradle'
-apply from: 'gradle/benchmarks.gradle'
 apply from: 'gradle/distribution.gradle'
-
-dependencies {
-    testImplementation platform('org.junit:junit-bom:5.11.4')
-    testImplementation 'org.junit.jupiter:junit-jupiter'
-    // Frame coordination tests use the game's types without starting a client or GL context.
-    testImplementation files(sourceSets.main.compileClasspath)
-    testRuntimeOnly 'org.junit.platform:junit-platform-launcher'
-}
-
-tasks.named('test', Test) { useJUnitPlatform() }
 
 tasks.withType(Jar).configureEach {
     preserveFileTimestamps = false

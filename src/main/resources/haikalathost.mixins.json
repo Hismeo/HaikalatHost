@@ -6,6 +6,8 @@
   "compatibilityLevel": "JAVA_21",
   "client": [
     "LevelRendererMixin",
+    "LayerIteratorMixin",
+    "WorldRendererAccess",
     "RenderStageMixin",
     "SectionAdmissionMixin",
     "VisGraphMixin",

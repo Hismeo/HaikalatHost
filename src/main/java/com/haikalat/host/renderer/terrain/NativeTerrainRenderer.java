@@ -2,6 +2,7 @@ package com.haikalat.host.renderer.terrain;
 
 import com.haikalat.host.frontend.blaze3d.TerrainBufferAccess;
 import com.haikalat.host.frontend.scene.SectionAccess;
+import com.haikalat.host.integration.HostOptions;
 import com.haikalat.host.resource.BorrowedTarget;
 import com.haikalat.host.resource.ProgramGeneration;
 import com.haikalat.host.renderer.terrain.SolidFrustumCulling.Dispatch;
@@ -11,11 +12,13 @@ import com.kaleblangley.haikalat.backend.buffer.GlBuffer;
 import com.kaleblangley.haikalat.backend.state.HostGlState;
 import com.kaleblangley.haikalat.core.command.CommandBuffer;
 import com.kaleblangley.haikalat.core.device.GlRenderDevice;
+import com.kaleblangley.haikalat.core.graph.HostPassPipeline;
 import com.kaleblangley.haikalat.render3d.geometry.GpuIndexedDrawCuller;
 import com.kaleblangley.haikalat.rendering.geometry.IndexedDraw;
 import com.mojang.blaze3d.systems.RenderSystem;
 import com.mojang.blaze3d.vertex.DefaultVertexFormat;
 import com.mojang.blaze3d.vertex.VertexBuffer;
+import com.mojang.blaze3d.vertex.VertexFormat;
 import com.mojang.blaze3d.vertex.VertexFormatElement;
 import com.mojang.logging.LogUtils;
 import it.unimi.dsi.fastutil.objects.ObjectArrayList;
@@ -25,18 +28,22 @@ import net.minecraft.client.renderer.RenderType;
 import net.minecraft.client.renderer.ShaderInstance;
 import net.minecraft.client.renderer.chunk.SectionRenderDispatcher.CompiledSection;
 import net.minecraft.client.renderer.chunk.SectionRenderDispatcher.RenderSection;
+import net.neoforged.neoforge.client.ClientHooks;
+import org.joml.Matrix4f;
 import org.lwjgl.system.MemoryUtil;
 import org.slf4j.Logger;
 
 import java.io.IOException;
 import java.nio.ByteBuffer;
+import java.util.List;
 import java.util.NoSuchElementException;
 import java.util.function.Consumer;
 import java.util.function.Predicate;
+import java.util.function.Supplier;
 
 import static org.lwjgl.opengl.GL45C.*;
 
-/** Runs inside stock terrain iterators, between the layer's ShaderInstance.apply() and clear(). */
+/** Owns world terrain passes. The iterator adapter shares the same encoder for external renderers. */
 public final class NativeTerrainRenderer implements AutoCloseable {
     private static final Logger LOG = LogUtils.getLogger();
     private static final int RUN_LIMIT = 4096;
@@ -51,6 +58,7 @@ public final class NativeTerrainRenderer implements AutoCloseable {
     private final FaceView faceView;
     private long skippedQuads;
     private final LayerState[] layers = new LayerState[TerrainLayer.values().length];
+    private final WorldPass tripwire = new TripwirePass();
     private TerrainArena arena;
     private GlBuffer index;
     private ByteBuffer commands, offsetData;
@@ -66,6 +74,7 @@ public final class NativeTerrainRenderer implements AutoCloseable {
     private long reusedRuns, reusedDraws, encodedBytes;
     private long rebasedDraws, earlyFlushes, lastFlushFrame = -1;
     private long selectionNs, recordNs, projectionNs, tripwireNs;
+    private long worldLayers, sceneReads;
     private long nextStorageReport;
 
     public NativeTerrainRenderer(NativeView frames, TerrainMode mode, boolean storageDiagnostics, boolean earlyFlush,
@@ -90,7 +99,124 @@ public final class NativeTerrainRenderer implements AutoCloseable {
                                                    double x, double y, double z) {
         LayerState state = layers[layer.ordinal()];
         return state == null || disabled || !frames.canOwnStage() || original.getClass() != STOCK_ITERATOR
-                ? original : new Cursor(game, state, original, x, y, z);
+                ? original : new IteratorCursor(game, state, original, x, y, z);
+    }
+
+    /** False leaves the entire pass to LevelRenderer. Once setup starts, only individual draws can fall back. */
+    public boolean drawLayer(Minecraft game, TerrainLayer layer, WorldTerrain access,
+                             double x, double y, double z, Matrix4f view, Matrix4f projection) {
+        LayerState state = layers[layer.ordinal()];
+        if (state == null) return false;
+        if (!state.world.active() && drawWorld(game, access, state.world, x, y, z, view, projection)) return true;
+        state.report(false, "busy layer, unavailable view or foreign section list");
+        return false;
+    }
+
+    public boolean drawTripwire(Minecraft game, WorldTerrain access, double x, double y, double z,
+                                Matrix4f view, Matrix4f projection) {
+        return drawWorld(game, access, tripwire, x, y, z, view, projection);
+    }
+
+    private interface WorldPass extends Supplier<String> {
+        RenderType type();
+        @Override default String get() { return "render_" + type(); }
+        void draw(Minecraft game, ObjectArrayList<RenderSection> sections, ShaderInstance shader,
+                  double x, double y, double z);
+    }
+
+    private boolean drawWorld(Minecraft game, WorldTerrain access, WorldPass pass, double x, double y, double z,
+                              Matrix4f view, Matrix4f projection) {
+        if (disabled || !frames.canOwnStage() || game.levelRenderer != access) return false;
+        var sections = access.haikalatHost$visibleSections();
+        if (sections == null || sections.getClass() != ObjectArrayList.class) return false;
+        RenderSystem.assertOnRenderThread();
+        if (!direct && visible == null) enableProjection();
+        var type = pass.type();
+        var level = game.levelRenderer;
+        var profiler = game.getProfiler();
+        type.setupRenderState();
+        try {
+            if (type == RenderType.translucent()) {
+                profiler.push("translucent_sort");
+                try {
+                    WorldTerrain.resort(access, level.getSectionRenderDispatcher(), sections, x, y, z);
+                } finally {
+                    profiler.pop();
+                }
+            }
+            profiler.push("filterempty");
+            profiler.popPush(pass);
+            try {
+                var shader = RenderSystem.getShader();
+                shader.setDefaultUniforms(VertexFormat.Mode.QUADS, view, projection, game.getWindow());
+                shader.apply();
+                try {
+                    pass.draw(game, sections, shader, x, y, z);
+                } finally {
+                    if (shader.CHUNK_OFFSET != null) shader.CHUNK_OFFSET.set(0f, 0f, 0f);
+                    shader.clear();
+                    VertexBuffer.unbind();
+                }
+            } finally {
+                profiler.pop();
+            }
+            worldLayers++;
+            // This overload also dispatches the NeoForge event for an empty layer. RenderStageMixin
+            // re-enters the coordinator's external boundary before any listener can change state.
+            ClientHooks.dispatchRenderStage(type, level, view, projection, level.getTicks(),
+                    game.gameRenderer.getMainCamera(), level.getFrustum());
+        } finally {
+            type.clearRenderState();
+        }
+        return true;
+    }
+
+    /** Tripwire has no dedicated GPU storage. A nonempty layer always draws its original VBOs. */
+    private final class TripwirePass implements WorldPass {
+        @Override public RenderType type() { return RenderType.tripwire(); }
+
+        @Override public void draw(Minecraft game, ObjectArrayList<RenderSection> sections, ShaderInstance shader,
+                                   double x, double y, double z) {
+            if (visible != null && visible.empty(VisibleLayers.TRIPWIRE)) {
+                try {
+                    long before = storageDiagnostics ? System.nanoTime() : 0;
+                    boolean captured = visible.captureIndexed(sections, false);
+                    if (storageDiagnostics) tripwireNs += System.nanoTime() - before;
+                    if (captured && visible.empty(VisibleLayers.TRIPWIRE)) {
+                        skippedTripwire++;
+                        return;
+                    }
+                } catch (RuntimeException failure) {
+                    failedBeforeIssue(failure);
+                }
+            }
+            RenderType type = type();
+            for (int i = 0; i < sections.size(); i++) {
+                var entry = sections.get(i);
+                if (!entry.getCompiled().isEmpty(type)) drawExternal(entry, type, shader, x, y, z);
+            }
+        }
+    }
+
+    private static void drawExternal(RenderSection entry, RenderType type, ShaderInstance shader,
+                                     double x, double y, double z) {
+        var vbo = entry.getBuffer(type);
+        var origin = entry.getOrigin();
+        var offset = shader.CHUNK_OFFSET;
+        if (offset != null) {
+            offset.set((float) (origin.getX() - x), (float) (origin.getY() - y), (float) (origin.getZ() - z));
+            offset.upload();
+        }
+        vbo.bind();
+        vbo.draw();
+    }
+
+    private void enableProjection() {
+        visible = new VisibleLayers<>(VISIBLE_LIMIT, NativeTerrainRenderer::stockSection,
+                RenderSection::getCompiled, NativeTerrainRenderer::layerMask);
+        for (var layer : layers) {
+            if (layer != null) layer.resident = ResidentRun.projected(RUN_LIMIT);
+        }
     }
 
     /** Called after the real Tripwire shader applies. Only consume a proven empty stock loop.
@@ -110,9 +236,12 @@ public final class NativeTerrainRenderer implements AutoCloseable {
         }
     }
 
+    private static boolean stockSection(RenderSection section) {
+        return section != null && section.getClass() == RenderSection.class && section instanceof SectionAccess;
+    }
+
     private static CompiledSection stockMesh(RenderSection section) {
-        return section != null && section.getClass() == RenderSection.class && section instanceof SectionAccess
-                ? section.getCompiled() : null;
+        return stockSection(section) ? section.getCompiled() : null;
     }
 
     private static int layerMask(RenderSection section, CompiledSection mesh) {
@@ -191,13 +320,12 @@ public final class NativeTerrainRenderer implements AutoCloseable {
             }
         }
         if (!direct) {
-            if (ordered) visible = new VisibleLayers<>(VISIBLE_LIMIT,
-                    NativeTerrainRenderer::stockMesh, NativeTerrainRenderer::layerMask);
+            if (ordered && visible == null) enableProjection();
             for (LayerState layer : layers) {
                 if (layer == null) continue;
                 layer.indirect = new GlBuffer(GL_DRAW_INDIRECT_BUFFER, GL_STREAM_DRAW);
                 layer.offsets = new GlBuffer(GL_ARRAY_BUFFER, GL_STREAM_DRAW);
-                layer.resident = ordered ? ResidentRun.projected(RUN_LIMIT) : new ResidentRun<>(RUN_LIMIT);
+                if (visible == null) layer.resident = new ResidentRun<>(RUN_LIMIT);
             }
             commands = MemoryUtil.memAlloc(RUN_LIMIT * SolidDrawBatch.COMMAND_BYTES);
             offsetData = MemoryUtil.memAlloc(RUN_LIMIT * SolidDrawBatch.OFFSET_BYTES);
@@ -267,8 +395,10 @@ public final class NativeTerrainRenderer implements AutoCloseable {
         }
     }
 
-    private static final class LayerState {
+    private final class LayerState implements Consumer<CommandBuffer> {
         final TerrainLayer type;
+        final WorldCursor world;
+        final HostPassPipeline passes = new HostPassPipeline();
         final Predicate<CompiledSection> stillEmpty;
         final TerrainRanges.Visibility visibility = new TerrainRanges.Visibility();
         long reload = -1, pipeline = -1, nativeDraws, vanillaDraws, submissions, visibleVersion;
@@ -283,11 +413,44 @@ public final class NativeTerrainRenderer implements AutoCloseable {
         long blockSplits;
         ResidentRun<VertexBuffer> resident;
         SolidFrustumCulling.Layer cullState;
+        int drawCount;
+        Dispatch dispatch;
+        boolean reportedCore, reportedExternal;
 
         LayerState(TerrainLayer type) {
             this.type = type;
+            world = new WorldCursor(this);
             stillEmpty = mesh -> mesh == CompiledSection.EMPTY || mesh == CompiledSection.UNCOMPILED
                     || mesh != null && mesh.getClass() == CompiledSection.class && mesh.isEmpty(type.type());
+            // Layer callbacks resolve current bindings only during recording. Neither a stale VAO
+            // nor a shadow CommandBuffer is retained by the published plan.
+            var draw = new HostPassPipeline.Pass(type.resourceName(), (target, buffer) -> {
+                buffer.useProgram(shader.program());
+                recordBatch(buffer, this, type.sorted() || faceView != null
+                        ? IndexedDraw.IndexType.UINT16 : IndexedDraw.IndexType.UINT32, drawCount);
+            });
+            if (useCuller && !type.sorted()) {
+                var cull = new HostPassPipeline.Pass("cull", (target, buffer) -> {
+                    if (dispatch != Dispatch.NONE) culling.record(buffer, cullState, dispatch,
+                            new GpuIndexedDrawCuller.Draws(indirect, 0L, drawCount, 0));
+                });
+                passes.stage(List.of(cull, draw));
+            } else {
+                passes.stage(List.of(draw));
+            }
+            passes.publish();
+        }
+
+        @Override public void accept(CommandBuffer buffer) {
+            passes.recordInto(target.presentation(), buffer);
+        }
+
+        void report(boolean owned, String reason) {
+            if (!HostOptions.DIAGNOSTICS || (owned ? reportedCore : reportedExternal)) return;
+            LOG.info("Haikalat world terrain layer={} path={} reason={}",
+                    type.resourceName(), owned ? "core" : "external", reason);
+            if (owned) reportedCore = true;
+            else reportedExternal = true;
         }
 
         BorrowedTarget target(Minecraft game, NativeView frames) {
@@ -356,23 +519,15 @@ public final class NativeTerrainRenderer implements AutoCloseable {
         SolidFrustumCulling frustum = layer.cullState == null ? null : culling;
         current.copyUniforms(frustum);
         Dispatch dispatch = frustum == null ? Dispatch.NONE : frustum.prepare(layer.cullState, update == Update.REPLAY);
+        layer.drawCount = count;
+        layer.dispatch = dispatch;
         if (dispatch != Dispatch.NONE) {
-            var batch = new GpuIndexedDrawCuller.Draws(indirect, 0L, count, 0);
             var boundary = HostGlState.captureIndirectDrawBindings(SolidFrustumCulling.FIRST_STORAGE_BINDING,
                     GpuIndexedDrawCuller.STORAGE_BINDINGS);
             frames.recordNative(device, () -> {
                 boundary.close();
                 restoreVanilla(original, lastVbo, x, y, z);
-            }, buffer -> {
-                frustum.record(buffer, layer.cullState, dispatch, batch);
-                buffer.useProgram(current.program());
-                if (layer.runs == null) {
-                    buffer.bindVertexArray(layer.arrays[0]);
-                    batch.recordDraw(buffer, IndexedDraw.Topology.TRIANGLES, IndexedDraw.IndexType.UINT32);
-                } else {
-                    recordBatch(buffer, layer, GL_UNSIGNED_INT, count);
-                }
-            });
+            }, layer);
             return dispatch;
         }
         int previousIndirect = glGetInteger(GL_DRAW_INDIRECT_BUFFER_BINDING);
@@ -380,23 +535,21 @@ public final class NativeTerrainRenderer implements AutoCloseable {
             glBindBuffer(GL_DRAW_INDIRECT_BUFFER, previousIndirect);
             restoreVanilla(original, lastVbo, x, y, z);
         };
-        boolean sorted = layer.type.sorted();
-        int indexType = sorted || faceView != null ? GL_UNSIGNED_SHORT : GL_UNSIGNED_INT;
-        Consumer<CommandBuffer> recorder = buffer -> recordBatch(buffer.useProgram(current.program()), layer, indexType, count);
-        if (sorted) frames.recordTranslated(device, restore, recorder);
-        else frames.recordNative(device, restore, recorder);
+        if (layer.type.sorted()) frames.recordTranslated(device, restore, layer);
+        else frames.recordNative(device, restore, layer);
         return Dispatch.NONE;
     }
 
-    private void recordBatch(CommandBuffer commands, LayerState layer, int indexType, int count) {
+    private void recordBatch(CommandBuffer commands, LayerState layer, IndexedDraw.IndexType indexType, int count) {
         BlockRuns runs = layer.runs;
         if (runs == null) {
-            commands.bindVertexArray(layer.arrays[0]).multiDrawElementsIndirect(GL_TRIANGLES, indexType, layer.indirect, 0L, count, 0);
+            commands.bindVertexArray(layer.arrays[0])
+                    .multiDrawIndexedIndirect(IndexedDraw.Topology.TRIANGLES, indexType, layer.indirect, 0L, count, 0);
             return;
         }
         for (int i = 0; i < runs.size(); i++) {
             commands.bindVertexArray(array(layer, runs.block(i)))
-                    .multiDrawElementsIndirect(GL_TRIANGLES, indexType, layer.indirect, runs.offset(i), runs.count(i), 0);
+                    .multiDrawIndexedIndirect(IndexedDraw.Topology.TRIANGLES, indexType, layer.indirect, runs.offset(i), runs.count(i), 0);
         }
     }
 
@@ -432,6 +585,7 @@ public final class NativeTerrainRenderer implements AutoCloseable {
                 + " reusedRuns=" + reusedRuns + " reusedDraws=" + reusedDraws + " nativeDraws=" + nativeDraws
                 + " rebasedDraws=" + rebasedDraws + " earlyFlushes=" + earlyFlushes + " emptyTripwire=" + skippedTripwire
                 + " vanillaDraws=" + vanillaDraws + " submissions=" + submissions + " cullSubmissions=" + cullSubmissions
+                + " worldLayers=" + worldLayers + " sceneReads=" + sceneReads
                 + " blockSplits=" + blockSplits);
     }
 
@@ -475,6 +629,7 @@ public final class NativeTerrainRenderer implements AutoCloseable {
                 reusedRuns, reusedDraws, encodedBytes, rebasedDraws, earlyFlushes, skippedTripwire, SolidDrawBatch.OFFSET_BYTES);
         for (LayerState layer : layers) {
             if (layer == null) continue;
+            layer.passes.close();
             LOG.info("Haikalat terrain layer: layer={} native_draws={} vanilla_draws={} submissions={} block_splits={}",
                     layer.type.resourceName(), layer.nativeDraws, layer.vanillaDraws, layer.submissions, layer.blockSplits);
             if (layer.shader != null) {
@@ -517,33 +672,85 @@ public final class NativeTerrainRenderer implements AutoCloseable {
 
     private String mode() { return direct ? "direct" : culling == null ? "mdi" : "mdi-cull"; }
 
-    /** Yields unsupported sections back to the original loop at their original positions. */
-    private final class Cursor implements ObjectListIterator<RenderSection> {
-        private final Minecraft game;
-        private final LayerState layer;
-        private final RenderType renderType;
-        private final boolean reverse;
-        private final ObjectListIterator<RenderSection> original;
-        private final double cameraX, cameraY, cameraZ;
-        private RenderSection next;
-        private boolean started, useNative, yielded;
+    /** The layer owns one cursor. Release borrowed world references even when a foreign draw throws. */
+    private final class WorldCursor extends Cursor implements WorldPass {
+        private ObjectArrayList<RenderSection> sections;
+        private int row;
 
-        Cursor(Minecraft game, LayerState layer, ObjectListIterator<RenderSection> original, double x, double y, double z) {
-            this.game = game;
+        WorldCursor(LayerState layer) { super(layer); }
+        boolean active() { return sections != null; }
+        @Override public RenderType type() { return renderType; }
+
+        @Override public void draw(Minecraft game, ObjectArrayList<RenderSection> sections, ShaderInstance shader,
+                                   double x, double y, double z) {
+            begin(game, x, y, z);
+            this.sections = sections;
+            row = reverse ? sections.size() : 0;
+            try {
+                while (hasSection()) {
+                    var entry = takeSection();
+                    var mesh = entry.getCompiled();
+                    if (mesh.isEmpty(renderType)) continue;
+                    if (entry.getClass() == RenderSection.class && mesh.getClass() == CompiledSection.class) countExternal();
+                    drawExternal(entry, renderType, shader, x, y, z);
+                    layer.report(false, useNative ? "unsupported section or residency" : "unsupported view or shader");
+                }
+            } finally {
+                this.sections = null;
+                release();
+            }
+        }
+
+        @Override boolean hasOriginal() { return reverse ? row > 0 : row < sections.size(); }
+        @Override RenderSection takeOriginal() { return sections.get(reverse ? --row : row++); }
+        @Override int position() { return row; }
+        @Override void seek(int nextIndex) { row = nextIndex; }
+        @Override boolean project() {
+            if (!visible.captureIndexed(sections, reverse)) return false;
+            row = reverse ? 0 : sections.size();
+            sceneReads++;
+            return true;
+        }
+    }
+
+    /** Shared contiguous-run encoder. Only a compatibility cursor may advance a borrowed iterator. */
+    private abstract class Cursor {
+        final LayerState layer;
+        final RenderType renderType;
+        final boolean reverse;
+        private Minecraft game;
+        private double cameraX, cameraY, cameraZ;
+        private boolean started, yielded;
+        RenderSection next;
+        boolean useNative;
+
+        Cursor(LayerState layer) {
             this.layer = layer;
             renderType = layer.type.type();
             reverse = layer.type.sorted();
-            this.original = original;
+        }
+
+        final void begin(Minecraft game, double x, double y, double z) {
+            this.game = game;
             cameraX = x;
             cameraY = y;
             cameraZ = z;
+            started = yielded = useNative = false;
         }
 
-        private boolean hasOriginal() { return reverse ? original.hasPrevious() : original.hasNext(); }
-        private RenderSection takeOriginal() { return reverse ? original.previous() : original.next(); }
+        final void release() {
+            game = null;
+            next = null;
+        }
+
+        abstract boolean hasOriginal();
+        abstract RenderSection takeOriginal();
+        abstract int position();
+        abstract void seek(int nextIndex);
+        abstract boolean project();
 
         private void rewind(int start) {
-            ResidentRun.rewind(original, start);
+            seek(start);
             next = null;
         }
 
@@ -553,10 +760,11 @@ public final class NativeTerrainRenderer implements AutoCloseable {
             // Bounds in the compute stream are already camera-relative, unlike the MDI records.
             if (layer.cullState != null && !run.sameCamera(cameraX, cameraY, cameraZ)) return false;
             if (projected) return visible.version(layer.type.ordinal()) == layer.visibleVersion;
-            return run.consumeIfCurrent(original, reverse, RenderSection::getCompiled, layer.stillEmpty);
+            return this instanceof IteratorCursor it &&
+                    run.consumeIfCurrent(it.original, reverse, RenderSection::getCompiled, layer.stillEmpty);
         }
 
-        private boolean hasSection() {
+        final boolean hasSection() {
             if (next != null) return true;
             ResidentRun<VertexBuffer> candidate = null;
             try {
@@ -575,7 +783,7 @@ public final class NativeTerrainRenderer implements AutoCloseable {
                 failedBeforeIssue(failure);
             }
             while (useNative && hasOriginal()) {
-                int start = original.nextIndex();
+                int start = position();
                 int count = 0;
                 VertexBuffer last = null;
                 float x = 0, y = 0, z = 0;
@@ -597,7 +805,7 @@ public final class NativeTerrainRenderer implements AutoCloseable {
                     }
                     if (candidate != null && visible != null) {
                         long before = storageDiagnostics ? System.nanoTime() : 0;
-                        projected = visible.capture(original, reverse);
+                        projected = project();
                         if (storageDiagnostics) projectionNs += System.nanoTime() - before;
                         if (!projected) {
                             // A partial or foreign list can overwrite the layer's driver buffers.
@@ -700,7 +908,7 @@ public final class NativeTerrainRenderer implements AutoCloseable {
                             count++;
                             last = vbo;
                         }
-                        if (scan != null) visible.resume(original, row, next != null, count == RUN_LIMIT);
+                        if (scan != null && visible.hasRemainder(next != null, count == RUN_LIMIT)) seek(row);
                         if (count > 0) {
                             x = draws.x(count - 1);
                             y = draws.y(count - 1);
@@ -730,6 +938,7 @@ public final class NativeTerrainRenderer implements AutoCloseable {
                     // A submission failure may have issued GL commands. Its run is never replayed.
                     try {
                         frames.submit();
+                        if (this == layer.world) layer.report(true, direct ? "direct" : "recordInto");
                         if (layer.cullState != null) culling.submitted(layer.cullState, update == Update.REPLAY, dispatch);
                         boolean complete = next == null && !hasOriginal();
                         // Start opaque GPU work while vanilla prepares entities. All Host commands
@@ -784,22 +993,43 @@ public final class NativeTerrainRenderer implements AutoCloseable {
                     && glGetInteger(GL_DRAW_FRAMEBUFFER_BINDING) == target.framebuffer();
         }
 
-        private RenderSection takeSection() {
+        final RenderSection takeSection() {
+            if (next == null) return takeOriginal();
+            RenderSection entry = next;
+            next = null;
+            yielded = true;
+            return entry;
+        }
+
+        final void countExternal() {
+            vanillaDraws++;
+            layer.vanillaDraws++;
+        }
+    }
+
+    /** Exposed only to the legacy LevelRenderer iterator hook. Its caller controls the lifetime. */
+    private final class IteratorCursor extends Cursor implements ObjectListIterator<RenderSection> {
+        private final ObjectListIterator<RenderSection> original;
+
+        IteratorCursor(Minecraft game, LayerState layer, ObjectListIterator<RenderSection> original,
+                       double x, double y, double z) {
+            super(layer);
+            this.original = original;
+            begin(game, x, y, z);
+        }
+
+        @Override boolean hasOriginal() { return reverse ? original.hasPrevious() : original.hasNext(); }
+        @Override RenderSection takeOriginal() { return reverse ? original.previous() : original.next(); }
+        @Override int position() { return original.nextIndex(); }
+        @Override void seek(int nextIndex) { ResidentRun.rewind(original, nextIndex); }
+        @Override boolean project() { return visible.capture(original, reverse); }
+
+        private RenderSection takeChecked() {
             if (!hasSection()) throw new NoSuchElementException();
-            RenderSection entry;
-            if (next != null) {
-                entry = next;
-                next = null;
-                yielded = true;
-            } else {
-                entry = takeOriginal();
-            }
+            var entry = takeSection();
             // Do not invoke third-party getCompiled/isEmpty implementations an extra time for statistics.
             CompiledSection mesh = entry.getClass() == RenderSection.class ? entry.getCompiled() : null;
-            if (mesh != null && mesh.getClass() == CompiledSection.class && !mesh.isEmpty(renderType)) {
-                vanillaDraws++;
-                layer.vanillaDraws++;
-            }
+            if (mesh != null && mesh.getClass() == CompiledSection.class && !mesh.isEmpty(renderType)) countExternal();
             return entry;
         }
 
@@ -807,15 +1037,15 @@ public final class NativeTerrainRenderer implements AutoCloseable {
         @Override public boolean hasPrevious() { return reverse && hasSection(); }
         @Override public RenderSection next() {
             if (reverse) throw new NoSuchElementException();
-            return takeSection();
+            return takeChecked();
         }
         @Override public RenderSection previous() {
             if (!reverse) throw new NoSuchElementException();
-            return takeSection();
+            return takeChecked();
         }
         @Override public int nextIndex() {
             int buffered = next == null ? 0 : 1;
-            return original.nextIndex() + (reverse ? buffered : -buffered);
+            return position() + (reverse ? buffered : -buffered);
         }
         @Override public int previousIndex() { return nextIndex() - 1; }
     }

@@ -15,6 +15,7 @@ public final class HostOptions {
     private static final Profile PROFILE = Profile.read(System.getProperties());
     public static final TerrainMode TERRAIN = PROFILE.terrain();
     public static final boolean TERRAIN_REQUESTED = TERRAIN != TerrainMode.VANILLA;
+    public static final boolean WORLD_RENDERER = PROFILE.worldRenderer();
     public static final boolean DIRECT_UPLOAD = directUpload(TERRAIN, System.getProperties());
     public static final boolean VIRTUAL_OPAQUE = virtualOpaque(TERRAIN, System.getProperties());
     public static final boolean EARLY_TERRAIN_FLUSH = PROFILE.earlyTerrainFlush();
@@ -51,13 +52,16 @@ public final class HostOptions {
     }
 
     /** One opt-in for the measured combination. Individual settings always take precedence. */
-    record Profile(TerrainMode terrain, boolean earlyTerrainFlush, boolean sceneColors, boolean linkedSamplers,
+    record Profile(TerrainMode terrain, boolean worldRenderer, boolean earlyTerrainFlush, boolean sceneColors, boolean linkedSamplers,
                    boolean sectionVisibility) {
         static Profile read(Properties settings) {
             boolean optimized = Boolean.parseBoolean(settings.getProperty("haikalathost.optimized"));
             String enabled = Boolean.toString(optimized);
+            boolean world = Boolean.parseBoolean(settings.getProperty("haikalathost.worldRenderer", enabled));
+            TerrainMode terrain = TerrainMode.parse(settings.getProperty("haikalathost.terrain",
+                    optimized || world ? "ordered" : "vanilla"));
             return new Profile(
-                    TerrainMode.parse(settings.getProperty("haikalathost.terrain", optimized ? "ordered" : "vanilla")),
+                    terrain, world && terrain != TerrainMode.VANILLA,
                     Boolean.parseBoolean(settings.getProperty("haikalathost.earlyTerrainFlush", enabled)),
                     Boolean.parseBoolean(settings.getProperty("haikalathost.sceneColors", enabled)),
                     Boolean.parseBoolean(settings.getProperty("haikalathost.linkedSamplers", enabled)),

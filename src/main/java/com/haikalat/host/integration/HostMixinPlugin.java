@@ -47,9 +47,9 @@ public final class HostMixinPlugin implements IMixinConfigPlugin {
         immediateSort = stockBatches && HostOptions.IMMEDIATE_SORT;
         sceneColors = HostOptions.SCENE_COLORS;
         linkedSamplers = HostOptions.LINKED_SAMPLERS;
-        LogUtils.getLogger().info("Haikalat render hooks configured: terrain={}, faces={}, sectionBudget={}, "
+        LogUtils.getLogger().info("Haikalat render hooks configured: terrain={}, world={}, faces={}, sectionBudget={}, "
                         + "earlyFlush={}, linkedSamplers={}, sceneColors={}, postGraph={}, stockBatches={}, sectionVisibility={}",
-                HostOptions.TERRAIN, HostOptions.TERRAIN_FACES, HostOptions.SECTION_BUDGET,
+                HostOptions.TERRAIN, terrain && HostOptions.WORLD_RENDERER, HostOptions.TERRAIN_FACES, HostOptions.SECTION_BUDGET,
                 HostOptions.EARLY_TERRAIN_FLUSH, linkedSamplers, sceneColors, post, stockBatches,
                 terrain && HostOptions.SECTION_VISIBILITY);
     }
@@ -58,6 +58,8 @@ public final class HostMixinPlugin implements IMixinConfigPlugin {
     public boolean shouldApplyMixin(String targetClass, String mixinClass) {
         return switch (mixinClass.substring(mixinClass.lastIndexOf('.') + 1)) {
             case "LevelRendererMixin", "RenderStageMixin", "RenderTargetMixin" -> terrain || post;
+            case "LayerIteratorMixin" -> terrain && !HostOptions.WORLD_RENDERER;
+            case "WorldRendererAccess" -> terrain && HostOptions.WORLD_RENDERER;
             case "RenderSectionMixin", "VertexBufferMixin" -> terrain;
             case "VirtualVertexBufferMixin" -> terrain && HostOptions.DIRECT_UPLOAD;
             case "SectionAdmissionMixin" -> terrain && HostOptions.SECTION_BUDGET > 0;
@@ -79,6 +81,11 @@ public final class HostMixinPlugin implements IMixinConfigPlugin {
     @Override public String getRefMapperConfig() { return null; }
     @Override public List<String> getMixins() { return List.of(); }
     @Override public void acceptTargets(Set<String> ownTargets, Set<String> otherTargets) {}
-    @Override public void preApply(String target, ClassNode node, String mixin, IMixinInfo info) {}
-    @Override public void postApply(String target, ClassNode node, String mixin, IMixinInfo info) {}
+    @Override public void preApply(String target, ClassNode node, String mixin, IMixinInfo info) {
+        if (HostOptions.WORLD_RENDERER && mixin.endsWith(".LevelRendererMixin")) WorldRendererGuard.verify(node);
+    }
+
+    @Override public void postApply(String target, ClassNode node, String mixin, IMixinInfo info) {
+        if (HostOptions.WORLD_RENDERER && mixin.endsWith(".LevelRendererMixin")) WorldRendererGuard.checkInjections(node);
+    }
 }

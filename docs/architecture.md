@@ -2,24 +2,40 @@
 
 常规地形配置保留镜像。可选的直传路径让 Solid 和两种 Cutout 的原版 VAO 引用共享顶点池。逻辑网格修订和物理位置分别失效，区段重置只撤销绘制资格。旧 VAO 完成换绑、恢复私有存储或关闭后，原范围还须通过 GPU 完成点才能复用。跨块批次保持原始绘制顺序。
 
-这里描述本仓库实际执行的路径。启动参数见 [README](../README.md)，测量环境和结果见[本次报告](../REPORT.md)和[性能记录](performance.md)。M0 至 M5 按实际接管范围列出。通用场景和第三方渲染仍需另行验证。
+这里描述本仓库实际执行的路径。启动参数见 [README](../README.md)，独立世界视图验证见[客户端回归](../test/live-benchmark/README.md)。[历史报告](../REPORT.md)和[性能记录](performance.md)使用各自注明的版本。
 
 ## 范围
 
 | 阶段 | 已落地 | 保留给游戏或外部 |
 | --- | --- | --- |
 | M0 | 固定 Core 版本、审计 API、HKLBenchmark composite build、独立游戏探针和旧 Host 对照 | 不将 CPU 微基准视作整帧收益 |
-| M1 | 单上下文、每个 LevelRenderer 一个运行时、帧代次、目标借用和事件交接 | 启动、世界管理、原版渲染循环及未知 GL |
-| M2 | Solid VBO 生命周期、镜像、共享索引、直接绘制和区段六面连通性 | 烘焙调度、遮挡图遍历、原有 VBO 和不兼容 section |
+| M1 | 世界视图的阶段顺序、帧代次、目标借用和事件交接 | GameRenderer、世界管理、各类对象的具体绘制器和未知 GL |
+| M2 | 区段重建调度、Solid VBO 生命周期、镜像、共享索引、直接绘制和区段六面连通性 | 烘焙任务执行、遮挡图遍历和不兼容 section |
 | M3 | 直接绘制、MDI、可选 Core 视锥剔除、完整层复用和冷槽位回收 | 非标准布局和不能证明安全的绘制 |
-| M4 | 三个不透明层、反向透明层、独立索引修订、按 PostPass 实例建立的局部图 | 透明排序决策、Tripwire、未知材质和未知 PostPass |
+| M4 | 三个不透明层、反向透明层、透明重排请求、Tripwire 调度、独立索引修订和局部后处理图 | 排序任务、非空 Tripwire 的 VBO、未知材质和未知 PostPass |
 | M5 | 经采样后优化的模型叶子与共享角点、物品顶点视图、四种粒子批量写入、即时尾批排序、环境颜色和 sampler 查找，另有区块派发限流实验 | 通用实体动画、第三方 VFX、整套 GUI 和任意光影包未被接管 |
 
 ## 调度与失败边界
 
 [HostMixinPlugin](../src/main/java/com/haikalat/host/integration/HostMixinPlugin.java) 在类转换前按启动选项分配所有权。没有 opt-in 时不应用渲染 Mixin。检测到替换 renderer 或无法确认加载列表时不安装这些钩子。检测到 ImmediatelyFast 时，停用 Host 的即时排序、整块物品输入和两种批量写入路径。
 
-[ClientRenderRuntime](../src/main/java/com/haikalat/host/integration/ClientRenderRuntime.java) 在 `renderLevel` 入口取得世界身份、窗口尺寸、主目标租约、相机、视图和投影矩阵副本；矩阵不跨重入视图共享。帧开始是建立上下文，不是接管整帧。视图内只有显式授权的区间可执行 Host 命令；重入、资源重载或世界身份变更会阻止旧视图继续接管。PostPass 也可能在世界视图之外执行，使用自己的即时局部图，不持有未提交的地形命令。
+[WorldRendererGuard](../src/main/java/com/haikalat/host/integration/WorldRendererGuard.java) 在 Mixin 标准注入前后核对 `renderLevel`、`compileSections` 和 `renderSectionLayer` 的指令与异常处理表。重新生成常量池，忽略行号与栈帧。已核对的 21.1.215 和 21.1.267 指纹相同。世界模式不安装旧的 [LayerIteratorMixin](../src/main/java/com/haikalat/host/mixin/LayerIteratorMixin.java)，因此检查不通过时三个原方法都能保留。该检查覆盖当时可见的改写，不保证发现更晚的字节码变换。
+
+[ClientRenderRuntime](../src/main/java/com/haikalat/host/integration/ClientRenderRuntime.java) 在 `renderLevel` 入口核对当前世界、渲染器、主目标租约和窗口尺寸。只有外层有效视图进入 [WorldRenderer](../src/main/java/com/haikalat/host/renderer/world/WorldRenderer.java)。重入视图走游戏入口，资源重载和目标换代使旧命令失效。已执行的世界前缀绝不重播。独立 PostPass 在世界视图之外仍可使用自己的局部图。
+
+[WorldPass](../src/main/java/com/haikalat/host/renderer/world/WorldPass.java) 先调度光照、天空、可见性、区段重建、三个不透明层、实体、方块实体、破坏进度和覆盖物。前半段回调结束后读取实际透明合成链。普通目标先画不透明粒子，再画透明地形。独立目标先结束共享批次，再复制深度、绘制透明地形和绊线。两条路径都在各自的目标上完成粒子、云、天气、世界边界和调试绘制。`GameRenderer` 在视图返回后派发 `AFTER_LEVEL`。
+
+### Core 调用与代价
+
+| 接口 | 使用时机与成本 |
+| --- | --- |
+| `PassDependencyCompiler.compile` | 初始化时验证依赖并生成阶段顺序。图遍历、映射和排序只在初始化发生，每帧遍历已编译的数组。 |
+| `HostPassPipeline.stage/publish` | 每个启用的间接绘制层发布一次绘制或剔除加绘制计划。复制、重名检查和回调创建移出热路径。 |
+| `PresentationTarget.borrowed`、`HostPassPipeline.recordInto` | 随目标租约缓存 FBO 描述。每次向当前设备的同一 `CommandBuffer` 追加指令，不重新绑定目标或自行提交。空目标不录制，失败时协调器丢弃整个未提交区间。 |
+| `CommandBuffer.multiDrawIndexedIndirect`、`GpuIndexedDrawCuller` | 同一物理块的连续段共享绘制调用。可选剔除需要计算派发、屏障和绑定恢复，默认关闭。直接绘制对照保留原版 uniform 路径。 |
+| `HostGlState.captureIndirectDrawBindings` | 计算剔除时只保存受影响的绑定。普通 MDI 恢复 indirect、program 和原版末尾 VBO。完整 `capture()` 会查询多个纹理与缓冲槽位，逐层使用会重复这些查询。 |
+| `BufferArena`、`ResourceRetirementQueue`、`GpuFence` | Core 分配合并物理范围并跟踪 GPU 完成。Host 决定区段引用、可驱逐性和旧 VAO 的寿命。 |
+| `RenderGraph` | 已知后处理导入附件并在换代后重建依赖。需要即时观察 GL 的模组回调保持同步，避免逐个包装为 `custom()` 导致状态缓存失效。 |
 
 [FrameCoordinator](../src/main/java/com/haikalat/host/runtime/FrameCoordinator.java) 的状态转换：
 
@@ -49,13 +65,13 @@ READY 或 INACTIVE → GRAPH → 返回原状态
 1. `RenderSection` 只标记启用层的原版 VBO。`setOrigin → reset` 使缓存坐标、已发布网格关联和旧镜像失效。`VertexBuffer.upload` 入口先撤销旧修订，成功返回后才发布物理来源。`uploadIndexBuffer` 仅推进透明索引修订。`close` 撤销关联，Host 从不删除原版对象。
 2. 仅接受原版 BLOCK 32 字节四边形、可证明的索引和范围。透明层验证每个无符号短索引，超范围、异常大或非标准输入回到原版。镜像采用一次 GPU 到 GPU 拷贝，仍保留原版 VBO 供外部使用。`TerrainArena` 合计每视图至多 128 个拷贝、8 MiB；超过预算的原版绘制留在原位置。
 3. 原始 shader 的定义、源码、include、实际链接的阶段与布局都须匹配。MDI 使用独立程序，按当前已应用程序的 ModelView、Projection、雾、颜色和采样器值绑定。每层私有 VAO 在属性 4 读取 `vec3` 偏移，步长 12 字节，divisor 为 1。每条间接命令的 baseInstance 是其批内序号。普通 MDI 不再接触 SSBO，计算剔除仍按 Core 合同保存并恢复用到的槽位。原版 VAO 和 shader 不被改写。
-4. `renderSectionLayer` 只包装实际绘制用的 `listIterator(int)`；不碰前面安排透明重排的 `iterator()`。按原方向读连续 section，最多 4,096 个 draw/批，遇到不兼容项先提交前缀，再把该项交还原版。透明层按反向顺序读取，保持每个 section 的原始索引顺序。未提交前的回拨使用逐项逆向迭代，不依赖 fastutil 8.5.12 的 `back(n)`。
+4. 世界模式直接准备 RenderType、应用 shader、按索引读取可见列表，清理后派发对应事件。透明层正向安排最多 15 个重排请求，反向读取区段并保持区段内原始索引顺序。每批最多 4,096 个 draw，遇到不兼容项先提交前缀，再在原位执行它的 VBO。逐层模式只包装绘制用的 `listIterator(int)`，两种入口共享同一套批次编码和提交。
 5. [VisibleLayers](../src/main/java/com/haikalat/host/renderer/terrain/VisibleLayers.java) 为有序多层共享最多 16,384 个原版可见项。每层开始时按真实方向重新读取区段身份和已发布网格。只有发生替换的项才重算图层占用，区段移动、顺序变化和相同占用的新网格也会更新受影响图层的版本。空项可以变成非空。异类输入、超限或从中间开始的迭代回到原顺序，批次填满或遇到外部绘制时只交还剩余部分。
    [ResidentRun](../src/main/java/com/haikalat/host/renderer/terrain/ResidentRun.java) 仅在完整层成功提交后发布。重放要同时匹配可见版本和该层的驻留代次，撤销范围或跨层复用会改变代次。普通 MDI 在相机位置未变时复用两个缓冲，仅位置变化时从区段整数原点减去双精度相机坐标再转 float，重写每项 12 字节的偏移。间接命令每项 20 字节。两条路径都同步当前 uniform。独立 Solid 模式使用自己的顺序和网格身份记录。
 6. `solid-cull` 只处理 Solid。`ordered-cull` 对三个不透明层分别保存包围盒、间接缓冲和上一次成功提交的投影视图矩阵。透明层保持原排序。AABB 来自真实顶点，能容纳伸出区段的模型。位置改变时重新生成相机相对包围盒。仅投影视图变化时，用 Core `GpuIndexedDrawCuller` 重新计算每个槽位的 instanceCount，沿用原有布局和 Core 屏障。矩阵和完整输入都相同时直接绘制。深度语义不再适用时，对已剔除过的命令先执行 `recordShowAll`，避免沿用上一视角的零实例数。新命令的初值始终为 1。
 7. `TerrainRanges` 仅管理 Minecraft 镜像的优先级和引用。Core `BufferArena` 分配、合并；分配失败后，直到确认归还才重试同等或更大的不可能请求。压力下每次最多检查 8,192 个槽位、撤销 512 个，不驱逐上次可见的完整重放。撤销逻辑引用不等于物理可复用。`ResourceRetirementQueue` 与 `GpuFence` 覆盖同一上下文的前序使用；平时非阻塞收集，世界退出时补最后一个完成点并等待。绝不凭帧号猜测 GPU 已完成。
 
-有序多层在原版 Tripwire shader 应用后，再次检查实际顺序和已发布网格。此时仍能证明为空才跳过遍历。若前面某个阶段新增了绊线或无法确认，恢复原始迭代位置。非空层、shader、FBO 和 NeoForge 阶段事件均由原版执行。
+Tripwire 应用 shader 后再次核对区段顺序和已发布网格。只有确定为空才跳过绘制。世界模式直接按正序绘制非空 VBO，逐层模式交还原版迭代器。两种模式都保留原来的目标和 NeoForge 事件。
 
 可见集合每层使用一组 64 位字。单个扫描器只服务当前连续区间，正向按位序展开，透明层反向展开，既不缓存跨回调迭代器也不重排。若中途交还原版 VBO，下一段先核对上下文、程序、目标和变换反馈状态，再操作镜像。自定义迭代器直接留在原版。顶点池按世界固定，默认 96 或 160 MiB，可用 `terrainArenaMiB` 指定 64–512 MiB。申请失败时受影响的绘制按原顺序回退。
 
@@ -72,6 +88,8 @@ READY 或 INACTIVE → GRAPH → 返回原状态
 启用 `nvidiaSyncDebug` 后，地形设备初始化时仅在 NVIDIA 的非调试上下文中尝试开启 `GL_DEBUG_OUTPUT_SYNCHRONOUS`。该选项会影响这个上下文的调试消息投递时机，不替换回调，也不改变 `GL_DEBUG_OUTPUT`。原本已经开启的标志不归 Host 管理。若由 Host 开启，设备关闭或路径失败时只在原上下文清除该标志。
 
 ### 可选的异步派发策略
+
+世界模式下，[WorldSectionUpdater](../src/main/java/com/haikalat/host/renderer/world/WorldSectionUpdater.java) 使用游戏 `setupRender` 刷新的有序可见列表。原版干净区段跳过坐标读取，有变化时才检查光照和同步优先级。`RenderRegionCache` 按需创建，生命周期限于当次更新。即使没有脏区段也执行已完成上传，然后按原序派发异步任务。列表容量可复用，退出更新时释放所有区段引用。
 
 [SectionAdmission](../src/main/java/com/haikalat/host/frontend/scene/SectionAdmission.java) 不接触已排队的工作和上传。只在 `compileSections` 的同步更新和完整上传之后、原版遍历局部异步列表之前执行。根据队列压力缩减配额，至少推进一个锚点；热点持续出现时轮换锚点。原版每个 `RenderRegionCache` 会为一个非空区段准备 3×3 整列快照，因此在有限窗口内优先同列和相邻列，再按原列表相对顺序派发。玩家更改和未知 section 不受限；未选中项不调用 `setNotDirty`，也不持有跨帧 section 引用。`hasRenderedAllSections` 还要求没有被推迟的可见项。该选项改变新网格就绪时间，不作为默认优化。
 

@@ -10,6 +10,7 @@ advanced com.kaleblangley.haikalat.core.command.CommandBuffer
 advanced com.kaleblangley.haikalat.core.device.ExecutionModel
 advanced com.kaleblangley.haikalat.core.device.GlRenderDevice
 advanced com.kaleblangley.haikalat.core.device.RenderDevice
+advanced com.kaleblangley.haikalat.core.graph.HostPassPipeline
 advanced com.kaleblangley.haikalat.core.graph.PassResources
 advanced com.kaleblangley.haikalat.core.graph.RenderGraph
 stable com.kaleblangley.haikalat.core.presentation.ExternalAttachment
@@ -18,5 +19,6 @@ stable com.kaleblangley.haikalat.core.presentation.PresentationTarget
 advanced com.kaleblangley.haikalat.gpu.memory.BufferArena
 advanced com.kaleblangley.haikalat.gpu.resource.ResourceRetirementQueue
 advanced com.kaleblangley.haikalat.gpu.transfer.UploadBudget
+advanced com.kaleblangley.haikalat.graph.compiler.PassDependencyCompiler
 advanced com.kaleblangley.haikalat.render3d.geometry.GpuIndexedDrawCuller
 advanced com.kaleblangley.haikalat.rendering.geometry.IndexedDraw

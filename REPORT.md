@@ -1,4 +1,6 @@
-# HaikalatHost 1.0-alpha 工作报告
+# HaikalatHost 1.0-alpha 历史工作报告
+
+> 本文记录的是下方指定哈希的逐层渲染版本。当前版本的世界接管方式见[使用说明](README.md)和[架构说明](docs/architecture.md)。请用实际构建包中的 `SHA256SUMS` 校验当前文件。
 
 2026-12-16 · Minecraft 1.21.1 · NeoForge 21.1.267 · Java 21 · OpenGL 4.6
 
@@ -10,7 +12,7 @@
 
 玩家只需要项目包 `mods/` 中的一份 JAR。建议用独立 NeoForge 21.1.267 实例，先在启动器的 JVM 参数加入 `-Dhaikalathost.optimized=true`。默认不接管渲染。进入世界后可在 `logs/latest.log` 中检查所选路径。不要把核心库和基准工具另装进游戏。
 
-项目包包含 Gradle Wrapper、完整 Host 源码、单元测试、客户端测试工具、Core 0.29.2 薄 JAR 及其主源码和构建文件，以及 HKLBenchmark 的 Java 工程。首次构建依然需要 JDK 21 和 Gradle 依赖。包内不含游戏本体、个人存档、Prism 配置、旧版 Host 或第三方模组。用 `SHA256SUMS` 校验随包的 JAR。
+当时的项目包包含 Gradle Wrapper、完整 Host 源码、单元测试、客户端测试工具、Core 0.29.2 薄 JAR 及其主源码和构建文件，以及 HKLBenchmark 的 Java 工程。首次构建依然需要 JDK 21 和 Gradle 依赖。包内不含游戏本体、个人存档、Prism 配置、旧版 Host 或第三方模组。用 `SHA256SUMS` 校验随包的 JAR。
 
 本次交付基于 `0b60d2e` 后的工作区。模组 JAR 的 SHA-256 为 `37cd593201d8065a897c8ec3b48fd7c276e76114085ad3812d35b6442cd0d2a5`。请用包内 `SHA256SUMS` 核对文件。下面先列本次验证，再保留历史实验的来由和数据。
 

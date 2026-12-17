@@ -2,13 +2,11 @@ package com.haikalat.check.performance;
 
 import com.mojang.blaze3d.platform.Window;
 import com.mojang.blaze3d.vertex.MeshData;
-import com.mojang.blaze3d.vertex.VertexSorting;
 import com.haikalat.benchmark.api.FrameSeries;
 import net.minecraft.client.CameraType;
 import net.minecraft.client.GraphicsStatus;
 import net.minecraft.client.Minecraft;
 import net.minecraft.client.Screenshot;
-import net.minecraft.client.renderer.RenderType;
 import net.minecraft.server.level.ChunkTrackingView;
 import net.minecraft.world.entity.Mob;
 import net.minecraft.world.level.ChunkPos;
@@ -69,17 +67,12 @@ public final class LiveProbe {
     private final FrameSeries renders = new FrameSeries(SOURCE, 0, LIMIT);
     private final FrameSeries levels = new FrameSeries(SOURCE, 0, LIMIT);
     private final FrameSeries gpu = new FrameSeries(SOURCE, 0, LIMIT);
-    private final TerrainTimings terrain = Boolean.getBoolean("hostperf.terrainTiming") ? new TerrainTimings() : null;
     private long levelStart, levelNs;
     private final int[] ends = new int[PHASES.length];
     private final Properties info = new Properties();
     private final int fullViewChunks = semantics != null || TRAVERSE ? fullViewChunks() : 0;
     private final TraversalFixture traversal = TRAVERSE ? new TraversalFixture(fullViewChunks) : null;
     private final MixedFixture mixed = Boolean.getBoolean("hostperf.mixed") ? new MixedFixture() : null;
-    private final QuadCapture capture = Boolean.getBoolean("hostperf.captureQuads") ? new QuadCapture() : null;
-    private final FrustumCapture frusta = Boolean.getBoolean("hostperf.captureFrustum") ? new FrustumCapture() : null;
-    private final LayerCapture layers = Boolean.getBoolean("hostperf.captureLayers") ? new LayerCapture() : null;
-    private final FaceCapture faces = Boolean.getBoolean("hostperf.captureFaces") ? new FaceCapture() : null;
     private final DenseFixture dense = Boolean.getBoolean("hostperf.dense") ? new DenseFixture() : null;
     private double motionMin, motionMax;
     private final StringBuilder checkpoints = new StringBuilder(
@@ -135,29 +128,12 @@ public final class LiveProbe {
         if (instance != null && !instance.done) instance.onSwap(window);
     }
 
-    public static void sharedDraw(com.mojang.blaze3d.vertex.MeshData mesh) {
+    public static void sharedDraw(MeshData mesh) {
         if (instance != null && instance.semantics != null) instance.semantics.draw(mesh);
     }
 
     public static void uploadedIndices(com.mojang.blaze3d.vertex.VertexBuffer buffer) {
         if (instance != null && instance.semantics != null) instance.semantics.uploadedIndices(buffer);
-    }
-
-    public static FrustumCapture frustumCapture() {
-        LiveProbe probe = instance;
-        return probe != null && probe.phaseStart != 0 && !probe.done ? probe.frusta : null;
-    }
-
-    public static void captureFaces(MeshData mesh) {
-        LiveProbe probe = instance;
-        if (probe != null && probe.faces != null && probe.phaseStart != 0 && !probe.done) probe.faces.upload(mesh);
-    }
-
-    public static void captureOrder(Object source, MeshData mesh, MeshData.SortState sorted, VertexSorting sorting) {
-        LiveProbe probe = instance;
-        if (probe != null && probe.capture != null && probe.phaseStart != 0 && !probe.done) {
-            probe.capture.observe(source, mesh, sorted, sorting);
-        }
     }
 
     private void beginRender(RenderFrameEvent.Pre event) {
@@ -187,30 +163,6 @@ public final class LiveProbe {
         }
     }
 
-    public static void terrainStart(RenderType layer) {
-        LiveProbe probe = instance;
-        if (probe != null && probe.terrain != null && probe.phaseStart != 0 && !probe.done) probe.terrain.start(layer);
-    }
-
-    public static void terrainEnd(RenderType layer) {
-        LiveProbe probe = instance;
-        if (probe != null && probe.terrain != null && probe.phaseStart != 0 && !probe.done) probe.terrain.end(layer);
-    }
-
-    public enum Preparation {
-        SETUP_RENDER, APPLY_FRUSTUM, COMPILE_SECTIONS, SECTION_UPLOADS,
-        SKY, SKY_FIRST_BIND, CLOUDS, ENTITY_DRAWS, VBO_BIND, VBO_UPLOAD, SHADER_APPLY,
-        PARTICLES, HUD, GUI_FLUSH, QUAD_SORT, BASE_MODEL, ENTITY_LAYERS, ITEM_MODELS,
-        CLIENT_TASKS, CLIENT_TICKS, FRAME_CLEAR, SCREEN_BLIT, DISPLAY, SWAP_BUFFERS, CHUNK_RECEIVE, CHUNK_DROP
-    }
-
-    public static void terrainPreparation(Preparation stage, boolean begin) {
-        LiveProbe probe = instance;
-        if (probe != null && probe.terrain != null && probe.phaseStart != 0 && !probe.done) {
-            probe.terrain.preparation(stage, begin);
-        }
-    }
-
     private void onSwap(Window window) {
         long now = System.nanoTime();
         Minecraft game = Minecraft.getInstance();
@@ -237,12 +189,10 @@ public final class LiveProbe {
                     warmStart = 0;
                     return;
                 }
-                if (mixed != null) mixed.verifyQuads(game, info);
                 if (!warm(game, now)) return;
                 setCamera(game, YAW);
                 validate(game, window);
                 RendererEvidence.verify(info);
-                if (VertexInventory.TRAVEL) VertexInventory.capture(game, "start");
                 startPhase();
                 if (traversal != null) traversal.start();
                 return;
@@ -254,13 +204,11 @@ public final class LiveProbe {
             intervals.record(SOURCE, count, now - previousSwap);
             renders.record(SOURCE, count, renderNs);
             levels.record(SOURCE, count, levelNs);
-            if (terrain != null) terrain.frame(count);
             levelNs = 0;
             count++;
             previousSwap = now;
             renderNs = 0;
             if (traversal != null) traversal.recordRenderedStep(game, now, phaseStart);
-            if (layers != null) layers.frame(game.levelRenderer);
             if (now >= nextCheck) {
                 validate(game, window);
                 checkpoints.append(PHASES[phase]).append(',').append(now - phaseStart).append(',')
@@ -489,7 +437,6 @@ public final class LiveProbe {
         if (semantics == null && Boolean.parseBoolean(System.getProperty("hostperf.gpuTiming", "true"))
                 && GL.getCapabilities().OpenGL33) {
             timers = new Timers(gpu);
-            if (terrain != null) terrain.enableGpu();
         }
         info.setProperty("gpu", GL11C.glGetString(GL11C.GL_RENDERER));
         info.setProperty("gl", GL11C.glGetString(GL11C.GL_VERSION));
@@ -537,7 +484,6 @@ public final class LiveProbe {
         int error = GL11C.glGetError();
         require(error == GL11C.GL_NO_ERROR, "GL error before sampling: 0x" + Integer.toHexString(error));
         System.out.println("HOSTPERF START " + PHASES[phase]);
-        if (terrain != null && traversal != null) SectionTimings.start();
         threadStart = threads.getCurrentThreadCpuTime();
         allocatedStart = allocated();
         phaseStart = previousSwap = nextCheck = System.nanoTime();
@@ -557,13 +503,11 @@ public final class LiveProbe {
         }
         long cpuEnd = threads.getCurrentThreadCpuTime(), allocatedEnd = allocated();
         info.setProperty(key + ".end_epoch_ms", Long.toString(System.currentTimeMillis()));
-        if (terrain != null && traversal != null) SectionTimings.stop(info);
         info.setProperty(key + ".elapsed_ns", Long.toString(now - phaseStart));
         info.setProperty(key + ".thread_cpu_ns", Long.toString(threadStart < 0 ? -1 : cpuEnd - threadStart));
         info.setProperty(key + ".thread_allocated_bytes", Long.toString(allocatedStart < 0 ? -1 : allocatedEnd - allocatedStart));
         ends[phase++] = count;
         if (timers != null) timers.drain();
-        if (terrain != null) terrain.drain();
         int error = GL11C.glGetError();
         require(error == GL11C.GL_NO_ERROR, "GL error after " + key + ": 0x" + Integer.toHexString(error));
     }
@@ -584,13 +528,6 @@ public final class LiveProbe {
         }
         Files.writeString(Path.of("checks.csv"), checkpoints);
         Files.writeString(Path.of("warmup.csv"), warmupChecks);
-        if (terrain != null) terrain.write();
-        if (capture != null) capture.save(info);
-        if (frusta != null) frusta.save(info);
-        if (layers != null) layers.save(info);
-        if (faces != null) faces.save(info);
-        if (Boolean.getBoolean("hostperf.captureRanges")) RangeCapture.save(info);
-        if (Boolean.getBoolean("hostperf.captureVisibility")) VisibilityCapture.save(info);
         if (traversal != null) {
             info.setProperty("upload_ready_at_end", Boolean.toString(game.levelRenderer.hasRenderedAllSections()));
         }
@@ -607,116 +544,6 @@ public final class LiveProbe {
     }
 
     private static void require(boolean ok, String problem) { if (!ok) throw new IllegalStateException(problem); }
-
-    private final class TerrainTimings {
-        private static final String HEADER = "solid,cutout_mipped,cutout,translucent,tripwire";
-        private final RenderType[] layers = {RenderType.solid(), RenderType.cutoutMipped(), RenderType.cutout(),
-                RenderType.translucent(), RenderType.tripwire()};
-        private final FrameSeries[] spans = new FrameSeries[layers.length + Preparation.values().length];
-        private final FrameSeries[] gpuSpans = new FrameSeries[layers.length];
-        private final Timers[] gpuTimers = new Timers[layers.length];
-        private final long[] starts = new long[spans.length], elapsed = new long[spans.length];
-        private final int[] depths = new int[spans.length];
-        // An intercepted layer may return within one nanoTime tick. Its pending GPU
-        // query still owns this frame, even when the confirmed CPU duration is zero.
-        private final boolean[] observed = new boolean[spans.length];
-
-        TerrainTimings() {
-            for (int i = 0; i < spans.length; i++) spans[i] = new FrameSeries(SOURCE, 0, LIMIT);
-        }
-
-        void enableGpu() {
-            for (int i = 0; i < gpuSpans.length; i++) {
-                gpuSpans[i] = new FrameSeries(SOURCE, 0, LIMIT);
-                gpuTimers[i] = new Timers(gpuSpans[i]);
-            }
-        }
-
-        void drain() {
-            for (Timers timer : gpuTimers) if (timer != null) timer.drain();
-        }
-
-        private int index(RenderType layer) {
-            for (int i = 0; i < layers.length; i++) if (layers[i] == layer) return i;
-            return -1;
-        }
-
-        void preparation(Preparation stage, boolean begin) {
-            int i = layers.length + stage.ordinal();
-            if (begin) {
-                if (depths[i]++ == 0) starts[i] = System.nanoTime();
-            } else if (--depths[i] == 0) {
-                elapsed[i] += System.nanoTime() - starts[i];
-                observed[i] = true;
-            }
-        }
-
-        void start(RenderType layer) {
-            int i = index(layer);
-            if (i < 0 || depths[i]++ != 0) return;
-            if (gpuTimers[i] != null && count % GPU_STRIDE == 0) {
-                if (observed[i]) throw new IllegalStateException("Multiple independent layer spans in one sampled frame");
-                if (!gpuTimers[i].begin(count)) gpuSpans[i].mark(SOURCE, count, FrameSeries.Status.SKIPPED);
-            }
-            starts[i] = System.nanoTime();
-        }
-
-        void end(RenderType layer) {
-            int i = index(layer);
-            if (i < 0 || --depths[i] != 0) return;
-            elapsed[i] += System.nanoTime() - starts[i];
-            observed[i] = true;
-            if (gpuTimers[i] != null) gpuTimers[i].end();
-        }
-
-        void frame(int frame) {
-            for (int i = 0; i < spans.length; i++) {
-                if (depths[i] != 0) {
-                    Object stage = i < layers.length ? layers[i] : Preparation.values()[i - layers.length];
-                    throw new IllegalStateException("Unclosed terrain timing span " + stage + " depth=" + depths[i]);
-                }
-                if (observed[i]) spans[i].record(SOURCE, frame, elapsed[i]);
-                else spans[i].mark(SOURCE, frame, FrameSeries.Status.NOT_REQUESTED);
-                if (i < layers.length && gpuSpans[i] != null && (!observed[i] || frame % GPU_STRIDE != 0)) {
-                    gpuSpans[i].mark(SOURCE, frame, FrameSeries.Status.NOT_REQUESTED);
-                }
-                elapsed[i] = 0;
-                observed[i] = false;
-            }
-        }
-
-        void write() throws IOException {
-            for (var span : spans) span.finish(count);
-            for (var timer : gpuTimers) if (timer != null) timer.close();
-            for (var span : gpuSpans) if (span != null) span.finish(count);
-            try (var file = Files.newBufferedWriter(Path.of("terrain-timing.csv"))) {
-                file.write("phase,frame," + HEADER);
-                for (Preparation stage : Preparation.values()) file.write("," + stage.name().toLowerCase(java.util.Locale.ROOT));
-                if (gpuSpans[0] != null) {
-                    for (String label : HEADER.split(",")) file.write("," + label + "_gpu_ns," + label + "_gpu_status");
-                }
-                file.newLine();
-                int segment = 0;
-                for (int frame = 0; frame < count; frame++) {
-                    if (frame == ends[segment]) segment++;
-                    file.write(PHASES[segment] + "," + frame);
-                    for (var span : spans) {
-                        file.write(',');
-                        if (span.statusAt(frame) == FrameSeries.Status.AVAILABLE) file.write(Long.toString(span.nanosAt(frame)));
-                    }
-                    for (var span : gpuSpans) {
-                        if (span == null) continue;
-                        var status = span.statusAt(frame);
-                        if (status == FrameSeries.Status.MISSING) throw new IllegalStateException("Missing GPU layer result");
-                        file.write(',');
-                        if (status == FrameSeries.Status.AVAILABLE) file.write(Long.toString(span.nanosAt(frame)));
-                        file.write("," + status);
-                    }
-                    file.newLine();
-                }
-            }
-        }
-    }
 
     /** Timestamp pairs may nest and never claim another renderer's GL_TIME_ELAPSED target. */
     private static final class Timers implements AutoCloseable {

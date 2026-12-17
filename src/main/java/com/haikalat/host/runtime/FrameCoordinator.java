@@ -125,6 +125,11 @@ public final class FrameCoordinator implements NativeView {
                 && currentView();
     }
 
+    /** Unlike a standalone post pass, a world pass requires a live borrowed destination. */
+    public boolean canOwnWorld(Object currentWorld) {
+        return currentWorld != null && world == currentWorld && frame.mainTarget != null && canOwnStage();
+    }
+
     private boolean currentView() {
         return frame.worldGeneration == worldGeneration && frame.reloadGeneration == reloadGeneration
                 && frame.pipelineGeneration == pipelineGeneration

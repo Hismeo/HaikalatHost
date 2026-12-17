@@ -14,10 +14,10 @@ pluginManagement {
 
 rootProject.name = 'HaikalatHost'
 
-// The standalone runner stays in its own build and never enters the mod runtime classpath.
-def packaged = file('vendor/HKLBenchmark/settings.gradle').isFile()
-def hkl = file(providers.gradleProperty('hklBenchmarkDir')
-        .getOrElse(packaged ? 'vendor/HKLBenchmark' : '../HKLBenchmark'))
-if (new File(hkl, 'settings.gradle').isFile()) {
+// A portable checkout already contains the client probe's API JAR.
+def custom = providers.gradleProperty('hklBenchmarkDir')
+def hkl = file(custom.getOrElse('../HKLBenchmark'))
+if ((custom.isPresent() || !file('vendor/HKLBenchmark/HKLBenchmark-0.1.0-SNAPSHOT-api.jar').isFile())
+        && new File(hkl, 'settings.gradle').isFile()) {
     includeBuild(hkl) { name = 'HKLBenchmark' }
 }

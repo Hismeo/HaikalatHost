@@ -28,7 +28,6 @@ final class TraversalFixture {
     private final int intervalTicks = Integer.getInteger("hostperf.travelIntervalTicks", 6);
     private final double altitude = Integer.getInteger("hostperf.travelAltitude", 160);
     private final int fullViewChunks;
-    private final BlockOrderCapture order = VertexInventory.TRAVEL ? new BlockOrderCapture() : null;
     private final AtomicInteger loads = new AtomicInteger(), unloads = new AtomicInteger();
     private final StringBuilder samples = new StringBuilder(
             "step,elapsed_ns,loaded_chunks,rendered_sections,upload_queue_empty\n");
@@ -123,7 +122,6 @@ final class TraversalFixture {
             // Sample the first rendered frame at every waypoint, including the last one
             // before streaming settles. A faster run may simply be showing less terrain.
             if (pending != lastSample) {
-                if (order != null) order.step(game, pending, steps);
                 samples.append(pending).append(',').append(now - phaseStart).append(',')
                         .append(game.level.getChunkSource().getLoadedChunksCount()).append(',')
                         .append(game.levelRenderer.countRenderedSections()).append(',')
@@ -165,7 +163,6 @@ final class TraversalFixture {
             throw new IllegalStateException("Settled route leg did not load and unload client chunks: " + step);
         }
         int leg = step / stepsPerLeg;
-        if (VertexInventory.TRAVEL) VertexInventory.capture(game, "leg" + leg);
         endpoints.append(leg).append(',').append((leg & 1) == 1 ? "east" : "origin").append(',')
                 .append(step).append(',').append(now - phaseStart).append(',').append(stableEpochMs).append(',')
                 .append(System.currentTimeMillis()).append(',').append(chunks).append(',')

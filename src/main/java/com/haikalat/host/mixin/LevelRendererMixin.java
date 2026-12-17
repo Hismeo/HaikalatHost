@@ -1,13 +1,11 @@
 package com.haikalat.host.mixin;
 
-import com.haikalat.host.frontend.scene.SectionAccess;
 import com.haikalat.host.integration.ClientRenderRuntime;
-import com.llamalad7.mixinextras.injector.ModifyExpressionValue;
+import com.haikalat.host.renderer.terrain.WorldTerrain;
+import com.haikalat.host.renderer.world.WorldRenderer;
 import com.llamalad7.mixinextras.injector.wrapmethod.WrapMethod;
 import com.llamalad7.mixinextras.injector.wrapoperation.Operation;
-import com.llamalad7.mixinextras.injector.wrapoperation.WrapOperation;
-import com.llamalad7.mixinextras.sugar.Local;
-import it.unimi.dsi.fastutil.objects.ObjectListIterator;
+import it.unimi.dsi.fastutil.objects.ObjectArrayList;
 import net.minecraft.client.Camera;
 import net.minecraft.client.DeltaTracker;
 import net.minecraft.client.Minecraft;
@@ -15,10 +13,7 @@ import net.minecraft.client.multiplayer.ClientLevel;
 import net.minecraft.client.renderer.GameRenderer;
 import net.minecraft.client.renderer.LevelRenderer;
 import net.minecraft.client.renderer.LightTexture;
-import net.minecraft.client.renderer.RenderType;
 import net.minecraft.client.renderer.chunk.SectionRenderDispatcher.RenderSection;
-import net.minecraft.core.BlockPos;
-import net.minecraft.core.SectionPos;
 import org.joml.Matrix4f;
 import org.spongepowered.asm.mixin.Final;
 import org.spongepowered.asm.mixin.Mixin;
@@ -29,44 +24,34 @@ import org.spongepowered.asm.mixin.injection.Inject;
 import org.spongepowered.asm.mixin.injection.callback.CallbackInfo;
 
 @Mixin(LevelRenderer.class)
-abstract class LevelRendererMixin implements ClientRenderRuntime.Access {
+abstract class LevelRendererMixin implements ClientRenderRuntime.Access, WorldTerrain {
     @Shadow @Final private Minecraft minecraft;
+    @Shadow @Final private ObjectArrayList<RenderSection> visibleSections;
+    @Shadow private double xTransparentOld, yTransparentOld, zTransparentOld;
     @Unique private final ClientRenderRuntime haikalatHost$runtime = new ClientRenderRuntime();
+    @Unique private WorldRenderer haikalatHost$worldRenderer;
 
     @Override public ClientRenderRuntime haikalatHost$runtime() { return haikalatHost$runtime; }
+    @Override public ObjectArrayList<RenderSection> haikalatHost$visibleSections() { return visibleSections; }
+    @Override public double haikalatHost$oldX() { return xTransparentOld; }
+    @Override public double haikalatHost$oldY() { return yTransparentOld; }
+    @Override public double haikalatHost$oldZ() { return zTransparentOld; }
+    @Override public void haikalatHost$setOld(double x, double y, double z) {
+        xTransparentOld = x;
+        yTransparentOld = y;
+        zTransparentOld = z;
+    }
 
     @WrapMethod(method = "renderLevel")
     private void haikalatHost$view(DeltaTracker time, boolean outline, Camera camera, GameRenderer game,
                                    LightTexture light, Matrix4f view, Matrix4f projection, Operation<Void> original) {
         haikalatHost$runtime.renderView(minecraft, camera, view, projection,
-                () -> original.call(time, outline, camera, game, light, view, projection));
-    }
-
-    // The earlier iterator() in the same method schedules vanilla translucent re-sorts.
-    // It is also an ObjectListIterator, but traverses forward and must never be wrapped.
-    @ModifyExpressionValue(method = "renderSectionLayer", at = @At(value = "INVOKE", target =
-            "Lit/unimi/dsi/fastutil/objects/ObjectArrayList;listIterator(I)Lit/unimi/dsi/fastutil/objects/ObjectListIterator;"))
-    private ObjectListIterator<RenderSection> haikalatHost$terrainIterator(ObjectListIterator<RenderSection> sections,
-            @Local(argsOnly = true) RenderType type, @Local(argsOnly = true, ordinal = 0) double x,
-            @Local(argsOnly = true, ordinal = 1) double y, @Local(argsOnly = true, ordinal = 2) double z) {
-        return haikalatHost$runtime.terrainIterator(minecraft, type, sections, x, y, z);
-    }
-
-    @Inject(method = "renderSectionLayer", at = @At(value = "INVOKE", shift = At.Shift.AFTER,
-            target = "Lnet/minecraft/client/renderer/ShaderInstance;apply()V"))
-    private void haikalatHost$emptyTripwire(CallbackInfo ci, @Local(argsOnly = true) RenderType type,
-                                            @Local ObjectListIterator<RenderSection> sections) {
-        if (type == RenderType.tripwire()) haikalatHost$runtime.skipEmptyTripwire(sections);
-    }
-
-    @WrapOperation(method = "compileSections", at = @At(value = "INVOKE",
-            target = "Lnet/minecraft/core/SectionPos;of(Lnet/minecraft/core/BlockPos;)Lnet/minecraft/core/SectionPos;"))
-    private SectionPos haikalatHost$sectionCoordinates(BlockPos origin, Operation<SectionPos> original,
-                                                       @Local RenderSection section) {
-        if (section.getClass() == RenderSection.class && section instanceof SectionAccess coordinates) {
-            return coordinates.haikalatHost$coordinates(origin);
-        }
-        return original.call(origin);
+                () -> original.call(time, outline, camera, game, light, view, projection),
+                () -> {
+                    if (haikalatHost$worldRenderer == null)
+                        haikalatHost$worldRenderer = new WorldRenderer(minecraft, (LevelRenderer) (Object) this, haikalatHost$runtime);
+                    haikalatHost$worldRenderer.render(time, outline, camera, game, light, view, projection);
+                });
     }
 
     @WrapMethod(method = "setLevel")

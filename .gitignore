@@ -41,3 +41,4 @@ __pycache__/
 *.pyc
 
 repo
+docs/astra-world-pipeline.md
