@@ -18,6 +18,11 @@ public final class LinkedShaderStages {
     private static final int MAX_FILE_BYTES = 64 * 1024;
     private LinkedShaderStages() {}
 
+    /** Texture units follow the order of active sampler locations, not the digits in their names. */
+    public interface Samplers {
+        int haikalatHost$unit(String name, int location);
+    }
+
     /** Host only patches known, small 1.21.1 resources. Never buffer arbitrary pack contents. */
     public static String verifiedSource(ResourceProvider resources, String file, String sha256) throws IOException {
         try (var stream = resources.open(ResourceLocation.withDefaultNamespace(file))) {

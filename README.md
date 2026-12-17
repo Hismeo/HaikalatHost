@@ -2,7 +2,7 @@
 
 Minecraft 1.21.1 · NeoForge 21.1.215 至 21.1.x · Java 21 · OpenGL 4.6 · Haikalat v0.29.2
 
-这是客户端渲染模组。开启优化组合后，Host 接管 `LevelRenderer.renderLevel` 的世界绘制顺序、区段重建调度和地形提交，复用 HaikalatCore 的命令、几何存储和 GPU 同步。游戏保留遮挡图、区块烘焙、各类对象的具体绘制器和 NeoForge 事件。**默认关闭渲染钩子**。
+这是客户端渲染模组。开启优化组合后，Host 接管 `LevelRenderer.renderLevel` 的世界绘制顺序、区段重建调度、烘焙前的方块筛选和地形提交，复用 HaikalatCore 的命令、几何存储和 GPU 同步。Host 会补查游戏遮挡图中新接通的路径，保留游戏的模型烘焙、对象绘制器和 NeoForge 事件。**默认关闭渲染钩子**。
 
 [实现与边界](docs/architecture.md) · [客户端复现](test/live-benchmark/README.md) · [历史工作报告](REPORT.md) · [与旧 Host 的对照](docs/performance.md) · [历史验证](docs/verification.md)
 
@@ -25,6 +25,8 @@ Minecraft 1.21.1 · NeoForge 21.1.215 至 21.1.x · Java 21 · OpenGL 4.6 · Hai
 ### 确认是否生效
 
 在 `logs/latest.log` 搜索 `Haikalat world renderer active`，这条日志在完成第一次世界绘制后出现。`world=true` 仅表示请求启用，`using compatibility renderer` 表示入口检查未通过。退出世界时查看 `Haikalat terrain totals` 中的 `native_draws`。加 `-Dhaikalathost.diagnostics=true` 可逐层检查 `path=core reason=recordInto` 或回退原因。加 `-Dhaikalathost.terrainStats=true` 可在控制台查看 `TERRAIN_STORAGE`。完成诊断后移除统计选项。
+
+顶点池满时，Host 可以在当前批次中直接读取已验证的独立 VBO，保持绘制顺序。观察统计时，`borrowedDraws` 表示这种借用，`vanillaDraws` 表示交回原版的标准地形绘制。`submissions` 统计 Host 提交次数，实际 GL 绘制次数另看 `native_gl_draw_calls`。区段更新的统计见[架构说明](docs/architecture.md)。
 
 若日志出现 `render hooks idle`，检查 JVM 参数。出现 `render hooks disabled` 时检查渲染器冲突，例如 Sodium、Embeddium 或 Iris。退出游戏并移除所有 `-Dhaikalathost.*` 参数可停用优化，移除模组 JAR 可卸载。
 
@@ -56,7 +58,7 @@ Minecraft 1.21.1 · NeoForge 21.1.215 至 21.1.x · Java 21 · OpenGL 4.6 · Hai
 | --- | --- |
 | `worldRenderer=true` | 单独使用时选择 `ordered` 地形并调度完整世界视图。显式指定 `terrain=vanilla` 会关闭世界接管。只设置 `terrain=ordered` 时保留逐层入口。 |
 | `terrainFaces=true` | 仅用于 `ordered`。根据原版 BLOCK 顶点位置和当前 GL 状态筛掉可证明不可见的矩形背面，保持剩余索引顺序。 |
-| `sectionVisibility=true` | 地形路径沿用原版区段构建线程，按连续空气区间计算六面连通性。若模组修改了 `VisGraph.resolve` 可显式设为 `false`。 |
+| `sectionVisibility=true` | 按连续空气区间计算六面连通性。世界模式下还会在烘焙前跳过原版空气和确定六面封闭的普通方块。设为 `false` 可关闭这两项。 |
 | `terrainArenaMiB=256` | 常规配置下单个世界的顶点镜像上限，可选 64–512 的整数。默认单层 96 MiB、多层 160 MiB，非法值恢复对应默认值。索引缓冲另计。仅在有显存余量且 `capacityMisses` 持续增加时试调，并检查移动时的 P99。 |
 | `earlyTerrainFlush=true` | 在 Cutout 最后一段提交后调用一次 `glFlush`，让驱动提前处理地形。只对多层路径生效，收益取决于驱动和场景。 |
 | `sectionBudget=12` | 实验性。地形模式下每次限制普通异步重建派发，范围 1–128。减少加载尖峰，但新网格可能晚几帧出现。不会拆分已排队的上传。 |

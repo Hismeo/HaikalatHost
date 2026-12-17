@@ -1,6 +1,7 @@
 package com.haikalat.host.mixin;
 
 import com.haikalat.host.frontend.blaze3d.TerrainBufferAccess;
+import com.haikalat.host.frontend.scene.DirtySections;
 import com.haikalat.host.frontend.scene.SectionAccess;
 import com.haikalat.host.integration.HostOptions;
 import com.haikalat.host.renderer.terrain.TerrainLayer;
@@ -23,6 +24,9 @@ import java.util.Objects;
 @Mixin(SectionRenderDispatcher.RenderSection.class)
 abstract class RenderSectionMixin implements SectionAccess {
     @Shadow public abstract VertexBuffer getBuffer(RenderType type);
+    @Shadow protected abstract boolean cancelTasks();
+
+    @Override public void haikalatHost$cancelPending() { cancelTasks(); }
     @Unique private SectionPos haikalatHost$coordinates;
     @Unique private CompiledSection haikalatHost$compiled;
     @Unique private VertexBuffer[] haikalatHost$buffers;
@@ -98,6 +102,11 @@ abstract class RenderSectionMixin implements SectionAccess {
             haikalatHost$retire(RenderType.cutout());
         }
         if (HostOptions.TERRAIN.translucent()) haikalatHost$retire(RenderType.translucent());
+    }
+
+    @Inject(method = {"reset", "setDirty"}, at = @At("RETURN"))
+    private void haikalatHost$notifyDirty(CallbackInfo ci) {
+        if (HostOptions.WORLD_RENDERER) DirtySections.changed();
     }
 
     @Unique

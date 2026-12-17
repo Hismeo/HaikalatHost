@@ -28,6 +28,7 @@ final class TraversalFixture {
     private final int intervalTicks = Integer.getInteger("hostperf.travelIntervalTicks", 6);
     private final double altitude = Integer.getInteger("hostperf.travelAltitude", 160);
     private final int fullViewChunks;
+    private final SectionTiming timing = Boolean.getBoolean("hostperf.sectionTiming") ? new SectionTiming() : null;
     private final AtomicInteger loads = new AtomicInteger(), unloads = new AtomicInteger();
     private final StringBuilder samples = new StringBuilder(
             "step,elapsed_ns,loaded_chunks,rendered_sections,upload_queue_empty\n");
@@ -128,9 +129,14 @@ final class TraversalFixture {
                         .append(game.levelRenderer.hasRenderedAllSections()).append('\n');
                 lastSample = pending;
             }
-            if (legs > 1 && pending % stepsPerLeg == 0 && !settledEndpoint(game, pending, now, phaseStart)) return;
+            boolean endpoint = legs > 1 && pending % stepsPerLeg == 0;
+            boolean settled = endpoint && settledEndpoint(game, pending, now, phaseStart);
+            if (timing != null) timing.sample(game, pending, now, loads(), unloads(), endpoint, settled);
+            if (endpoint && !settled) return;
             renderedSteps = pending;
             if (pending == steps) finalStepRenderedAt = now;
+        } else if (timing != null && seen != 0 && seen % stepsPerLeg != 0) {
+            timing.sample(game, seen, now, loads(), unloads(), false, false);
         }
     }
 
@@ -199,6 +205,7 @@ final class TraversalFixture {
         info.setProperty("traverse.steps_per_leg", Integer.toString(stepsPerLeg));
         info.setProperty("traverse.full_view_chunks", Integer.toString(fullViewChunks));
         Files.writeString(Path.of("route-steps.csv"), samples);
+        if (timing != null) timing.save();
         if (legs > 1) Files.writeString(Path.of("route-legs.csv"), endpoints);
         info.setProperty("traverse.blocks", Long.toString((long) renderedSteps * stepBlocks));
         info.setProperty("traverse.min_interval_ticks", Integer.toString(intervalTicks));

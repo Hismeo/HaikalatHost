@@ -1,5 +1,6 @@
 package com.haikalat.host.renderer.world;
 
+import com.haikalat.host.frontend.scene.LightUpdates;
 import com.haikalat.host.integration.ClientRenderRuntime;
 import com.haikalat.host.mixin.WorldRendererAccess;
 import com.haikalat.host.renderer.terrain.WorldTerrain;
@@ -64,6 +65,7 @@ public final class WorldRenderer implements WorldPass.View {
     private final WorldRendererAccess access;
     private final WorldTerrain terrain;
     private final WorldSectionUpdater sections = new WorldSectionUpdater();
+    private final LightUpdates lighting = new LightUpdates();
     private final RenderBuffers buffers;
     private final EntityRenderDispatcher entities;
     private final BlockEntityRenderDispatcher blocks;
@@ -94,6 +96,11 @@ public final class WorldRenderer implements WorldPass.View {
         buffers = access.haikalatHost$buffers();
         entities = access.haikalatHost$entities();
         blocks = access.haikalatHost$blockEntities();
+    }
+
+    public void close() {
+        sections.close();
+        lighting.report();
     }
 
     public void render(DeltaTracker time, boolean outline, Camera camera, GameRenderer gameRenderer,
@@ -209,10 +216,8 @@ public final class WorldRenderer implements WorldPass.View {
         blocks.prepare(level, camera, game.hitResult);
         entities.prepare(level, camera, game.crosshairPickEntity);
         profiler = level.getProfiler();
-        profiler.popPush("light_update_queue");
-        level.pollLightUpdates();
-        profiler.popPush("light_updates");
-        level.getChunkSource().getLightEngine().runLightUpdates();
+        sections.releaseBuilders(renderer);
+        lighting.update(level, access.haikalatHost$viewArea(), profiler);
         eye = camera.getPosition();
         profiler.popPush("culling");
         captured = access.haikalatHost$capturedFrustum() != null;

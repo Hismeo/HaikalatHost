@@ -5,6 +5,7 @@ import it.unimi.dsi.fastutil.objects.ObjectArrayList;
 import java.util.Arrays;
 import java.util.List;
 import java.util.ListIterator;
+import java.util.concurrent.atomic.AtomicReference;
 import java.util.function.Function;
 import java.util.function.Predicate;
 import java.util.function.ToIntBiFunction;
@@ -23,17 +24,19 @@ final class VisibleLayers<S, M> {
     private final long[] versions = new long[rows.length];
     private final Predicate<S> supported;
     private final Function<S, M> current;
+    private final Function<S, AtomicReference<M>> publication;
+    private final AtomicReference<M>[] cells;
     private final ToIntBiFunction<S, M> classify;
     private int size;
 
-    VisibleLayers(int capacity, Function<S, M> current, ToIntBiFunction<S, M> classify) {
-        this(capacity, section -> true, current, classify);
-    }
-
-    /** Only immutable type checks belong in supported. The publication itself is always read. */
-    VisibleLayers(int capacity, Predicate<S> supported, Function<S, M> current, ToIntBiFunction<S, M> classify) {
+    /** Only a verified getter backed by a final AtomicReference may supply a publication cell. */
+    @SuppressWarnings("unchecked")
+    VisibleLayers(int capacity, Predicate<S> supported, Function<S, M> current,
+                  Function<S, AtomicReference<M>> publication, ToIntBiFunction<S, M> classify) {
         this.supported = supported;
         this.current = current;
+        this.publication = publication;
+        cells = publication == null ? null : (AtomicReference<M>[]) new AtomicReference<?>[capacity];
         this.classify = classify;
         sections = new Object[capacity];
         meshes = new Object[capacity];
@@ -90,9 +93,15 @@ final class VisibleLayers<S, M> {
     }
 
     private boolean accept(int row, S section) {
+        if (section == null) return false;
         boolean same = section == sections[row];
-        if (section == null || !same && !supported.test(section)) return false;
-        M mesh = current.apply(section);
+        if (!same) {
+            if (!supported.test(section)) return false;
+            if (cells != null) cells[row] = publication.apply(section);
+        }
+        // Keep the cell, never its value. A worker or event can replace even an EMPTY mesh
+        // between adjacent layers without changing the list or going through setCompiled().
+        M mesh = cells == null ? current.apply(section) : cells[row].get();
         if (same && mesh == meshes[row]) return true;
         return replace(row, section, mesh);
     }
@@ -112,6 +121,7 @@ final class VisibleLayers<S, M> {
             for (int i = n; i < size; i++) change(i, 0);
             Arrays.fill(sections, n, size, null);
             Arrays.fill(meshes, n, size, null);
+            if (cells != null) Arrays.fill(cells, n, size, null);
         }
         size = n;
     }
@@ -136,6 +146,7 @@ final class VisibleLayers<S, M> {
     void clear() {
         Arrays.fill(sections, null);
         Arrays.fill(meshes, null);
+        if (cells != null) Arrays.fill(cells, null);
         Arrays.fill(masks, (byte) 0);
         for (int i = 0; i < rows.length; i++) {
             rows[i].clear();

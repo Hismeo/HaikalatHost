@@ -56,6 +56,7 @@ abstract class LevelRendererMixin implements ClientRenderRuntime.Access, WorldTe
 
     @WrapMethod(method = "setLevel")
     private void haikalatHost$world(ClientLevel level, Operation<Void> original) {
+        haikalatHost$releaseWorld();
         haikalatHost$runtime.changeWorld(level, () -> original.call(level));
     }
 
@@ -63,5 +64,14 @@ abstract class LevelRendererMixin implements ClientRenderRuntime.Access, WorldTe
     private void haikalatHost$reload(CallbackInfo ci) { haikalatHost$runtime.reload(); }
 
     @Inject(method = "close", at = @At("HEAD"))
-    private void haikalatHost$close(CallbackInfo ci) { haikalatHost$runtime.close(); }
+    private void haikalatHost$close(CallbackInfo ci) {
+        haikalatHost$releaseWorld();
+        haikalatHost$runtime.close();
+    }
+
+    @Unique
+    private void haikalatHost$releaseWorld() {
+        if (haikalatHost$worldRenderer != null) haikalatHost$worldRenderer.close();
+        haikalatHost$worldRenderer = null;
+    }
 }

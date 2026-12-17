@@ -1,6 +1,5 @@
 package com.haikalat.check.performance;
 
-import com.haikalat.check.performance.mixin.OcclusionStatusAccessor;
 import com.haikalat.check.performance.mixin.SectionBufferAccessor;
 import com.haikalat.check.performance.mixin.VisibleSectionsAccessor;
 import com.mojang.blaze3d.pipeline.TextureTarget;
@@ -35,7 +34,6 @@ import java.util.Arrays;
 import java.util.IdentityHashMap;
 import java.util.List;
 import java.util.concurrent.CompletableFuture;
-import java.util.concurrent.Future;
 
 import static net.neoforged.neoforge.client.event.RenderLevelStageEvent.Stage.*;
 import static org.lwjgl.opengl.GL45C.*;
@@ -407,11 +405,7 @@ final class SemanticsProbe {
         // Sodium owns its own section lists and implements both public readiness queries.
         if (SODIUM) return game.levelRenderer.countRenderedSections();
         var renderer = (VisibleSectionsAccessor) game.levelRenderer;
-        var graph = (OcclusionStatusAccessor) renderer.hostperf$occlusion();
-        Future<?> update = graph.hostperf$update();
-        if (graph.hostperf$invalid() || update == null || !update.isDone()) return 0;
-        require(update.state() == Future.State.SUCCESS, "occlusion update failed");
-        if (graph.hostperf$frustumPending().get()) return 0;
+        if (!OcclusionStatus.settled(renderer.hostperf$occlusion())) return 0;
         var sections = renderer.hostperf$visibleSections();
         long signature = 1;
         boolean hasSolid = false;

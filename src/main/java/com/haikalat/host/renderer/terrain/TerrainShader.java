@@ -1,7 +1,9 @@
 package com.haikalat.host.renderer.terrain;
 
 import com.haikalat.host.frontend.blaze3d.LinkedShaderStages;
+import com.haikalat.host.integration.WorldRendererGuard;
 import com.mojang.blaze3d.preprocessor.GlslPreprocessor;
+import com.mojang.blaze3d.shaders.Uniform;
 import net.minecraft.client.renderer.ShaderInstance;
 import net.minecraft.resources.ResourceLocation;
 import net.minecraft.server.packs.resources.ResourceProvider;
@@ -9,6 +11,7 @@ import net.neoforged.neoforge.client.ClientHooks;
 import org.lwjgl.system.MemoryStack;
 
 import java.io.IOException;
+import java.nio.FloatBuffer;
 import java.util.HashSet;
 import java.util.Map;
 
@@ -45,6 +48,7 @@ final class TerrainShader implements AutoCloseable {
     private final int program;
     private final int[] from = new int[UNIFORMS.length];
     private final int[] to = new int[UNIFORMS.length];
+    private final Uniform[] applied;
 
     private TerrainShader(ShaderInstance original, int program) {
         this.original = original;
@@ -53,7 +57,10 @@ final class TerrainShader implements AutoCloseable {
         require(original.CHUNK_OFFSET != null && original.CHUNK_OFFSET.getLocation() >= 0 && original.CHUNK_OFFSET.getLocation()
                 == glGetUniformLocation(original.getId(), "ChunkOffset"), "Unexpected ChunkOffset location");
         require(glGetFragDataLocation(original.getId(), "fragColor") == 0, "Unexpected vanilla fragment output index");
-        if (program == 0) return;
+        if (program == 0) {
+            applied = null;
+            return;
+        }
         validateLayout(program, false);
         require(glGetFragDataLocation(program, "fragColor") == 0, "Unexpected MDI fragment output index");
         for (int i = 0; i < UNIFORMS.length; i++) {
@@ -61,6 +68,23 @@ final class TerrainShader implements AutoCloseable {
             to[i] = glGetUniformLocation(program, UNIFORMS[i]);
             require(from[i] >= 0 && to[i] >= 0, "Missing uniform " + UNIFORMS[i]);
         }
+        applied = linkUniforms();
+    }
+
+    /** Keep only references to the current shader's upload buffers, never a frame's values. */
+    private Uniform[] linkUniforms() {
+        if (!WorldRendererGuard.stockShaderApply() || !(original instanceof LinkedShaderStages.Samplers)) return null;
+        var values = new Uniform[UNIFORMS.length];
+        for (int i = 0; i < values.length; i++) {
+            if (TYPES[i] == GL_SAMPLER_2D) continue;
+            var value = original.getUniform(UNIFORMS[i]);
+            if (value == null || value.getClass() != Uniform.class || value.getLocation() != from[i]) return null;
+            int count = TYPES[i] == GL_FLOAT_MAT4 ? 16 : TYPES[i] == GL_FLOAT_VEC4 ? 4 : 1;
+            if (value.getCount() != count || (TYPES[i] == GL_INT ? value.getIntBuffer() == null
+                    : value.getFloatBuffer() == null)) return null;
+            values[i] = value;
+        }
+        return values;
     }
 
     static TerrainShader create(ResourceProvider resources, TerrainLayer layer, ShaderInstance original,
@@ -180,35 +204,44 @@ final class TerrainShader implements AutoCloseable {
     int program() { return program; }
     ShaderInstance original() { return original; }
 
-    /** Sample the linked values at draw time, including raw uniform writes made before this run. */
-    boolean allowsFaceCulling(FaceView view) {
+    boolean allowsFaceCulling(FaceView view, boolean justApplied) {
         if (!glIsEnabled(GL_CULL_FACE) || glGetInteger(GL_CULL_FACE_MODE) != GL_BACK
                 || glGetInteger(GL_FRONT_FACE) != GL_CCW || glGetInteger(GL_CLIP_ORIGIN) != GL_LOWER_LEFT) return false;
         try (MemoryStack stack = MemoryStack.stackPush()) {
-            var matrix = stack.mallocFloat(16);
-            glGetUniformfv(original.getId(), from[0], matrix);
-            view.model.set(matrix);
-            glGetUniformfv(original.getId(), from[1], matrix);
-            view.projection.set(matrix);
+            var scratch = justApplied && applied != null ? null : stack.mallocFloat(16);
+            view.model.set(floats(0, scratch));
+            view.projection.set(floats(1, scratch));
             return view.accepts();
         }
     }
 
-    void copyUniforms(SolidFrustumCulling culling) {
+    private FloatBuffer floats(int i, FloatBuffer scratch) {
+        if (scratch == null) return applied[i].getFloatBuffer();
+        scratch.limit(TYPES[i] == GL_FLOAT_MAT4 ? 16 : 4);
+        glGetUniformfv(original.getId(), from[i], scratch);
+        return scratch;
+    }
+
+    /** Iterator entry, foreign draws and unknown apply() implementations can include raw GL writes. */
+    boolean copyUniforms(SolidFrustumCulling culling, boolean justApplied) {
+        boolean local = justApplied && applied != null;
+        boolean allLocal = local;
         try (MemoryStack stack = MemoryStack.stackPush()) {
-            var floats = stack.mallocFloat(16);
+            var scratch = local ? null : stack.mallocFloat(16);
             for (int i = 0; i < UNIFORMS.length; i++) {
                 switch (TYPES[i]) {
-                    case GL_INT, GL_SAMPLER_2D -> glProgramUniform1i(program, to[i], glGetUniformi(original.getId(), from[i]));
-                    case GL_FLOAT -> glProgramUniform1f(program, to[i], glGetUniformf(original.getId(), from[i]));
-                    case GL_FLOAT_VEC4 -> {
-                        floats.limit(4);
-                        glGetUniformfv(original.getId(), from[i], floats);
-                        glProgramUniform4fv(program, to[i], floats);
+                    case GL_SAMPLER_2D -> {
+                        int unit = local ? ((LinkedShaderStages.Samplers) original).haikalatHost$unit(UNIFORMS[i], from[i]) : -1;
+                        if (unit < 0) allLocal = false;
+                        glProgramUniform1i(program, to[i], unit < 0 ? glGetUniformi(original.getId(), from[i]) : unit);
                     }
+                    case GL_INT -> glProgramUniform1i(program, to[i], local
+                            ? applied[i].getIntBuffer().get(0) : glGetUniformi(original.getId(), from[i]));
+                    case GL_FLOAT -> glProgramUniform1f(program, to[i], local
+                            ? applied[i].getFloatBuffer().get(0) : glGetUniformf(original.getId(), from[i]));
+                    case GL_FLOAT_VEC4 -> glProgramUniform4fv(program, to[i], floats(i, scratch));
                     case GL_FLOAT_MAT4 -> {
-                        floats.limit(16);
-                        glGetUniformfv(original.getId(), from[i], floats);
+                        var floats = floats(i, scratch);
                         glProgramUniformMatrix4fv(program, to[i], false, floats);
                         if (culling != null) {
                             if (i == 0) culling.modelView(floats);
@@ -219,6 +252,7 @@ final class TerrainShader implements AutoCloseable {
                 }
             }
         }
+        return allLocal;
     }
 
     @Override public void close() { if (program != 0) glDeleteProgram(program); }

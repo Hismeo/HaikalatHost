@@ -1,0 +1,10 @@
+case,exact_readbacks,initial_probe_pixels,stock_publication,stock_apply,stock_cleanup,views,clean_views,inline_empty,scheduled,synchronous,borrowed_draws,applied_batches,layer_finishes,borrowed_reused
+core,36,,true,true,true,14844,14757,1886,3501,0,169,56569,56569,0
+tight,36,,true,true,true,11681,11587,1674,3295,0,5235938,44384,44384,5168370
+virtual,36,,true,true,true,13751,13450,871,2592,0,0,52562,52562,0
+tightcull,36,,true,true,true,10719,10627,1764,3329,0,4866777,40752,40752,4801522
+air,36,100581,true,true,true,14709,14621,1836,3483,0,172,56651,56651,0
+rawuniform,36,364417,true,false,false,13029,12946,1787,3438,0,0,0,0,0
+mixedhook,36,,false,false,false,14033,0,0,5406,0,0,0,0,0
+publication,36,108905,true,true,true,15394,15302,1892,3442,0,2,58944,58944,0
+interleave,36,269168,true,true,false,14850,14759,1885,3498,0,0,57171,0,0

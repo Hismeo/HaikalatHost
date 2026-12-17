@@ -23,14 +23,23 @@ import org.spongepowered.asm.mixin.injection.Slice;
 import org.spongepowered.asm.mixin.injection.callback.CallbackInfo;
 
 import java.util.List;
+import java.util.Map;
 
 @Mixin(ShaderInstance.class)
-abstract class ShaderInstanceMixin {
+abstract class ShaderInstanceMixin implements LinkedShaderStages.Samplers {
     @Shadow @Final private int programId;
+    @Shadow @Final private Map<String, Object> samplerMap;
     @Shadow @Final private List<String> samplerNames;
     @Shadow @Final private List<Integer> samplerLocations;
     @Shadow public abstract void setSampler(String name, Object textureId);
     @Unique private boolean haikalatHost$stockSamplers;
+
+    @Override public int haikalatHost$unit(String name, int location) {
+        if (!haikalatHost$stockSamplers || samplerMap.get(name) == null) return -1;
+        int unit = samplerNames.indexOf(name);
+        return unit >= 0 && unit < samplerLocations.size() && samplerLocations.get(unit) == location ? unit : -1;
+    }
+
     @Unique private static final String[] haikalatHost$keys = {
             "Sampler0", "Sampler1", "Sampler2", "Sampler3", "Sampler4", "Sampler5",
             "Sampler6", "Sampler7", "Sampler8", "Sampler9", "Sampler10", "Sampler11"

@@ -3,11 +3,13 @@ import argparse
 import csv
 import json
 import math
+import re
 from pathlib import Path
 from statistics import fmean, median
 
 from display_state import during
 from run import percentile, route_steps
+from section_timing import timing_rows
 
 
 METRICS = ('fps', 'p50_ms', 'p95_ms', 'p99_ms')
@@ -102,6 +104,7 @@ def travel_samples(folder, route, intervals, source, components=None):
         legs = list(csv.DictReader(file))
     if not legs or len(legs) != route['legs']:
         raise ValueError(f'Incomplete route in {folder}')
+    timing = timing_rows(folder, route['steps'], route['legs']) if route.get('section_timing') else None
     result = {}
     cursor = elapsed = 0
     for number, leg in enumerate(legs, 1):
@@ -127,6 +130,8 @@ def travel_samples(folder, route, intervals, source, components=None):
                 last = cursor
         row = motion(first, last)
         row.update(ready_s=(ready - start) / 1e9, stream_s=(ready - arrival) / 1e9)
+        if timing:
+            row['timing'] = timing[number - 1]
         if samples is not None:
             if route.get('step_samples'):
                 steps = route['steps']
@@ -266,10 +271,26 @@ def classify(cycles, scene, key, pair, noise, eligible):
     return change, band, groups, outcome
 
 
-def compare(folder, pair, noise, details=False):
+def require_revisits(folder, cycles, name):
+    counts = []
+    for cycle in cycles:
+        case = next(iter(cycle[name].values()))['case']
+        log = (folder / case / 'console.log').read_text(encoding='utf8', errors='replace')
+        hits = re.findall(r'Haikalat visibility checks: revisited=(\d+) active=(true|false)', log)
+        if len(hits) != 1 or hits[0][1] != 'true' or int(hits[0][0]) == 0:
+            raise ValueError(f'No active occlusion revisits in {case}. Check the route, compatibility and terrainStats.')
+        counts.append(int(hits[0][0]))
+    print(f'{name} occlusion revisits per run including warmup', *counts)
+
+
+def compare(folder, pair, noise, details=False, check_revisits=False):
     if pair[0] == pair[1]:
         raise ValueError('Select different labels for the two clients')
     manifest, cycles = load(folder, set(pair).union(noise or ()), noise, details)
+    if check_revisits:
+        if not manifest.get('traverse'):
+            raise ValueError('Occlusion checks require a traversal')
+        require_revisits(folder, cycles, pair[1])
     if manifest.get('matched_orders') and not manifest.get('matched_display'):
         print('Insufficient complete display orders at the repeat limit. Exploratory only.')
     mode = 'hidden' if manifest['hidden'] else 'focused' if manifest['focused'] else 'focus unchecked'
@@ -285,7 +306,10 @@ def compare(folder, pair, noise, details=False):
             print('ready_s includes travel and streaming, excluding the 3 s stability check. '
                   'stream_s is the wait after arrival.')
         where = 'first frame at every step' if manifest['traverse'].get('step_samples') else 'one-second motion checks'
-        print(f'Load at {where}. ready_pct = sections ready. Compare visible counts only within the same renderer.')
+        print(f'Load at {where}. ready_pct = reported queue readiness. Compare visible counts only within the same renderer.')
+        if manifest['traverse'].get('section_timing'):
+            print('Motion counts pool all non-endpoint steps. set<=200 requires idle after the last membership change. '
+                  'last_set_ms is the median endpoint membership time.')
     for scene in cycles[0][pair[0]]:
         by_display = {}
         for cycle in cycles:
@@ -324,6 +348,15 @@ def report(cycles, scene, pair, noise, eligible):
         # A client can already be ready at arrival. Zero durations cannot be log ratios.
         values = [median(c[name][scene]['stream_s'] for c in cycles) for name in pair]
         print(f'{"stream_s":12} {values[0]:10.4f} {values[1]:10.4f}')
+    if 'timing' in cycles[0][pair[0]][scene]:
+        groups = [[c[name][scene]['timing'] for c in cycles] for name in pair]
+        values = [median(row['last_set_ms'] for row in rows) for rows in groups]
+        print(f'{"last_set_ms":12} {values[0]:10.2f} {values[1]:10.2f}')
+        if groups[0][0]['moving_steps']:
+            for label, key in (('observed', 'observed_idle'), ('idle<=150', 'idle_by_150ms'),
+                               ('idle<=200', 'idle_by_200ms'), ('set<=200', 'final_set_by_200ms')):
+                counts = [f"{sum(r[key] for r in rows)}/{sum(r['moving_steps'] for r in rows)}" for rows in groups]
+                print(f'{label:12} {counts[0]:>10} {counts[1]:>10}')
     if all('sections_avg' in c[name][scene] for c in cycles for name in pair):
         for key in ('sections_avg', 'sections_min', 'chunks_avg', 'ready_pct'):
             values = [median(c[name][scene][key] for c in cycles) for name in pair]
@@ -350,9 +383,11 @@ if __name__ == '__main__':
     parser.add_argument('after')
     parser.add_argument('--noise', nargs=2, metavar=('A', 'A_COPY'), help='Identical controls in the same cycles')
     parser.add_argument('--breakdown', action='store_true', help='Add wall and GPU percentiles for the same measured frames')
+    parser.add_argument('--require-revisits', action='store_true',
+                        help='Require the after build to have revisited occlusion nodes on every run')
     args = parser.parse_args()
     try:
-        if compare(args.folder, (args.before, args.after), args.noise, args.breakdown):
+        if compare(args.folder, (args.before, args.after), args.noise, args.breakdown, args.require_revisits):
             raise SystemExit(1)
     except (KeyError, ValueError, OSError) as error:
         parser.error(str(error))

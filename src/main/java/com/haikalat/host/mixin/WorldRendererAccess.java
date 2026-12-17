@@ -11,6 +11,7 @@ import net.minecraft.client.renderer.MultiBufferSource;
 import net.minecraft.client.renderer.PostChain;
 import net.minecraft.client.renderer.RenderBuffers;
 import net.minecraft.client.renderer.RenderType;
+import net.minecraft.client.renderer.ViewArea;
 import net.minecraft.client.renderer.blockentity.BlockEntityRenderDispatcher;
 import net.minecraft.client.renderer.culling.Frustum;
 import net.minecraft.client.renderer.entity.EntityRenderDispatcher;
@@ -32,6 +33,7 @@ import java.util.SortedSet;
 @Mixin(LevelRenderer.class)
 public interface WorldRendererAccess {
     @Accessor("level") ClientLevel haikalatHost$level();
+    @Accessor("viewArea") ViewArea haikalatHost$viewArea();
     @Accessor("entityRenderDispatcher") EntityRenderDispatcher haikalatHost$entities();
     @Accessor("blockEntityRenderDispatcher") BlockEntityRenderDispatcher haikalatHost$blockEntities();
     @Accessor("renderBuffers") RenderBuffers haikalatHost$buffers();

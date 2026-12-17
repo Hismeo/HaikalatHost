@@ -15,6 +15,7 @@ from zipfile import ZipFile, ZIP_DEFLATED
 
 from display_state import during, observe_display
 from runtime import argfile, runtime
+from section_timing import summarize_timing
 
 ROOT = Path(__file__).resolve().parents[2]
 SOURCES = Path(__file__).resolve().parent
@@ -56,7 +57,7 @@ def prepare_probe(args, out, libs):
     classes.mkdir()
     javac_args = out / 'javac-args.txt'
     cp = os.pathsep.join(str(x) for x in [args.compile_mc, args.hkl_api, *libs])
-    semantic_mixins = ['TailProbeMixin', 'VisibleSectionsAccessor', 'OcclusionStatusAccessor', 'SectionBufferAccessor',
+    semantic_mixins = ['TailProbeMixin', 'VisibleSectionsAccessor', 'SectionBufferAccessor',
                        'LightTextureMixin', 'TextureAtlasMixin']
     sources = sorted(SOURCES.glob('*.java'))
     argfile(javac_args, ['-proc:none', '--release', '21', '-encoding', 'UTF-8', '-cp', cp, '-d', classes, *sources])
@@ -76,7 +77,7 @@ config="hostperf.mixins.json"
         archive.writestr('hostperf.mixins.json', json.dumps({
             'required': True, 'package': 'com.haikalat.check.performance.mixin', 'compatibilityLevel': 'JAVA_21',
             'client': ['MouseMixin', 'SwapMixin', 'LevelTimerMixin']
-                + (semantic_mixins if args.verify_semantics else [])
+                + (semantic_mixins if args.verify_semantics else ['VisibleSectionsAccessor'] if args.section_timing else [])
                 + (['ResortProbeMixin'] if args.resort else [])
                 + (['MotionCameraMixin'] if args.phase == 'motion' or args.camera_step else [])
                 + (['HiddenWindowMixin'] if args.hidden else []),
@@ -145,6 +146,7 @@ def run_client(args, out, run, probe, world, launch, world_hashes):
                       verifySemantics=str(args.verify_semantics).lower(), expectHost=str(run['type'] == 'host').lower(),
                       expectSodium=str(run['type'] == 'sodium' or any(addon['id'] == 'sodium' for addon in run['addons'])).lower(),
                       traverse=str(args.traverse).lower(), mixed=str(args.mixed).lower(), dense=str(args.dense).lower(),
+                      sectionTiming=str(args.section_timing).lower(),
                       requireGl46=str(args.require_gl46).lower(),
                       syncDebug=str(run['sync_debug']).lower(), noErrorContext=str(args.no_error_context).lower(),
                       cameraStep=str(args.camera_step).lower(), stepDistance=args.step_distance,
@@ -232,6 +234,8 @@ def run_client(args, out, run, probe, world, launch, world_hashes):
     rows = summarize(folder, run, args.travel_legs if args.traverse else 0,
                      warmup=(args.warmup, args.warmup_frames, not args.allow_unfocused), expected_phases=args.phases,
                      require_gl46=args.require_gl46)
+    if args.section_timing:
+        summarize_timing(folder, args.travel_steps, args.travel_legs)
     print('PASS', run['case'], ' '.join(f'{row["scene"]}={row["fps"]:.1f}fps' for row in rows), flush=True)
     return rows
 
@@ -290,6 +294,16 @@ def write_terrain_storage(folder, props, phases):
     return rows
 
 
+def valid_terrain_inputs(row):
+    # Borrowing describes the vertex source. A replay may reuse the command layout
+    # while validating and rebinding that source again on this submission.
+    borrowed = row.get('borrowedDraws', 0)
+    reused = row.get('reusedDraws', 0) + row.get('rebasedDraws', 0)
+    shared = row.get('borrowedReused', 0)
+    return (0 <= shared <= min(borrowed, reused) and borrowed + reused - shared <= row['nativeDraws']
+            and max(row.get('appliedBatches', 0), row.get('layerFinishes', 0)) <= row['submissions'])
+
+
 def validate_terrain_storage(folder, row):
     if any(not 0 <= row.get(arena + 'Live', -1) <= row.get(arena + 'Storage', -1) for arena in ('v', 'i')):
         raise RuntimeError('Invalid arena occupancy in terrain storage evidence: ' + str(folder))
@@ -305,6 +319,8 @@ def validate_terrain_storage(folder, row):
     if (row.get('failedSearches', 0) > row.get('capacityMisses', 0)
             or row.get('reusedDraws', 0) > row['nativeDraws'] or row.get('reusedRuns', 0) > row['submissions']):
         raise RuntimeError('Invalid mirror reuse or allocation accounting: ' + str(folder))
+    if not valid_terrain_inputs(row):
+        raise RuntimeError('Invalid terrain input counters: ' + str(folder))
 
 
 def write_terrain_boundaries(folder, storage):
@@ -314,16 +330,16 @@ def write_terrain_boundaries(folder, storage):
                 'capacityMisses', 'failedSearches', 'evictions', 'selectionNs', 'recordNs', 'playbackNs', 'handoffNs')
     counters += tuple(k for k in ('earlyFlushes', 'rebasedDraws', 'emptyTripwire', 'projectionNs', 'tripwireNs',
                                   'allocationNs', 'mirrorNs', 'compactNs', 'faceUploadNs', 'mirrorRequests',
-                                  'faceRequests') if k in storage[0])
+                                  'faceRequests', 'borrowedDraws', 'borrowedReused', 'appliedBatches', 'layerFinishes',
+                                  'worldLayers', 'sceneReads', 'blockSplits') if k in storage[0])
     rows = []
     for start, end in zip(storage, storage[1:]):
         if not end['phase']:
             continue
         delta = {key: end[key] - start[key] for key in counters}
         if (min(delta.values()) < 0 or delta['submissions'] != delta['handoffs']
-                  or delta['forcedSubmits'] > delta['handoffs']
-                  or delta['reusedDraws'] + delta.get('rebasedDraws', 0) > delta['nativeDraws']
-                  or delta.get('earlyFlushes', 0) > delta['submissions']
+                or delta['forcedSubmits'] > delta['handoffs'] or not valid_terrain_inputs(delta)
+                or delta.get('earlyFlushes', 0) > delta['submissions']
                 or delta['reusedRuns'] > delta['submissions'] or delta['failedSearches'] > delta['capacityMisses']):
             raise RuntimeError(f'Inconsistent terrain counters at {end["end_epoch_ms"]}: {folder}')
         calls = delta['submissions']
@@ -635,6 +651,7 @@ def main():
     parser.add_argument('--mixed', action='store_true', help='Measure a fixed world view with additional entities, particles and HUD')
     parser.add_argument('--hidden', action='store_true', help='Create an invisible GL 4.6 window')
     parser.add_argument('--traverse', action='store_true', help='Replace fixed/turn with an acknowledged cold-approach route')
+    parser.add_argument('--section-timing', action='store_true', help='Track visible terrain and queues throughout a multi-leg route')
     parser.add_argument('--travel-steps', type=int, default=64, help='Acknowledged positions per leg')
     parser.add_argument('--travel-legs', type=int, default=1, help='Alternate east and return legs; >1 waits at settled endpoints')
     parser.add_argument('--travel-step-blocks', type=int, default=16)
@@ -695,6 +712,8 @@ def main():
         parser.error('Timeout must be 60–3600 seconds')
     if not args.traverse and args.travel_legs != 1:
         parser.error('--travel-legs requires --traverse')
+    if args.section_timing and (not args.traverse or args.travel_legs < 2):
+        parser.error('--section-timing requires --traverse and at least two legs')
     if args.traverse and not (4 <= args.travel_steps <= 160 and 4 <= args.travel_step_blocks <= 48
             and 4 <= args.travel_interval_ticks <= 20 and 64 <= args.travel_altitude <= 300 and 1 <= args.travel_legs <= 16):
         parser.error('Invalid traversal route bounds')
@@ -811,7 +830,7 @@ def main():
                     short_warmup=not args.verify_semantics and (args.warmup < 30 or args.warmup_frames < 2000), options=options(args),
                     traverse=dict(steps=args.travel_steps, step_blocks=args.travel_step_blocks,
                                   interval_ticks=args.travel_interval_ticks, altitude=args.travel_altitude,
-                                  legs=args.travel_legs, step_samples=True) if args.traverse else None,
+                                  legs=args.travel_legs, step_samples=True, section_timing=args.section_timing) if args.traverse else None,
                     compile_api_sha256=digest(args.compile_mc), variants=variants, runs=[])
     rows = []
     if args.matched_orders:

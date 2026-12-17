@@ -13,6 +13,7 @@ import java.util.Set;
 public final class HostMixinPlugin implements IMixinConfigPlugin {
     private boolean terrain, post, itemQuads, modelParts, particleQuads, immediateSort, sceneColors, linkedSamplers;
     private boolean particleBatch, cubeBatch;
+    private boolean foreignShader, foreignSection, foreignTasks, foreignLighting, foreignChunks, foreignCompiler, foreignGraph;
 
     @Override
     public void onLoad(String mixinPackage) {
@@ -59,11 +60,14 @@ public final class HostMixinPlugin implements IMixinConfigPlugin {
         return switch (mixinClass.substring(mixinClass.lastIndexOf('.') + 1)) {
             case "LevelRendererMixin", "RenderStageMixin", "RenderTargetMixin" -> terrain || post;
             case "LayerIteratorMixin" -> terrain && !HostOptions.WORLD_RENDERER;
-            case "WorldRendererAccess" -> terrain && HostOptions.WORLD_RENDERER;
+            case "WorldRendererAccess", "ViewAreaMixin", "SectionDispatcherAccess", "RebuildTaskAccess" ->
+                    terrain && HostOptions.WORLD_RENDERER;
             case "RenderSectionMixin", "VertexBufferMixin" -> terrain;
             case "VirtualVertexBufferMixin" -> terrain && HostOptions.DIRECT_UPLOAD;
             case "SectionAdmissionMixin" -> terrain && HostOptions.SECTION_BUDGET > 0;
             case "VisGraphMixin" -> terrain && HostOptions.SECTION_VISIBILITY;
+            case "SectionCompilerMixin", "WeightedModelAccess", "SimpleModelAccess", "OcclusionGraphMixin", "VisibilityNodeMixin" ->
+                    terrain && HostOptions.WORLD_RENDERER && HostOptions.SECTION_VISIBILITY;
             case "BufferUploaderInvoker", "VertexBufferIndexInvoker", "PostChainMixin", "PostPassMixin" -> post;
             case "ItemRendererMixin", "ItemBufferMixin", "ItemNormalMixin" -> itemQuads;
             case "ModelPartMixin", "ModelPoseStackMixin", "ModelPoseAccessor", "ModelCubeMixin" -> modelParts;
@@ -80,12 +84,59 @@ public final class HostMixinPlugin implements IMixinConfigPlugin {
 
     @Override public String getRefMapperConfig() { return null; }
     @Override public List<String> getMixins() { return List.of(); }
-    @Override public void acceptTargets(Set<String> ownTargets, Set<String> otherTargets) {}
+    @Override public void acceptTargets(Set<String> ownTargets, Set<String> otherTargets) {
+        // Some wrappers apply after postApply. A mod can also change uploaded values inside
+        // Uniform without touching ShaderInstance.apply or the linked shader source.
+        foreignShader = otherTargets.contains("net.minecraft.client.renderer.ShaderInstance")
+                || otherTargets.contains("com.mojang.blaze3d.shaders.Uniform");
+        foreignSection = otherTargets.contains("net.minecraft.client.renderer.chunk.SectionRenderDispatcher$RenderSection");
+        foreignChunks = otherTargets.contains("net.minecraft.client.multiplayer.ClientLevel")
+                || otherTargets.contains("net.minecraft.client.multiplayer.ClientChunkCache");
+        foreignLighting = foreignSection || foreignChunks || otherTargets.contains("net.minecraft.client.renderer.ViewArea");
+        foreignGraph = foreignLighting || otherTargets.stream().anyMatch(name ->
+                name.equals("net.minecraft.client.renderer.SectionOcclusionGraph")
+                        || name.startsWith("net.minecraft.client.renderer.SectionOcclusionGraph$"));
+        foreignTasks = foreignSection || otherTargets.contains("net.minecraft.client.renderer.chunk.SectionRenderDispatcher")
+                || otherTargets.contains("net.minecraft.client.renderer.chunk.SectionRenderDispatcher$RenderSection$CompileTask")
+                || otherTargets.contains("net.minecraft.client.renderer.chunk.SectionRenderDispatcher$RenderSection$RebuildTask");
+        var compilerChanges = otherTargets.stream().filter(target -> switch (target) {
+            case "net.minecraft.client.renderer.chunk.SectionCompiler", "net.minecraft.client.renderer.chunk.RenderChunkRegion",
+                    "net.minecraft.client.renderer.chunk.VisGraph", "net.minecraft.client.renderer.chunk.RenderChunk",
+                    "net.minecraft.client.renderer.block.BlockRenderDispatcher", "net.minecraft.client.renderer.block.ModelBlockRenderer",
+                    "net.minecraft.client.renderer.block.BlockModelShaper", "net.minecraft.client.resources.model.SimpleBakedModel",
+                    "net.minecraft.client.resources.model.WeightedBakedModel", "net.minecraft.world.level.block.Block",
+                    "net.minecraft.world.level.block.RotatedPillarBlock", "net.minecraft.world.level.block.AirBlock",
+                    "net.minecraft.world.level.block.state.BlockBehaviour$BlockStateBase", "net.minecraft.world.level.block.state.BlockState",
+                    "net.neoforged.neoforge.client.model.lighting.LightPipelineAwareModelBlockRenderer" -> true;
+            default -> false;
+        }).toList();
+        foreignCompiler = foreignTasks || !compilerChanges.isEmpty();
+        if (HostOptions.TERRAIN_STATS && foreignCompiler) {
+            LogUtils.getLogger().info("Haikalat preserving section compiler: foreign tasks={}, targets={}", foreignTasks, compilerChanges);
+        }
+    }
     @Override public void preApply(String target, ClassNode node, String mixin, IMixinInfo info) {
-        if (HostOptions.WORLD_RENDERER && mixin.endsWith(".LevelRendererMixin")) WorldRendererGuard.verify(node);
+        if (!HostOptions.WORLD_RENDERER) return;
+        if (mixin.endsWith(".LevelRendererMixin")) {
+            WorldRendererGuard.verify(node);
+            if (!foreignGraph) WorldRendererGuard.checkVisibility(node);
+        }
+        if (!foreignLighting && mixin.endsWith(".ViewAreaMixin")) WorldRendererGuard.checkViewArea(node);
+        if (!foreignLighting && mixin.endsWith(".RenderSectionMixin")) WorldRendererGuard.checkInvalidation(node);
+        if (!foreignCompiler && mixin.endsWith(".SectionCompilerMixin")) WorldRendererGuard.checkCompiler(node);
+        if (!foreignGraph && mixin.endsWith(".OcclusionGraphMixin")) WorldRendererGuard.checkGraph(node);
+        if (!foreignGraph && mixin.endsWith(".VisibilityNodeMixin")) WorldRendererGuard.checkNode(node);
     }
 
     @Override public void postApply(String target, ClassNode node, String mixin, IMixinInfo info) {
-        if (HostOptions.WORLD_RENDERER && mixin.endsWith(".LevelRendererMixin")) WorldRendererGuard.checkInjections(node);
+        if (!HostOptions.WORLD_RENDERER) return;
+        if (mixin.endsWith(".LevelRendererMixin")) WorldRendererGuard.checkInjections(node);
+        if (!foreignSection && mixin.endsWith(".RenderSectionMixin")) WorldRendererGuard.checkSection(node, !foreignChunks);
+        if (!foreignTasks && mixin.endsWith(".SectionDispatcherAccess")) WorldRendererGuard.checkDispatcher(node);
+        if (!foreignTasks && mixin.endsWith(".RebuildTaskAccess")) WorldRendererGuard.checkRebuildTask(node);
+        if (mixin.endsWith(".VertexBufferMixin")) WorldRendererGuard.checkBuffer(node);
+        if (!foreignShader && mixin.endsWith(".LinkedProgramMixin") && target.endsWith(".ShaderInstance")) {
+            WorldRendererGuard.checkShader(node);
+        }
     }
 }

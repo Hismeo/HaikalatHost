@@ -244,6 +244,62 @@ def check_terrain_layers(case, required, external):
         print(f'{layer} left {passthrough:,} draws external')
 
 
+def check_section_scans(case):
+    log = console(case)
+    scans = re.findall(r'Haikalat section scans: scans=(\d+) air=(\d+) enclosed=(\d+)', log)
+    lighting = re.findall(r'Haikalat lighting: marked=(\d+) outside=(\d+) repeated=(\d+) extra_polls=(\d+)', log)
+    visibility = re.findall(r'Haikalat visibility checks: revisited=(\d+) active=(true|false)', log)
+    if len(visibility) != 2 or any(enabled != 'true' for _, enabled in visibility):
+        raise ValueError('Expected the occlusion hook to be active in both worlds')
+    print('Occlusion hook active in both worlds, revisits', *(count for count, _ in visibility))
+    if len(scans) != 2 or len(lighting) != 2:
+        raise ValueError('Missing compiler or lighting evidence for one of the two worlds')
+    for cells, marks in zip(scans, lighting):
+        count, air, enclosed = map(int, cells)
+        marked, outside, repeated, _ = map(int, marks)
+        if min(count, air, enclosed, marked, outside, repeated) <= 0 or air + enclosed >= count * 4096:
+            raise ValueError(f'Expected a working section scan and lighting filter: {cells}, {marks}')
+        print(f'{count:,} section scans, skipped {air:,} air and {enclosed:,} enclosed cells, '
+              f'filtered {outside:,} off-grid and {repeated:,} repeated marks')
+
+
+def check_section_updates(case):
+    reports = re.findall(r'Haikalat section updates: views=(\d+) clean=(\d+) inline_empty=(\d+) scheduled=(\d+) synchronous=(\d+)', console(case))
+    if len(reports) != 2:
+        raise ValueError('Missing section scheduler reports for the two worlds')
+    for report in reports:
+        views, clean, empty, queued, _ = map(int, report)
+        if not 0 < clean < views or not empty or not queued:
+            raise ValueError(f'Expected clean, empty and queued section updates in each world: {report}')
+        print(f'{clean:,}/{views:,} clean section updates, {empty:,} empty tasks finished inline, {queued:,} scheduled')
+
+
+def check_borrowed_vbo(case):
+    """The small-arena fixture must exercise ordered VBO draws on both worlds, including water."""
+    log = console(case)
+    totals = re.findall(r'Haikalat terrain inputs: borrowed_draws=(\d+) applied_batches=(\d+) layer_finishes=(\d+)', log)
+    if len(totals) != 2 or any(min(map(int, values)) <= 0 for values in totals):
+        raise ValueError('Missing borrowed VBOs, applied uniforms or final layer cleanup in the two worlds')
+    submissions = re.findall(r'Haikalat terrain totals: native_draws=\d+ .*?submissions=(\d+)', log)
+    # All meshes in this small fixture fit one command stream per layer. An intermediate
+    # submission can preserve the image yet reintroduce the very handoff we want to detect.
+    if submissions != [finishes for _, _, finishes in totals]:
+        raise ValueError('Unexpected mid-layer submission under arena pressure')
+    records = re.findall(TERRAIN_LAYERS.pattern + r' block_splits=(\d+) borrowed_draws=(\d+)', log)
+    for layer in ('solid', 'cutout_mipped', 'cutout', 'translucent'):
+        counts = [(int(draws), int(runs) + int(splits), int(borrowed))
+                  for name, draws, _, runs, splits, borrowed in records if name == layer]
+        if len(counts) != 2 or any(not 0 < borrowed <= calls <= draws for draws, calls, borrowed in counts):
+            raise ValueError(f'Expected one ordered draw per borrowed {layer} input across both worlds')
+    total = sum(int(values[0]) for values in totals)
+    if total != sum(int(row[-1]) for row in records):
+        raise ValueError('Inconsistent borrowed VBO accounting')
+    reused = [int(x) for x in re.findall(r'Haikalat terrain inputs: .*? borrowed_reused=(\d+)', log)]
+    if len(reused) != len(totals) or any(not 0 < n <= int(row[0]) for n, row in zip(reused, totals)):
+        raise ValueError('No valid command reuse with borrowed VBOs across both worlds')
+    print(f'{total:,} temporary VBO inputs across all four layers and both worlds, {sum(reused):,} reused layouts')
+
+
 def check_residency(case, camera_step=False, early_flush=False):
     totals = re.findall(r'Haikalat terrain totals: native_draws=(\d+).*? submissions=(\d+).*? mode=mdi(?:-cull)? '
                         r'.*? reused_runs=(\d+) reused_draws=(\d+) encoded_bytes=(\d+)(?: rebased_draws=(\d+))?'
@@ -412,6 +468,9 @@ def main():
     parser.add_argument('--exact-all', action='store_true', help='Require all nine attachments at every checkpoint')
     parser.add_argument('--require-reference', action='store_true', help='Verify an independent, matching Host-free production launch')
     parser.add_argument('--resident', action='store_true', help='Verify MDI reuse and encoded byte accounting')
+    parser.add_argument('--borrowed-vbo', action='store_true', help='Require VBO draws under arena pressure on all four layers')
+    parser.add_argument('--section-updates', action='store_true', help='Check clean frames and empty rebuilds in both worlds')
+    parser.add_argument('--section-scans', action='store_true', help='Require active cell and lighting filters in both worlds')
     parser.add_argument('--camera-step', action='store_true', help='Require stepped readbacks and actual offset-only draws')
     parser.add_argument('--early-flush', action='store_true', help='Require early flushes within the Cutout submission count')
     parser.add_argument('--drained', action='store_true', help='Require completion proof on world change and exit')
@@ -457,6 +516,16 @@ def main():
             check_retirement(args.candidate, None)
     if args.shared_vbo:
         check_shared_vbo(args.baseline, args.candidate)
+    if args.section_updates or args.section_scans:
+        if not (args.world_renderer and args.require_reference and args.exact_all):
+            parser.error('Section checks require --world-renderer --require-reference --exact-all')
+        check_section_updates(args.candidate)
+        if args.section_scans:
+            check_section_scans(args.candidate)
+    if args.borrowed_vbo:
+        if not (args.shared_vbo and args.world_renderer and args.require_reference and args.exact_all):
+            parser.error('--borrowed-vbo requires --shared-vbo --world-renderer --require-reference --exact-all')
+        check_borrowed_vbo(args.candidate)
     if args.ordered_faces:
         if args.terrain_mode not in (None, 'mdi'):
             parser.error('--ordered-faces requires --terrain-mode mdi')

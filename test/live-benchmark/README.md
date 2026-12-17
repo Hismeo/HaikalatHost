@@ -56,9 +56,40 @@ if ($LASTEXITCODE) { throw 'Client regression failed' }
 python -B $compare run/check/01-vanilla run/check/01-host --require-reference --exact-all --world-renderer `
   --resort --shared-vbo --camera-step --tripwire --empty-tripwire --relink --post-boundary --virtual-storage `
   --post-translated transparency --post-translated blit --sampler-linked minecraft:rendertype_solid `
-  --section-budget 12 --drained --resident --early-flush --terrain-mode mdi --ordered-faces `
+  --section-budget 12 --section-scans --drained --resident --early-flush --terrain-mode mdi --ordered-faces `
   --terrain-layer solid --terrain-layer cutout_mipped --terrain-layer cutout --terrain-layer translucent
 ```
+
+### 顶点池压力回归
+
+用 8 MiB 的固定上限让四个地形层都需要借用原版 VBO。这组仍使用前一节的无 Host 参考进程。测试检查两个世界的实际借用次数、命令复用、空区段处理、每次提交内的绘制段、上传参数复用、层尾清理，以及所有颜色和深度读回。用其他存档时要确保四层都有足够的几何数据。
+
+```powershell
+python -B $run --world $world --out run/tight --compact --hidden --variant "host=$hostJar" `
+  --graphics FABULOUS --distance 8 --width 960 --height 540 --timeout 320 `
+  --verify-semantics --resort --shared-vbo --camera-step --tripwire --relink --post-boundary --rejected-close `
+  --host-property optimized=true --host-property diagnostics=true --host-property terrainStats=true `
+  --host-property experimental.unifiedArena=true --host-property terrainArenaMiB=8
+if ($LASTEXITCODE) { throw 'Small-arena client failed' }
+python -B $compare run/check/01-vanilla run/tight/01-host --require-reference --exact-all --world-renderer `
+  --resort --shared-vbo --borrowed-vbo --section-updates --tripwire --empty-tripwire --drained --terrain-mode mdi
+```
+
+## 区块加载
+
+在下方移动命令中加入 `--section-timing`，并设置 `--travel-legs 2` 或更大值。比较新旧 Host 时用两个不同的 JAR，分别传入 `--variant "old=$oldJar"` 和 `--variant "new=$hostJar"`，两边都启用 `--host-property optimized=true --host-property terrainStats=true`。
+
+- `section-trace.csv` 在每步到达时记录首帧，此后移动期间至少间隔 10 毫秒，端点至少间隔 4 毫秒，末帧必采。记录可见的非空区段坐标集合变化、同坐标网格替换、未编译和脏区段数、待编译和待上传队列以及可用构建缓冲数。
+- `section-timing.csv` 按单程汇总。移动列给出抵达后 0、100、150、200 毫秒各时点第一份可用样本的中位数和有效步数。每段的最后一步单独按端点处理。未到采样时刻就进入下一步时不补值。
+- `idle_by_150ms` 和 `idle_by_200ms` 统计各单程中在期限内首次空闲的步数，分母用全部 `moving_steps`。区块数须达到该单程的端点值，可用构建缓冲数须恢复到整次运行观测到的最大值。`moving_idle_p50_ms` 和 `after_load_idle_p50_ms` 只计实际观测到空闲的步数（`observed_idle`），分别从抵达和最后一次区块装卸变化起算。
+- `final_set_by_200ms` 还要求在这一步最后一次增减可见网格之后，能在 200 毫秒内再次观测到上述空闲条件。只比较本步的观测窗口，同坐标网格替换不算集合变化。
+- 端点的 `last_chunk_ms` 是最后一次观察到区块数或装卸计数变化的时刻。`first_empty_ms` 是此后第一次报告队列为空的时刻。`first_idle_ms` 还要求工作缓冲全数归还、可见区段没有脏标记或未编译项。没有观测到则留空。`last_set_ms` 记录非空区段集合的最后变化，`last_mesh_ms` 还包含同位置网格替换。停下后发生的世界更新也可能改变后两者。
+
+`compare_frames.py` 会根据原始记录重算各单程的分母和达标步数。`ready_pct` 只看每步首帧的队列报告。`idle<=200` 对应首次空闲，`set<=200` 还检查可见集合。各项计数按同一显示条件下的成对运行合计，端点 `last_set_ms` 取中位数。
+
+对已知包含迟到遮挡路径的路线，运行 `python -B test/live-benchmark/compare_frames.py run/travel old new --require-revisits`。此选项要求新版在每次运行中都实际重访过节点。没有遮挡或没有新入口的存档不必使用此项。
+
+这些观测不影响路线放行条件，但会占用 CPU。只在相同探针和显示状态下比较。画面验证的 `--section-scans` 会检查两个世界的遮挡修正是否启用，以及空气、封闭方块、越界光照和重复通知是否被过滤。故意关闭筛选、替换编译器或没有相应地形的存档可仅用 `--section-updates`。核实遮挡路径修正时，查看移动测试退出世界时的 `Haikalat visibility checks`。只有 `active=true` 且 `revisited` 大于零，才说明这条路线确实触发了局部重访。
 
 ## 帧时与堆栈
 
