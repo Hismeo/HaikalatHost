@@ -1,0 +1,19 @@
+{
+  "required": true,
+  "minVersion": "0.8",
+  "package": "com.haikalat.host.mixin",
+  "compatibilityLevel": "JAVA_21",
+  "plugin": "com.haikalat.host.bootstrap.HostMixinPlugin",
+  "client": [
+    "level.LevelRendererMixin",
+    "access.EntityAccessMixin",
+    "access.LivingAccessMixin",
+    "access.AgeablePartsMixin",
+    "access.ParticleQueuesMixin",
+    "access.QuadAccessMixin",
+    "update.ClientMetricsMixin"
+  ],
+  "injectors": {
+    "defaultRequire": 1
+  }
+}

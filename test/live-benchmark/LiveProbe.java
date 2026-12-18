@@ -100,16 +100,17 @@ public final class LiveProbe {
         NeoForge.EVENT_BUS.addListener(this::beginRender);
         NeoForge.EVENT_BUS.addListener(this::endRender);
         if (semantics != null) {
-            NeoForge.EVENT_BUS.addListener(semantics::stage);
+            semantics.observe();
             NeoForge.EVENT_BUS.addListener(this::freezeTerrain);
             NeoForge.EVENT_BUS.addListener(this::excludeMobileActors);
+            SceneFixture.listen();
         }
     }
 
     // Only the disposable terrain reference worlds. A one-off radius sweep can miss
     // mobs in chunks that load later, especially when the captured camera crosses a cell.
     private void excludeMobileActors(EntityJoinLevelEvent event) {
-        if (!event.getLevel().isClientSide() && event.getEntity() instanceof Mob) {
+        if (!event.getLevel().isClientSide() && event.getEntity() instanceof Mob mob && !SceneFixture.keep(mob)) {
             event.setCanceled(true);
             excludedMobs++;
         }
@@ -153,6 +154,7 @@ public final class LiveProbe {
     public static void levelStart() {
         LiveProbe probe = instance;
         if (probe != null && probe.phaseStart != 0 && !probe.done) probe.levelStart = System.nanoTime();
+        else if (probe != null && probe.semantics != null) probe.semantics.beforeWorld();
     }
 
     public static void levelEnd() {
@@ -160,7 +162,7 @@ public final class LiveProbe {
         if (probe != null && probe.levelStart != 0) {
             probe.levelNs += System.nanoTime() - probe.levelStart;
             probe.levelStart = 0;
-        }
+        } else if (probe != null && probe.semantics != null) probe.semantics.afterWorld();
     }
 
     private void onSwap(Window window) {
@@ -338,13 +340,18 @@ public final class LiveProbe {
         setCamera(game, YAW);
         int loaded = game.level.getChunkSource().getLoadedChunksCount();
         long sections = SemanticsProbe.compiledSignature(game);
-        boolean ready = loaded >= fullViewChunks && sections != 0 && game.levelRenderer.hasRenderedAllSections();
+        boolean ready = loaded >= fullViewChunks && sections != 0 && game.levelRenderer.hasRenderedAllSections()
+                && SceneFixture.ready(game);
         if (!ready || loaded != warmChunks || sections != semanticSections) {
             warmChunks = loaded;
             semanticSections = sections;
             stableSince = now;
         }
         if (ready && !requestedSemanticRefresh && now - stableSince >= SECOND / 2) {
+            if (SceneFixture.edit(game)) {
+                stableSince=now;
+                return;
+            }
             if (semantics.beginResort(game)) {
                 stableSince = now;
                 return;
@@ -354,6 +361,7 @@ public final class LiveProbe {
             return;
         }
         if (!semantics.armWhenReady(game, requestedSemanticRefresh && ready && now - stableSince >= WORLD_SETTLE)) return;
+        SceneFixture.editsComplete(game);
         if (HIDDEN) checkHiddenContext(window);
         stableSince = now;
         requestedSemanticRefresh = false;
@@ -427,6 +435,7 @@ public final class LiveProbe {
                 if (traversal != null) traversal.prepare(server, playerId, station, YAW, PITCH);
                 if (mixed != null) mixed.prepare(server, playerId, station, YAW, PITCH);
                 if (dense != null) dense.prepare(server, playerId, station, YAW, PITCH);
+                if (semantics != null) SceneFixture.prepare(server, savedPosition);
                 prepared = true;
             } catch (RuntimeException failure) {
                 preparationFailure = failure;
@@ -480,7 +489,13 @@ public final class LiveProbe {
         if (mixed != null) mixed.verify(game, info);
     }
 
+    private HostSections.Work startingWork;
+
     private void startPhase() {
+        var renderer = Minecraft.getInstance().levelRenderer;
+        var sections = HostSections.active(renderer);
+        startingWork = sections == null ? null : HostSections.Work.sample(renderer);
+        if (TRAVERSE && sections != null) sections.mark();
         int error = GL11C.glGetError();
         require(error == GL11C.GL_NO_ERROR, "GL error before sampling: 0x" + Integer.toHexString(error));
         System.out.println("HOSTPERF START " + PHASES[phase]);
@@ -506,6 +521,23 @@ public final class LiveProbe {
         info.setProperty(key + ".elapsed_ns", Long.toString(now - phaseStart));
         info.setProperty(key + ".thread_cpu_ns", Long.toString(threadStart < 0 ? -1 : cpuEnd - threadStart));
         info.setProperty(key + ".thread_allocated_bytes", Long.toString(allocatedStart < 0 ? -1 : allocatedEnd - allocatedStart));
+        if (TRAVERSE) {
+            var sections = HostSections.active(Minecraft.getInstance().levelRenderer);
+            if (sections != null) sections.storeTimingWindow(info, key);
+        }
+        if (startingWork != null) {
+            var end = HostSections.Work.sample(Minecraft.getInstance().levelRenderer);
+            int frames = count - (phase == 0 ? 0 : ends[phase-1]);
+            long events = end.callbacks() - startingWork.callbacks();
+            long handoffs = end.handoffs() - startingWork.handoffs();
+            long submits = end.submissions() - startingWork.submissions();
+            require(events > 0 && handoffs >= 0 && handoffs <= events && submits > 0,
+                    "World counters stopped or reset in " + key);
+            info.setProperty(key+".host.frames",Integer.toString(frames));
+            info.setProperty(key+".host.callbacks",Long.toString(events));
+            info.setProperty(key+".host.handoffs",Long.toString(handoffs));
+            info.setProperty(key+".host.submissions",Long.toString(submits));
+        }
         ends[phase++] = count;
         if (timers != null) timers.drain();
         int error = GL11C.glGetError();

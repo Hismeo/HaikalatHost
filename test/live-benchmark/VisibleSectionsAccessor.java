@@ -10,6 +10,9 @@ import org.spongepowered.asm.mixin.gen.Accessor;
 
 @Mixin(LevelRenderer.class)
 public interface VisibleSectionsAccessor {
+    @Accessor("ticks")
+    void hostperf$ticks(int value);
+
     @Accessor("viewArea")
     ViewArea hostperf$viewArea();
 

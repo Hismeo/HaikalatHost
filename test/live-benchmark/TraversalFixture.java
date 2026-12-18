@@ -29,6 +29,7 @@ final class TraversalFixture {
     private final double altitude = Integer.getInteger("hostperf.travelAltitude", 160);
     private final int fullViewChunks;
     private final SectionTiming timing = Boolean.getBoolean("hostperf.sectionTiming") ? new SectionTiming() : null;
+    private final MeshWorkers workers = timing == null ? null : new MeshWorkers();
     private final AtomicInteger loads = new AtomicInteger(), unloads = new AtomicInteger();
     private final StringBuilder samples = new StringBuilder(
             "step,elapsed_ns,loaded_chunks,rendered_sections,upload_queue_empty\n");
@@ -93,7 +94,10 @@ final class TraversalFixture {
 
     boolean atOrigin(Minecraft game) { return game.player.position().distanceToSqr(origin) < POSITION_TOLERANCE * POSITION_TOLERANCE; }
 
-    void start() { capturing = true; }
+    void start() {
+        if (workers != null) workers.sample(0);
+        capturing = true;
+    }
 
     private void serverTick(ServerTickEvent.Post event) {
         if (!capturing || sentSteps >= steps || serverFailure != null) return;
@@ -133,6 +137,10 @@ final class TraversalFixture {
             boolean settled = endpoint && settledEndpoint(game, pending, now, phaseStart);
             if (timing != null) timing.sample(game, pending, now, loads(), unloads(), endpoint, settled);
             if (endpoint && !settled) return;
+            if (settled) {
+                var sections=HostSections.active(game.levelRenderer);
+                if (sections!=null) sections.stamp();
+            }
             renderedSteps = pending;
             if (pending == steps) finalStepRenderedAt = now;
         } else if (timing != null && seen != 0 && seen % stepsPerLeg != 0) {
@@ -175,6 +183,7 @@ final class TraversalFixture {
                 .append(sections).append(',').append(loaded - lastEndpointLoads)
                 .append(',').append(unloaded - lastEndpointUnloads).append(',').append(arrived - phaseStart)
                 .append(',').append(stableSince - phaseStart).append(',').append(readyChecks).append('\n');
+        if (workers != null) workers.sample(leg);
         lastEndpointLoads = loaded;
         lastEndpointUnloads = unloaded;
         stableChunks = -1;
@@ -205,7 +214,10 @@ final class TraversalFixture {
         info.setProperty("traverse.steps_per_leg", Integer.toString(stepsPerLeg));
         info.setProperty("traverse.full_view_chunks", Integer.toString(fullViewChunks));
         Files.writeString(Path.of("route-steps.csv"), samples);
-        if (timing != null) timing.save();
+        if (timing != null) {
+            timing.save();
+            workers.save(info);
+        }
         if (legs > 1) Files.writeString(Path.of("route-legs.csv"), endpoints);
         info.setProperty("traverse.blocks", Long.toString((long) renderedSteps * stepBlocks));
         info.setProperty("traverse.min_interval_ticks", Integer.toString(intervalTicks));

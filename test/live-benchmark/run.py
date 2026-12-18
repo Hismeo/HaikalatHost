@@ -33,6 +33,24 @@ def digest(path):
     return sha.hexdigest()
 
 
+def verify_installed(case, manifest, run):
+    """Check the actual guest classpath inputs even when two variants share their main jar."""
+    expected = {'hostperf.jar': manifest['hostperf_sha256']}
+    for entry in [run, *run['addons'], *run.get('libraries', [])]:
+        if entry.get('jar'):
+            # A report can be moved off the machine that captured it.
+            name = Path(entry['jar'].replace('\\', '/')).name
+            if name in expected:
+                raise ValueError(f'Duplicate mod file {name} in {case}')
+            expected[name] = entry['sha256']
+    installed = {jar.name: digest(jar) for jar in (case / 'mods').glob('*.jar')}
+    if expected != installed:
+        raise ValueError(f'Changed, missing or unexpected mod in {case}')
+    pack = case / 'resourcepacks/fixture.zip'
+    if run.get('pack_sha256') != (digest(pack) if pack.exists() else None):
+        raise ValueError(f'Changed or mismatched fixture pack in {case}')
+
+
 def fingerprint_world(root):
     files = [p for p in root.rglob('*') if p.is_file() and p.name != 'session.lock']
     return {p.relative_to(root).as_posix(): digest(p) for p in sorted(files)}
@@ -79,6 +97,10 @@ config="hostperf.mixins.json"
             'client': ['MouseMixin', 'SwapMixin', 'LevelTimerMixin']
                 + (semantic_mixins if args.verify_semantics else ['VisibleSectionsAccessor'] if args.section_timing else [])
                 + (['ResortProbeMixin'] if args.resort else [])
+                + (['VisualClockMixin'] if args.scene != 'world' else [])
+                + (['ParticleEngineProbe', 'ParticleAgeProbe', 'ParticleSizeProbe', 'ParticleColorProbe']
+                   if args.scene in ('particles', 'vehicles') else [])
+                + (['OwnershipMixin'] if args.competing_hook else [])
                 + (['MotionCameraMixin'] if args.phase == 'motion' or args.camera_step else [])
                 + (['HiddenWindowMixin'] if args.hidden else []),
             'injectors': {'defaultRequire': 1},
@@ -117,7 +139,7 @@ def run_client(args, out, run, probe, world, launch, world_hashes):
         if digest(jar) != run['sha256']:
             raise RuntimeError('Frozen renderer changed: ' + str(jar))
         install_archive(jar, folder / 'mods' / jar.name, args.compact)
-    for addon in run['addons']:
+    for addon in [*run['addons'], *run.get('libraries', [])]:
         jar = Path(addon['jar'])
         if digest(jar) != addon['sha256']:
             raise RuntimeError('Frozen add-on changed: ' + str(jar))
@@ -146,7 +168,8 @@ def run_client(args, out, run, probe, world, launch, world_hashes):
                       verifySemantics=str(args.verify_semantics).lower(), expectHost=str(run['type'] == 'host').lower(),
                       expectSodium=str(run['type'] == 'sodium' or any(addon['id'] == 'sodium' for addon in run['addons'])).lower(),
                       traverse=str(args.traverse).lower(), mixed=str(args.mixed).lower(), dense=str(args.dense).lower(),
-                      sectionTiming=str(args.section_timing).lower(),
+                      sectionTiming=str(args.section_timing).lower(), scene=args.scene,
+                      switchGraphics=str(args.switch_graphics).lower(), quietFrame=str(args.quiet_frame).lower(),
                       requireGl46=str(args.require_gl46).lower(),
                       syncDebug=str(run['sync_debug']).lower(), noErrorContext=str(args.no_error_context).lower(),
                       cameraStep=str(args.camera_step).lower(), stepDistance=args.step_distance,
@@ -289,7 +312,9 @@ def write_terrain_storage(folder, props, phases):
             writer = csv.DictWriter(file, sorted(set().union(*(row.keys() for row in rows))))
             writer.writeheader()
             writer.writerows(rows)
-        if 'handoffs' in rows[0]:
+        if 'worldStorage' in rows[0]:
+            write_world_boundaries(folder, rows)
+        elif 'handoffs' in rows[0]:
             write_terrain_boundaries(folder, rows)
     return rows
 
@@ -321,6 +346,33 @@ def validate_terrain_storage(folder, row):
         raise RuntimeError('Invalid mirror reuse or allocation accounting: ' + str(folder))
     if not valid_terrain_inputs(row):
         raise RuntimeError('Invalid terrain input counters: ' + str(folder))
+
+
+def write_world_boundaries(folder, storage):
+    """World submissions include composites and shared batch boundaries independent of callbacks."""
+    counters = ('nativeDraws', 'groups', 'submissions', 'callbacks', 'worldHandoffs', 'uploadBytes',
+                'vertexUploadBytes', 'indexUploadBytes', 'vertexWrites', 'indexWrites', 'fenceIssued', 'fenceComplete')
+    rows = []
+    for current in storage:
+        if (current.get('worldStorage') != 1 or any(current.get(key, -1) < 0 for key in counters)
+                or current['vertexUploadBytes'] + current['indexUploadBytes'] != current['uploadBytes']
+                or current['fenceIssued'] - current['fenceComplete'] != current.get('retiringBatches')
+                or current['worldHandoffs'] > current['callbacks'] or current['groups'] > current['nativeDraws']):
+            raise RuntimeError('Invalid world storage counters: ' + str(folder))
+    for start, end in zip(storage, storage[1:]):
+        if not end['phase']:
+            continue
+        delta = {key: end[key] - start[key] for key in counters}
+        if (min(delta.values()) < 0 or delta['worldHandoffs'] > delta['callbacks']
+                or delta['groups'] > delta['nativeDraws']):
+            raise RuntimeError('Invalid world storage window: ' + str(folder))
+        rows.append(dict(phase=end['phase'], start_epoch_ms=end['start_epoch_ms'], end_epoch_ms=end['end_epoch_ms'],
+                         **delta))
+    if rows:
+        with (folder / 'world-boundaries.csv').open('w', newline='', encoding='utf8') as file:
+            writer = csv.DictWriter(file, list(rows[0]))
+            writer.writeheader()
+            writer.writerows(rows)
 
 
 def write_terrain_boundaries(folder, storage):
@@ -618,11 +670,12 @@ def main():
     parser.add_argument('--variant-config', action='append', default=[], help='Set label=file for a Host TOML or standalone sodium-options.json')
     parser.add_argument('--variant-pack', action='append', default=[], help='Select label=ResourcePack.zip for one case')
     parser.add_argument('--variant-addon', action='append', default=[], help='Install label:modid=Addon.jar in one case')
+    parser.add_argument('--variant-library', action='append', default=[], help='Install label=Library.jar without expecting a mod ID')
     parser.add_argument('--prism', type=Path, default=Path(os.getenv('APPDATA', Path.home())) / 'PrismLauncher')
     parser.add_argument('--runtime-cache', type=Path, help='Use SHA-1 verified files here for missing Prism libraries')
     java_home = os.getenv('JAVA_HOME')
     parser.add_argument('--java-home', type=Path, default=java_home, required=not java_home, help='Java 21 home (defaults to JAVA_HOME)')
-    parser.add_argument('--compile-mc', type=Path, default=ROOT / 'build/moddev/artifacts/neoforge-21.1.215.jar')
+    parser.add_argument('--compile-mc', type=Path, default=ROOT / 'host-neoforge/build/moddev/artifacts/neoforge-21.1.215.jar')
     api_name = 'HKLBenchmark-0.1.0-SNAPSHOT-api.jar'
     bundled = ROOT / 'vendor/HKLBenchmark' / api_name
     parser.add_argument('--hkl-api', type=Path, default=bundled if bundled.is_file()
@@ -631,7 +684,9 @@ def main():
     parser.add_argument('--width', type=int, default=1280)
     parser.add_argument('--height', type=int, default=720)
     parser.add_argument('--distance', type=int, default=16)
-    parser.add_argument('--graphics', choices=['FANCY', 'FABULOUS'], default='FANCY')
+    parser.add_argument('--graphics', choices=['FAST', 'FANCY', 'FABULOUS'], default='FANCY')
+    parser.add_argument('--quiet-frame', action='store_true', help='Compare a complete world frame with the stage listener unregistered at each checkpoint')
+    parser.add_argument('--switch-graphics', action='store_true', help='Cycle Fancy, Fabulous, Fast and Fancy at the four readback checkpoints')
     parser.add_argument('--yaw', type=float, default=80.85)
     parser.add_argument('--pitch', type=float, default=38.25)
     parser.add_argument('--warmup', type=int, default=30, help='Minimum seconds of settled warmup per phase')
@@ -649,6 +704,8 @@ def main():
     parser.add_argument('--shared-vbo', action='store_true', help='Draw a real Solid VBO twice from a third-party callback and check its uniforms')
     parser.add_argument('--rejected-close', action='store_true', help='Exercise the stock render-thread guard before shared VBO draws')
     parser.add_argument('--mixed', action='store_true', help='Measure a fixed world view with additional entities, particles and HUD')
+    parser.add_argument('--scene', choices=('world', 'objects', 'poses', 'actors', 'creatures', 'vehicles', 'displays', 'figures', 'edits', 'particles', 'night', 'sunset', 'storm', 'border'), default='world')
+    parser.add_argument('--competing-hook', action='store_true', help='Inject a foreign world hook to verify safe handoff')
     parser.add_argument('--hidden', action='store_true', help='Create an invisible GL 4.6 window')
     parser.add_argument('--traverse', action='store_true', help='Replace fixed/turn with an acknowledged cold-approach route')
     parser.add_argument('--section-timing', action='store_true', help='Track visible terrain and queues throughout a multi-leg route')
@@ -672,6 +729,10 @@ def main():
         parser.error('--camera-step distance must be positive and at most 32 blocks')
     args.step_distance = args.camera_step or 0
     args.camera_step = args.camera_step is not None
+    if args.quiet_frame and (not args.verify_semantics or args.scene != 'world' or args.camera_step):
+        parser.error('--quiet-frame requires the standard world with --verify-semantics and no --camera-step')
+    if args.switch_graphics and (not args.verify_semantics or args.graphics != 'FANCY' or args.resort):
+        parser.error('--switch-graphics requires --verify-semantics --graphics FANCY without --resort')
     if (args.resort or args.shared_vbo or args.camera_step) and not args.verify_semantics:
         parser.error('--resort, --shared-vbo and --camera-step require --verify-semantics')
     if args.tripwire and (not args.resort or args.graphics != 'FABULOUS'):
@@ -685,6 +746,12 @@ def main():
     if args.verify_semantics and (args.traverse or args.phase or args.mixed or args.jfr
                                   or args.keep_window or args.require_gl46 or args.repeats != 1):
         parser.error('Semantic verification runs each variant once and exits after the lifecycle scenario')
+    if args.scene != 'world' and not args.verify_semantics:
+        parser.error('Visual fixtures require --verify-semantics')
+    if args.competing_hook and not args.verify_semantics:
+        parser.error('The competing hook requires --verify-semantics')
+    if args.scene in ('objects', 'poses', 'actors', 'creatures', 'vehicles', 'displays', 'figures', 'edits'):
+        args.yaw, args.pitch = 0, 18
     if args.hidden and not (args.verify_semantics or args.allow_unfocused):
         parser.error('--hidden frame sampling requires --allow-unfocused')
     if args.matched_orders < 0 or 2 * args.matched_orders > args.repeats:
@@ -735,6 +802,13 @@ def main():
     if len(variants) != len(setups):
         parser.error('Duplicate variant label')
     addons = {v['name']: {} for v in variants}
+    libraries = {v['name']: {} for v in variants}
+    for spec in args.variant_library:
+        name, equals, file = spec.partition('=')
+        path = Path(file)
+        if name not in libraries or not equals or path.suffix != '.jar' or path.name in libraries[name]:
+            parser.error('Expected a unique --variant-library label=Library.jar')
+        libraries[name][path.name] = path.resolve(strict=True)
     for spec in args.variant_addon:
         key, equals, file = spec.partition('=')
         name, colon, mod_id = key.partition(':')
@@ -787,6 +861,7 @@ def main():
         source = setup.pop('source')
         setup['jar'] = None
         setup['addons'] = []
+        setup['libraries'] = []
         artifact_dir = out / 'artifacts' / name
         if source:
             frozen = artifact_dir / source.name
@@ -806,6 +881,13 @@ def main():
             frozen.parent.mkdir(parents=True, exist_ok=True)
             shutil.copyfile(addon, frozen)
             setup['addons'].append(dict(id=mod_id, jar=str(frozen), sha256=digest(frozen)))
+        for filename, library in libraries[name].items():
+            if filename in {probe.name, Path(setup['jar'] or '').name, *(e + '.jar' for e in addons[name])}:
+                parser.error('Library name collides with a mod: ' + filename)
+            frozen = artifact_dir / 'libraries' / filename
+            frozen.parent.mkdir(parents=True, exist_ok=True)
+            shutil.copyfile(library, frozen)
+            setup['libraries'].append(dict(jar=str(frozen), sha256=digest(frozen)))
         if name in packs:
             artifact_dir.mkdir(parents=True, exist_ok=True)
             frozen = artifact_dir / 'fixture.zip'
@@ -821,11 +903,11 @@ def main():
                     require_gl46=args.require_gl46, no_error_context=args.no_error_context,
                     focused=not args.allow_unfocused and not args.verify_semantics,
                     verify_semantics=args.verify_semantics, resort=args.resort, shared_vbo=args.shared_vbo, hidden=args.hidden,
-                    rejected_close=args.rejected_close,
+                    rejected_close=args.rejected_close, switch_graphics=args.switch_graphics, quiet_frame=args.quiet_frame,
                     camera_step=args.camera_step, step_distance=args.step_distance, yaw=args.yaw, pitch=args.pitch,
                     tripwire=args.tripwire, relink=args.relink, post_boundary=args.post_boundary,
-                    compact=args.compact,
-                    fixture='mixed' if args.mixed else 'dense' if args.dense else 'world',
+                    compact=args.compact, competing_hook=args.competing_hook,
+                    fixture='mixed' if args.mixed else 'dense' if args.dense else args.scene,
                     warmup_min_frames=None if args.verify_semantics else args.warmup_frames,
                     short_warmup=not args.verify_semantics and (args.warmup < 30 or args.warmup_frames < 2000), options=options(args),
                     traverse=dict(steps=args.travel_steps, step_blocks=args.travel_step_blocks,

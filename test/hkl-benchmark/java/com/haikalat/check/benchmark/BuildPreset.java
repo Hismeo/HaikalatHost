@@ -1,0 +1,181 @@
+package com.haikalat.check.benchmark;
+
+import com.haikalat.benchmark.api.BenchmarkPreset;
+import com.haikalat.host.renderer.api.asset.Layer;
+import com.haikalat.host.renderer.api.input.Cell;
+import com.haikalat.host.renderer.api.input.Cell.Face;
+import com.haikalat.host.renderer.api.input.FaceCorners;
+import com.haikalat.host.renderer.api.input.SectionInput;
+import com.haikalat.host.renderer.terrain.mesh.MeshExchange;
+import com.haikalat.host.renderer.terrain.mesh.SectionBuilder;
+import com.haikalat.host.renderer.terrain.mesh.SectionMesh;
+import java.io.DataInputStream;
+import java.io.IOException;
+import java.io.InputStream;
+import java.util.Arrays;
+import java.util.BitSet;
+import java.util.List;
+
+/** HKS1 stores occupancy only. Use solid cubes, an air halo, AO and a synthetic sky gradient. */
+public final class BuildPreset implements BenchmarkPreset.WithInput {
+    @Override public String id() { return "host-build"; }
+
+    @Override public List<String> variants() { return List.of("default", "compact", "exchange", "window", "cube"); }
+
+    @Override public Workload open(String variant, InputStream input) throws IOException {
+        if (!variants().contains(variant)) throw new IllegalArgumentException(variant);
+        return new Build(new DataInputStream(input),variant.equals("compact"),variant.equals("exchange"),variant.equals("window"),variant.equals("cube"));
+    }
+
+    private static final class Build implements Workload {
+        private final SectionBuilder builder;
+        private final boolean compact;
+        private final MeshExchange exchange;
+        private final SectionMesh[] pending;
+        private final Volume[] sample;
+        private final long expected;
+
+        Build(DataInputStream data, boolean compact, boolean transfer, boolean window, boolean cube) throws IOException {
+            this.compact = compact;
+            exchange = window ? new MeshExchange(8) : transfer ? new MeshExchange(1) : null;
+            pending = window ? new SectionMesh[32] : null;
+            builder = new SectionBuilder(compact,false,exchange);
+            int count = Hks.count(data);
+            sample = new Volume[Math.min(count,128)];
+            int[] queue = new int[4096];
+            long hash = 1, bytes = 0;
+            int consumed = 0;
+            // HKLBenchmark hashes the stream actually consumed by each fork. skip() bypasses that digest.
+            byte[] unused = new byte[512];
+            for (int i=0; i<sample.length; i++) {
+                int at = (int)((2L*i+1)*count/(2*sample.length));
+                while (consumed < at) {
+                    data.readFully(unused);
+                    consumed++;
+                }
+                BitSet mask = Hks.read(data);
+                consumed = at+1;
+                var volume = sample[i] = new Volume(mask,cube);
+                if (cube) verifyCube(mask,volume);
+                int size = volume.referenceBytes();
+                bytes += size;
+                long visibility = mask.cardinality()<256 ? SectionMesh.OPEN : Hks.reference(mask,queue);
+                hash = checksum(hash,size,visibility);
+            }
+            for (; consumed<count; consumed++) data.readFully(unused);
+            if (data.read()!=-1 || bytes==0) throw new IOException("Trailing data or empty sample");
+            expected = hash;
+            System.out.println("HKS1 sections="+count+" sample="+sample.length+" bytes="+(compact ? bytes/7*5 : bytes)
+                    +" checksum="+hash);
+        }
+
+        private static long checksum(long hash,int bytes,long visibility) {
+            return (hash*31+bytes)*31+visibility;
+        }
+
+        /** Outside the measured load. Logical face counts alone cannot catch AO or UV mistakes. */
+        private void verifyCube(BitSet mask,Volume volume) {
+            var regular=builder.build(new Volume(mask,false),0,0,0,() -> false);
+            var baked=builder.build(volume,0,0,0,() -> false);
+            if (regular.connectivity()!=baked.connectivity() || !Arrays.deepEquals(regular.layers(),baked.layers()))
+                throw new AssertionError("Predecoded cube changed vertex words or connectivity");
+        }
+
+        @Override public long execute() {
+            long hash=1;
+            int busy=0;
+            for (var volume : sample) {
+                var mesh=builder.build(volume,0,0,0,() -> false);
+                int bytes=mesh.bytes();
+                if (compact && bytes>0) {
+                    if (!mesh.compact(Layer.SOLID.ordinal()) || bytes%80!=0)
+                        throw new AssertionError("Synthetic cubes should pack exactly");
+                    bytes=bytes/5*7; // Compare logical face counts with the same reference in both variants.
+                }
+                hash=checksum(hash,bytes,mesh.connectivity());
+                if (pending!=null) {
+                    pending[busy++]=mesh;
+                    if (busy==pending.length) {
+                        release(busy);
+                        busy=0;
+                    }
+                } else if (exchange!=null) exchange.release(mesh);
+            }
+            if (busy!=0) release(busy);
+            return hash;
+        }
+
+        private void release(int count) {
+            for (int i=0;i<count;i++) {
+                exchange.release(pending[i]);
+                pending[i]=null;
+            }
+        }
+
+        @Override public void validate(long result) {
+            if (result!=expected) throw new AssertionError("Face count or visibility mismatch");
+        }
+    }
+
+    private static final class Volume implements SectionInput.Snapshot {
+        private static final Face[] FACES = Face.values();
+        private static final int[][] CUBE = new int[6][32];
+        private static final int[] CORNERS = new int[6];
+        private final boolean cube;
+        private static final int BLOCK = Cell.FULL|Cell.SOLID|Cell.BLOCKS_LIGHT|Cell.MODEL;
+        private final int[] flags = new int[Cell.COUNT];
+
+        static {
+            for (Face normal : FACES) {
+                int[] face = CUBE[normal.ordinal()];
+                for (int i=0; i<4; i++) {
+                    float u=(i==1 || i==2) ? 1:0, v=i<2 ? 0:1;
+                    face[8*i]   = Float.floatToRawIntBits(normal.x==0 ? u : Math.max(0,normal.x));
+                    face[8*i+1] = Float.floatToRawIntBits(normal.y==0 ? v : Math.max(0,normal.y));
+                    face[8*i+2] = Float.floatToRawIntBits(normal.z==0 ? (normal.x==0?v:u) : Math.max(0,normal.z));
+                    face[8*i+3] = -1;
+                    face[8*i+4] = Float.floatToRawIntBits(u);
+                    face[8*i+5] = Float.floatToRawIntBits(v);
+                }
+                int order=FaceCorners.order(normal,face);
+                if (order==FaceCorners.GENERAL) throw new AssertionError("Unrecognized synthetic cube");
+                CORNERS[normal.ordinal()]=order;
+            }
+        }
+
+        Volume(BitSet occupied,boolean cube) {
+            this.cube=cube;
+            Arrays.fill(flags,Cell.AIR);
+            for (int i=occupied.nextSetBit(0); i>=0; i=occupied.nextSetBit(i+1)) {
+                flags[Cell.index(i&15,i>>8,(i>>4)&15)] = cube ? BLOCK|Cell.DIRECTIONAL : BLOCK;
+            }
+        }
+
+        int referenceBytes() {
+            int faces = 0;
+            for (int i=0; i<flags.length; i++) {
+                if (flags[i]==Cell.AIR) continue;
+                for (Face face : FACES) if (flags[i+face.step]==Cell.AIR) faces++;
+            }
+            return faces*4*SectionMesh.WORDS*Integer.BYTES;
+        }
+
+        @Override public void quads(int cell,int mask,SectionInput.ModelSink sink) {
+            for (int bits=mask; bits!=0; bits&=bits-1) {
+                int side=Integer.numberOfTrailingZeros(bits);
+                if (cube) sink.cube(Layer.SOLID,FACES[side],CUBE[side],-1,.8f,true,FACES[side],CORNERS[side]);
+                else sink.quad(Layer.SOLID,FACES[side],CUBE[side],-1,.8f,true,0,0,0);
+            }
+        }
+
+        @Override public int[] decodedFlags() { return cube ? flags : null; }
+        @Override public int flags(int cell) { return flags[cell]; }
+        @Override public int light(int cell) { return Math.clamp(Cell.y(cell),0,15)<<20; }
+        @Override public float ambient(int cell) { return flags[cell]==Cell.AIR?1f:.2f; }
+        @Override public float shade(Face face) { return .8f; }
+        @Override public boolean globalEntity(int cell) { throw new AssertionError(); }
+        @Override public float fluidHeight(int cell,int id) { throw new AssertionError(); }
+        @Override public SectionInput.Fluid fluid(int cell,SectionInput.VertexSink sink) { throw new AssertionError(); }
+        @Override public void extras(SectionInput.VertexSink sink) {}
+    }
+}

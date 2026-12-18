@@ -1,0 +1,68 @@
+// Standalone providers. Neither the game nor HKLBenchmark is a dependency of the renderer.
+def renderer = project(':host-renderer')
+def hkl = gradle.includedBuilds.find { it.name == 'HKLBenchmark' }
+def apiFile = project.ext.benchmarkApiFile
+def classes = tasks.register('compileHostBenchmarks', JavaCompile) {
+    dependsOn 'benchmarkApi', renderer.tasks.named('classes')
+    source fileTree('test/hkl-benchmark/java') { include '**/*.java' }
+    destinationDirectory = layout.buildDirectory.dir('classes/hostBenchmarks')
+    classpath = files(apiFile, renderer.sourceSets.main.output, renderer.configurations.compileClasspath)
+    sourceCompatibility = '21'
+    targetCompatibility = '21'
+    options.release = 21
+}
+def providersJar = tasks.register('hostBenchmarkJar', Jar) {
+    dependsOn classes
+    archiveBaseName = 'host-benchmarks'
+    destinationDirectory = layout.buildDirectory.dir('benchmarks')
+    from classes.flatMap { it.destinationDirectory }
+    from 'test/hkl-benchmark/resources'
+}
+if (hkl != null || apiFile.isFile()) tasks.named('check') { dependsOn providersJar }
+
+def baseline = providers.gradleProperty('benchmarkA').orNull
+def candidate = providers.gradleProperty('benchmarkB').orNull
+def variantA = providers.gradleProperty('benchmarkVariantA').getOrElse('default')
+def variantB = providers.gradleProperty('benchmarkVariantB').orNull
+def paired = baseline != null || candidate != null || variantB != null
+def preset = providers.gradleProperty('benchmarkPreset').getOrElse('host-turn')
+def dataset = providers.gradleProperty('benchmarkInput').orNull
+def output = layout.buildDirectory.dir('reports/hkl').get().asFile
+def dist = hkl == null ? null : new File(hkl.projectDir, 'build/install/HKLBenchmark/lib')
+def rendererJar = renderer.tasks.named('jar', Jar).flatMap { it.archiveFile }
+def forks = providers.gradleProperty('benchmarkForks').getOrElse(paired ? '6' : '2')
+def warmup = providers.gradleProperty('benchmarkWarmup').getOrElse('4')
+def iterations = providers.gradleProperty('benchmarkIterations').getOrElse('6')
+def millis = providers.gradleProperty('benchmarkMillis').getOrElse('250')
+tasks.register('hostBenchmark', JavaExec) {
+    group = 'verification'
+    description = 'Run CPU renderer workloads with HKLBenchmark and independent JMH forks.'
+    dependsOn providersJar
+    if (dist != null) {
+        dependsOn hkl.task(':installDist')
+        classpath fileTree(dist) { include '*.jar' }
+    }
+    classpath files(providersJar, renderer.configurations.runtimeClasspath, rootProject.hostCore.jar)
+    mainClass = 'com.haikalat.benchmark.Main'
+    args '--preset', preset, '--out', output.absolutePath, '--forks', forks, '--warmup', warmup,
+            '--iterations', iterations, '--time-ms', millis
+    if (dataset != null) {
+        inputs.file(file(dataset))
+        args '--input', file(dataset).absolutePath
+    }
+    if (paired) args '--ab', variantA + ',' + (variantB ?: 'default')
+    else args '--variant', variantA
+    if (baseline != null || candidate != null) {
+        if (baseline == null || candidate == null) throw new GradleException('Supply both -PbenchmarkA and -PbenchmarkB.')
+        if ([file(baseline), file(candidate)].contains(rendererJar.get().asFile)) {
+            dependsOn renderer.tasks.named('jar')
+        }
+        inputs.files(file(baseline), file(candidate))
+        args '--jar-a', file(baseline).absolutePath, '--jar-b', file(candidate).absolutePath
+    } else {
+        classpath files(rendererJar)
+    }
+    doFirst {
+        if (dist == null) throw new GradleException('Set -PhklBenchmarkDir=<HKLBenchmark source tree> to run JMH.')
+    }
+}

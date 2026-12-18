@@ -1,0 +1,99 @@
+import java.util.zip.ZipFile
+
+// Inspect both classpaths and class-file constants. Imports alone miss method descriptors,
+// annotation types, generated classes, lambda targets and fully qualified names.
+def renderer = project(':host-renderer')
+def platform = findProject(':host-neoforge')
+def rendererCp = renderer.configurations.compileClasspath
+def transformCp = platform == null ? files() : platform.configurations.asmAdapterCompileClasspath
+def trees = [renderer: renderer.sourceSets.main.output.classesDirs]
+if (platform != null) {
+    trees.game = platform.sourceSets.main.output.classesDirs
+    trees.transformer = platform.sourceSets.asmAdapter.output.classesDirs
+}
+def marker = layout.buildDirectory.file('verification/boundaries.txt')
+
+tasks.register('verifyBoundaries') {
+    group = 'verification'
+    inputs.files(rendererCp, transformCp).withPropertyName('classpath')
+    trees.each { name, dirs -> inputs.files(dirs).withPropertyName(name) }
+    outputs.file(marker)
+    doLast {
+        def banned = ['net/minecraft/', 'com/mojang/blaze3d/', 'net/neoforged/',
+                      'org/spongepowered/asm/', 'com/llamalad7/mixinextras/', 'org/objectweb/asm/']
+        def fail = { what, dep -> throw new GradleException("Boundary violation in $what -> $dep") }
+        def checkPath = { files, List forbidden -> files.each { file ->
+            if (file.directory) {
+                forbidden.each { if (new File(file, it).exists()) fail(file, it) }
+            } else new ZipFile(file).withCloseable { jar ->
+                def invalid = jar.entries().find { entry -> forbidden.any { entry.name.startsWith(it) } }
+                if (invalid) fail(file, invalid.name)
+            }
+        } }
+        def root = 'com/haikalat/host/'
+        def engine = 'com/kaleblangley/haikalat/'
+        checkPath(rendererCp, banned)
+        checkPath(transformCp, ['net/minecraft/', 'com/mojang/blaze3d/', 'net/neoforged/neoforge/', root, engine])
+        def edges = [:].withDefault { [] as Set }
+        def count = 0
+        trees.each { kind, dirs ->
+            dirs.each { folder ->
+                if (!folder.exists()) return
+                folder.eachFileRecurse { f ->
+                    if (!f.name.endsWith('.class')) return
+                    def name = folder.toPath().relativize(f.toPath()).toString().replace('\\','/').split('\\$')[0].replace('.class','')
+                    def data = f.getText('ISO-8859-1')
+                    def reject = { List patterns -> patterns.each { if (data.contains(it)) fail(name, it) } }
+                    if (kind == 'renderer') {
+                        reject(banned + ['java/lang/reflect/', 'com/haikalat/host/minecraft/'])
+                        if (name.startsWith(root+'renderer/api/') && name != root+'renderer/api/HostRenderer') reject([engine])
+                        if (data.contains('java/lang/Class') && data.contains('forName')) fail(name,'Class.forName')
+                    }
+                    if (kind == 'transformer') {
+                        reject(['net/minecraft/', 'com/mojang/blaze3d/', 'org/spongepowered/', engine,
+                                root+'minecraft/',root+'renderer/'])
+                    }
+                    if (kind == 'game') {
+                        // A handler may read baked quads, but must not create a second world
+                        // visibility graph, section compiler or stock terrain vertex buffer.
+                        def render = 'net/minecraft/client/renderer/'
+                        reject([engine, render+'ViewArea', render+'SectionOcclusionGraph',
+                                render+'chunk/SectionCompiler', 'com/mojang/blaze3d/vertex/VertexBuffer'])
+                        // The profiler hook has a method descriptor for the getter it bypasses.
+                        if (name != root+'mixin/update/ClientMetricsMixin')
+                            reject([render+'chunk/SectionRenderDispatcher'])
+                        // Only explicitly requested NeoForge geometry uses the native region.
+                        if (name != root+'minecraft/neoforge/model/ExtraGeometry')
+                            reject([render+'chunk/RenderRegionCache', render+'chunk/RenderChunkRegion'])
+                        if (!name.startsWith(root+'mixin/')) reject([root+'mixin/'])
+                        if (!name.startsWith(root+'minecraft/') && !name.startsWith(root+'mixin/')) {
+                            reject(['net/minecraft/','com/mojang/blaze3d/'])
+                        }
+                    }
+                    def pkg = name.substring(0,name.lastIndexOf('/'))
+                    data.eachMatch(/com\/haikalat\/host\/[a-zA-Z0-9_\/]+/) { String ref ->
+                        if (kind == 'renderer' && !ref.startsWith(root+'renderer/')) fail(name,ref)
+                        if (kind == 'game' && ref.startsWith(root+'renderer/') && !ref.startsWith(root+'renderer/api/')) fail(name,ref)
+                        def other = ref.substring(0, ref.lastIndexOf('/'))
+                        if (name.startsWith(root+'renderer/api/') && name != root+'renderer/api/HostRenderer'
+                                && !ref.startsWith(root+'renderer/api/')) fail(name,ref)
+                        if (pkg != other) edges[pkg].add(other)
+                    }
+                    count++
+                }
+            }
+        }
+        def finished = [] as Set
+        def pending = [] as LinkedHashSet
+        Closure visit
+        visit = { p ->
+            if (finished.contains(p)) return
+            if (!pending.add(p)) fail(p, "package cycle $pending")
+            if (edges.containsKey(p)) edges[p].each { visit(it) }
+            pending.remove(p)
+            finished.add(p)
+        }
+        edges.keySet().each { visit(it) }
+        marker.get().asFile.text = "$count classes checked\n"
+    }
+}

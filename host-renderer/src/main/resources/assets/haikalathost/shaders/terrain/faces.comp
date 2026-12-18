@@ -1,0 +1,188 @@
+#version 450 core
+
+// One workgroup owns a draw, its output index range, and (for larger draws) its cache row.
+// Geometry order and the quad diagonal stay identical to the shared sequential index buffer.
+layout(local_size_x=128) in;
+struct Draw {
+    uint count, instanceCount, firstIndex, baseVertex, baseInstance;
+    uint originalCount, generationLo, generationHi;
+};
+layout(std430, binding=1) buffer Indirect { Draw draws[]; };
+layout(std430, binding=2) readonly buffer Origins { float positions[]; };
+layout(std430, binding=3) readonly buffer Geometry { uint words[]; };
+layout(std430, binding=4) buffer Indices { uint indices[]; };
+uniform int FirstDraw;
+uniform int CacheStart;
+#ifdef HOST_BALLOT_32
+uniform int DirectionStart = -1;
+#endif
+uniform int VertexWords = 7;
+uniform int AllowCulling;
+uniform vec3 EyeCell;
+
+uint away(float d) { return d < -16.0 ? 1u : d > 16.0 ? 2u : 0u; }
+
+uint hiddenDirections(uint row) {
+    if (AllowCulling == 0) return 0u;
+    uint i = row * 3u;
+    vec3 d = vec3(positions[i], positions[i+1u], positions[i+2u]) - EyeCell;
+    if (any(greaterThan(abs(d), vec3(1024.0)))) return 0u;
+    return away(d.x) | (away(d.y) << 2u) | (away(d.z) << 4u);
+}
+
+vec3 pointAt(uint vertex) {
+    uint w = vertex * uint(VertexWords);
+    if (VertexWords == 5) {
+        if ((words[w+1u] >> 16u) != 0xfbffu)
+            return vec3(unpackHalf2x16(words[w]), unpackHalf2x16(words[w+1u]).x);
+        w += words[w];
+    }
+    return uintBitsToFloat(uvec3(words[w], words[w+1u], words[w+2u]));
+}
+
+// Coordinates are permuted cyclically so the winding test always uses the same plane.
+// Conservatively retain sloped, tiny, out-of-section, non-finite and twisted geometry.
+uint rectangle(vec3 a, vec3 b, vec3 c, vec3 d, uint first) {
+    if (!(a.x == b.x && a.x == c.x && a.x == d.x
+            && all(greaterThanEqual(a, vec3(0.0))) && all(lessThanEqual(a, vec3(16.0)))
+            && all(greaterThanEqual(c.yz, vec2(0.0))) && all(lessThanEqual(c.yz, vec2(16.0)))
+            && all(greaterThanEqual(abs(c.yz-a.yz), vec2(0.5))))) return 0u;
+    bool positive = (c.y > a.y) == (c.z > a.z);
+    if (b.y == c.y && b.z == a.z && d.y == a.y && d.z == c.z)
+        return first + (positive ? 1u : 0u);
+    if (b.y == a.y && b.z == c.z && d.y == c.y && d.z == a.z)
+        return first + (positive ? 0u : 1u);
+    return 0u;
+}
+
+// 0 = always visible. Codes 1..6 correspond to the bits of hiddenDirections.
+// Only a rectangle spanning two non-degenerate axes can receive a code.
+uint classify(uint base, uint mask) {
+    vec3 a = pointAt(base), b = pointAt(base+1u), c = pointAt(base+2u), d = pointAt(base+3u);
+    if ((mask & 3u) != 0u && a.x == c.x) return rectangle(a,b,c,d,1u);
+    if ((mask & 12u) != 0u && a.y == c.y) return rectangle(a.yzx,b.yzx,c.yzx,d.yzx,3u);
+    if ((mask & 48u) != 0u && a.z == c.z) return rectangle(a.zxy,b.zxy,c.zxy,d.zxy,5u);
+    return 0u;
+}
+
+#ifdef HOST_BALLOT_32
+// Each subgroup owns a complete group of 32 consecutive quads. Adjacent
+// allocations cannot alias these records, even if their starts are unaligned.
+// For the incomplete last group, just inspect the small tail in the usual way.
+uint direction(uint base, uint q, bool reuse) {
+    uint dst = uint(DirectionStart) + ((base / 128u) + (q / 32u)) * 3u;
+    if (reuse) {
+        uint bit = gl_SubgroupInvocationID;
+        return ((indices[dst] >> bit) & 1u) | (((indices[dst+1u] >> bit) & 1u) << 1u)
+                | (((indices[dst+2u] >> bit) & 1u) << 2u);
+    }
+    uint code = classify(base + q * 4u, 63u);
+    uvec3 planes;
+    planes.x = subgroupBallot((code & 1u) != 0u).x;
+    planes.y = subgroupBallot((code & 2u) != 0u).x;
+    planes.z = subgroupBallot((code & 4u) != 0u).x;
+    if (gl_SubgroupInvocationID == 0u) {
+        indices[dst] = planes.x;
+        indices[dst+1u] = planes.y;
+        indices[dst+2u] = planes.z;
+    }
+    return code;
+}
+#endif
+
+void emitQuad(uint start, uint v) {
+    // The indirect command uses an index offset. The SSBO uses 32-bit words.
+    uint word = start >> 1u;
+    indices[word] = v | ((v + 1u) << 16u);
+    indices[word+1u] = (v + 2u) * 0x00010001u;
+    indices[word+2u] = (v + 3u) | (v << 16u);
+}
+
+shared uint votes[4];
+shared uint cached;
+void main() {
+    uint row = uint(FirstDraw) + gl_WorkGroupID.x;
+    uint lane = gl_LocalInvocationID.x;
+#ifdef HOST_BALLOT_32
+    // Use subgroup order only for four complete 32-lane subgroups. Logical lane,
+    // rather than local invocation order, owns both the input quad and its output rank.
+    bool ballotPath = gl_NumSubgroups == 4u;
+    if (ballotPath) lane = gl_SubgroupID * 32u + gl_SubgroupInvocationID;
+#endif
+    uint base = draws[row].baseVertex;
+    uint first = (base / 4u) * 6u;
+    uint count = draws[row].originalCount / 6u;
+    uint mask = hiddenDirections(row);
+    uint cache = uint(CacheStart) + ((base / 4u) / 64u) * 4u;
+    if (lane == 0u) {
+        draws[row].firstIndex = first;
+        cached = 0u;
+        if (count >= 64u && indices[cache] == draws[row].generationLo
+                && indices[cache+1u] == draws[row].generationHi) {
+            uint tag = indices[cache+2u];
+            if ((tag & 63u) == mask) {
+                draws[row].count = indices[cache+3u];
+                cached = 1u;
+            } else cached = tag & 64u;
+        }
+    }
+    barrier();
+    if (cached == 1u) return;
+    uint flagsWritten = cached;
+#ifdef HOST_BALLOT_32
+    bool cacheDirections = ballotPath && count >= 64u && DirectionStart >= 0;
+    if (cacheDirections && mask != 0u) flagsWritten = 64u;
+#endif
+
+    uint written = 0u;
+    if (mask == 0u) {
+        for (uint q = lane; q < count; q += 128u) emitQuad(first + q * 6u, q * 4u);
+        written = count;
+    } else {
+        uint bucket = lane >> 5u;
+        uint bit = 1u << (lane & 31u);
+        for (uint batch = 0u; batch < count; batch += 128u) {
+            uint q = batch + lane;
+            uint code = 0u;
+#ifdef HOST_BALLOT_32
+            if (cacheDirections && (q / 32u) < (count / 32u)) {
+                code = direction(base, q, cached == 64u);
+            } else
+#endif
+            if (q < count) code = classify(base + q * 4u, mask);
+            bool keep = q < count && ((1u << code) & (mask << 1u)) == 0u;
+#ifdef HOST_BALLOT_32
+            if (ballotPath) {
+                uint flags = subgroupBallot(keep).x;
+                if (gl_SubgroupInvocationID == 0u) votes[bucket] = flags;
+            } else
+#endif
+            {
+                if (lane < 4u) votes[lane] = 0u;
+                barrier();
+                if (keep) atomicOr(votes[bucket], bit);
+            }
+            barrier();
+            uvec4 bits = uvec4(votes[0], votes[1], votes[2], votes[3]);
+            barrier();
+            uvec4 sizes = uvec4(bitCount(bits));
+            if (keep) {
+                uint rank = uint(bitCount(bits[bucket] & (bit - 1u)));
+                if (bucket >= 1u) rank += sizes.x;
+                if (bucket >= 2u) rank += sizes.y;
+                if (bucket >= 3u) rank += sizes.z;
+                emitQuad(first + (written + rank) * 6u, q * 4u);
+            }
+            written += sizes.x + sizes.y + sizes.z + sizes.w;
+        }
+    }
+    if (lane == 0u) {
+        draws[row].count = written * 6u;
+        if (count >= 64u) {
+            indices[cache] = draws[row].generationLo;
+            indices[cache+1u] = draws[row].generationHi;
+            indices[cache+2u] = mask | flagsWritten;
+            indices[cache+3u] = written * 6u;
+        }
+    }
+}

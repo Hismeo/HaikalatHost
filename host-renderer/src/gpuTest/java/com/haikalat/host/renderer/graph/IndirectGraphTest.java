@@ -1,0 +1,120 @@
+package com.haikalat.host.renderer.graph;
+
+import com.haikalat.host.renderer.api.input.FrameInput;
+import com.haikalat.host.renderer.api.input.RenderOptions;
+import com.haikalat.host.renderer.api.interop.Target;
+import com.haikalat.host.renderer.api.interop.Target.Slot;
+import com.haikalat.host.renderer.api.interop.Targets;
+import com.haikalat.host.renderer.diagnostics.Counters;
+import com.haikalat.host.renderer.graph.pipeline.Recorder;
+import com.haikalat.host.renderer.runtime.FrameCoordinator;
+import com.kaleblangley.haikalat.backend.buffer.GlBuffer;
+import com.kaleblangley.haikalat.backend.shader.ShaderProgram;
+import com.kaleblangley.haikalat.core.command.CommandBuffer;
+import com.kaleblangley.haikalat.rendering.geometry.IndexedDraw;
+import org.joml.Matrix4f;
+import org.joml.Quaternionf;
+import static org.lwjgl.opengl.GL46C.*;
+
+/** The only visibility between the compute write and the real MDI fetch comes from the graph. */
+public final class IndirectGraphTest {
+    private static final String COMPUTE = """
+        #version 450 core
+        layout(local_size_x=1) in;
+        layout(std430,binding=1) writeonly buffer Indirect { uint commands[]; };
+        uniform int Count;
+        void main() {
+            commands[0]=uint(Count); commands[1]=1u;
+            commands[2]=0u; commands[3]=0u; commands[4]=0u;
+        }
+        """;
+    private static final String VERTEX = """
+        #version 450 core
+        void main() {
+            vec2 p = vec2((gl_VertexID<<1)&2,gl_VertexID&2);
+            gl_Position=vec4(p*2.0-1.0,0,1);
+        }
+        """;
+    private static final String FRAGMENT = """
+        #version 450 core
+        out vec4 pixel;
+        void main() { pixel=vec4(1); }
+        """;
+
+    public static void run() {
+        var counters = new Counters();
+        var frames = new FrameCoordinator();
+        var options = new RenderOptions(new RenderOptions.Terrain(1,false,false,false),false,RenderOptions.Stream.ORPHAN,false,0);
+        var view = new FrameInput(0,0,0,0,0,64,4,0,1,true,new Matrix4f(),new Matrix4f(),new Quaternionf(),
+                0,0,false,false);
+        int vao=glCreateVertexArrays(), indices=glCreateBuffers(), previous=glCreateBuffers();
+        int fbo=glCreateFramebuffers(), color=glCreateTextures(GL_TEXTURE_2D);
+        try (var graph = new WorldGraph(frames,counters,options);
+             var compute=ShaderProgram.fromComputeSource(COMPUTE);
+             var paint=ShaderProgram.fromSources(VERTEX,FRAGMENT);
+             var table=new GlBuffer(GL_DRAW_INDIRECT_BUFFER,GL_DYNAMIC_DRAW)) {
+            glTextureStorage2D(color,1,GL_RGBA8,1,1);
+            glNamedFramebufferTexture(fbo,GL_COLOR_ATTACHMENT0,color,0);
+            glNamedBufferData(indices,new int[]{0,1,2},GL_STATIC_DRAW);
+            glVertexArrayElementBuffer(vao,indices);
+            glNamedBufferData(previous,128,GL_DYNAMIC_DRAW);
+            glBindBufferBase(GL_SHADER_STORAGE_BUFFER,1,previous);
+            glBindBuffer(GL_DRAW_INDIRECT_BUFFER,previous);
+            table.allocateDynamicStorage(20);
+            var targets = new Targets() {
+                Target target;
+                @Override public Target find(Slot slot) { return slot==Slot.MAIN ? target : null; }
+                @Override public boolean separateTransparency() { return false; }
+                @Override public boolean outlines() { return false; }
+            };
+            int[] pixel = new int[1];
+            for (int i=0; i<8; i++) {
+                int step=i;
+                boolean update=(step&1)==0;
+                boolean visible=(step&2)==0;
+                targets.target=new Target(fbo,color,0,1,1,i+1);
+                if (!frames.begin(targets)) throw new AssertionError("Missing test target");
+                graph.begin(view,targets);
+                try {
+                    graph.stage("SOLID");
+                    graph.clear(Slot.MAIN,0,0,0,0);
+                    if (update) graph.useStorageBinding(1);
+                    graph.record(Slot.MAIN,0,new Recorder.Indirect() {
+                        @Override public boolean needsUpdate() { return update; }
+                        @Override public void update(CommandBuffer cmd) {
+                            if (!update) throw new AssertionError("Repeated compute producer");
+                            cmd.bindShader(compute).bindStorageBuffer(1,table,0,20)
+                                    .setUniformInt(compute,"Count",visible ? 3 : 0).dispatchCompute(1,1,1);
+                        }
+                        @Override public void record(CommandBuffer cmd) {
+                            cmd.bindShader(paint).enableCullFace(false).enableDepthTest(false)
+                                    .bindVertexArray(vao).multiDrawIndexedIndirect(IndexedDraw.Topology.TRIANGLES,
+                                            IndexedDraw.IndexType.UINT32,table,0L,1,20);
+                        }
+                    });
+                    graph.submit();
+                } finally {
+                    graph.end();
+                    frames.end();
+                }
+                glGetTextureImage(color,0,GL_RGBA,GL_UNSIGNED_BYTE,pixel);
+                if (pixel[0]!=(visible ? -1 : 0)) throw new AssertionError("Stale GPU command at step "+step);
+                if (glGetIntegeri(GL_SHADER_STORAGE_BUFFER_BINDING,1)!=previous
+                        || glGetInteger(GL_DRAW_INDIRECT_BUFFER_BINDING)!=previous || glGetError()!=GL_NO_ERROR)
+                    throw new AssertionError("Leaked external bindings");
+            }
+            if (counters.worldPlans!=2 || counters.indirectPasses!=8 || counters.indirectUpdates!=4
+                    || counters.submitted!=8) throw new AssertionError("Unexpected graph plan or submission count");
+        } finally {
+            glBindBufferBase(GL_SHADER_STORAGE_BUFFER,1,0);
+            glBindBuffer(GL_DRAW_INDIRECT_BUFFER,0);
+            frames.close();
+            glDeleteFramebuffers(fbo);
+            glDeleteTextures(color);
+            glDeleteVertexArrays(vao);
+            glDeleteBuffers(indices);
+            glDeleteBuffers(previous);
+        }
+        System.out.println("PASS graph-owned compute to MDI transition, cached draws and target rebinding");
+    }
+}

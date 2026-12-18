@@ -1,0 +1,62 @@
+import groovy.json.JsonSlurper
+import java.util.zip.ZipFile
+
+def platform = project(':host-neoforge')
+def service = platform.tasks.named('asmAdapterJar',Jar).flatMap { it.archiveFile }
+def mod = platform.tasks.named('jar',Jar).flatMap { it.archiveFile }
+def config = file('host-neoforge/src/main/resources/haikalathost.mixins.json')
+def root = file('host-neoforge/src/main/java/com/haikalat/host')
+def platformCode = fileTree(root) { include '**/*.java' }
+def isolated = fileTree('host-renderer/src/main/java') { include '**/*.java' }
+tasks.register('verifyRendererContracts') {
+    group = 'verification'
+    inputs.files(service, mod, config, platformCode, isolated)
+    doLast {
+        def fail = { message -> throw new GradleException(message) }
+        def spec = new JsonSlurper().parse(config)
+        def registered = spec.client as Set
+        def actual = [] as Set
+        platformCode.each { file ->
+            def code = file.getText('UTF-8')
+            def path = root.toPath().relativize(file.toPath()).toString().replace('\\','/')
+            if (path.startsWith('mixin/')) {
+                actual.add(path.substring(6,path.length()-5).replace('/','.'))
+                if (code =~ /import (?:org\.lwjgl\.opengl|com\.kaleblangley|com\.haikalat\.host\.renderer\.(?!api\.))/)
+                    fail("Rendering logic in mixin: $path")
+            }
+            if (code =~ /\.(?:renderLevel|renderSectionLayer|compileSections|renderEntity|renderSnowAndRainInternal|renderCloudsInternal)\s*\(/
+                    || code =~ /\.particleEngine\.render\s*\(/)
+                fail("Stock rendering phase called in $path")
+            if (path != 'minecraft/neoforge/stage/WorldHooks.java' && code =~ /\.(?:renderSky|renderClouds|renderSnowAndRain)\s*\(/)
+                fail("Unscoped dimension rendering in $path")
+        }
+        if (actual != registered || registered.size() != spec.client.size()) fail("Mixin config mismatch: $actual vs $registered")
+        isolated.each { source ->
+            def code = source.getText('UTF-8')
+            if (code =~ /(?:net\.minecraft\.|com\.mojang\.blaze3d\.|net\.neoforged\.|org\.spongepowered\.|org\.objectweb\.asm\.)/)
+                fail("Game or transformation dependency in $source")
+            if (code.startsWith('package com.haikalat.host.renderer.api') && code =~ /\b(?:Object|Class|MethodHandle|MethodHandles)\b/)
+                fail("Untyped handle in the renderer API: $source")
+        }
+        def spi = 'META-INF/services/net.neoforged.neoforgespi.coremod.ICoreMod'
+        new ZipFile(service.get().asFile).withCloseable { zip ->
+            def entry = zip.getEntry(spi)
+            if (entry == null) fail("Missing optional ASM service")
+            def provider = zip.getInputStream(entry).withCloseable { it.getText('UTF-8').trim() }
+            if (zip.getEntry(provider.replace('.','/')+'.class') == null) fail("Missing ASM provider: $provider")
+            zip.entries().each {
+                if (it.name.endsWith('.class') && !it.name.startsWith('com/haikalat/host/transform/'))
+                    fail("Non-service code in optional library: $it.name")
+            }
+        }
+        new ZipFile(mod.get().asFile).withCloseable { zip ->
+            if (zip.getEntry(spi) != null) fail("Optional service in primary mod")
+            if (zip.entries().any { it.name.startsWith('fixture/') }) fail("Fixture in primary mod")
+            for (def mixin : registered) {
+                def name = (spec.package + '.' + mixin).replace('.','/') + '.class'
+                if (zip.getEntry(name) == null) fail("Registered mixin absent: $name")
+            }
+        }
+    }
+}
+tasks.named('check') { dependsOn 'verifyRendererContracts' }

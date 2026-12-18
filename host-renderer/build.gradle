@@ -1,0 +1,54 @@
+plugins {
+    id 'java-library'
+}
+
+repositories { mavenCentral() }
+
+dependencies {
+    // The game runtime receives its single copy from host-neoforge:processResources.
+    compileOnly files(rootProject.hostCore.jar)
+    testImplementation files(rootProject.hostCore.jar)
+    api 'org.joml:joml:1.10.5'
+    implementation 'it.unimi.dsi:fastutil:8.5.12'
+    implementation 'org.lwjgl:lwjgl:3.3.3'
+    implementation 'org.lwjgl:lwjgl-opengl:3.3.3'
+}
+
+tasks.named('compileJava') { dependsOn ':verifyHaikalat' }
+
+// Opt-in hardware validation. The regular check and the distributed renderer need no GLFW.
+sourceSets {
+    gpuTest {
+        compileClasspath += sourceSets.main.output
+        runtimeClasspath += sourceSets.main.output
+    }
+}
+configurations.gpuTestImplementation.extendsFrom(configurations.implementation)
+def nativePlatform = providers.gradleProperty('lwjglNatives').getOrElse(
+        System.getProperty('os.name').startsWith('Windows') ? 'natives-windows' :
+        System.getProperty('os.name').startsWith('Mac') ? 'natives-macos' : 'natives-linux')
+dependencies {
+    gpuTestImplementation files(rootProject.hostCore.jar)
+    gpuTestImplementation 'org.lwjgl:lwjgl-glfw:3.3.3'
+    ['lwjgl', 'lwjgl-glfw', 'lwjgl-opengl'].each { module ->
+        gpuTestRuntimeOnly "org.lwjgl:${module}:3.3.3:${nativePlatform}"
+    }
+}
+tasks.register('verifyGpuFaces', JavaExec) {
+    group = 'verification'
+    description = 'Check the production terrain compute shader and indexed draws against an independent CPU oracle.'
+    dependsOn gpuTestClasses
+    javaLauncher = javaToolchains.launcherFor { languageVersion = JavaLanguageVersion.of(21) }
+    classpath = sourceSets.gpuTest.runtimeClasspath
+    mainClass = 'com.haikalat.host.renderer.terrain.batch.FaceComputeTest'
+}
+
+tasks.register('verifyGpuRenderer', JavaExec) {
+    group = 'verification'
+    description = 'Run GPU face and resident model checks in a hidden OpenGL 4.6 context.'
+    dependsOn gpuTestClasses
+    javaLauncher = javaToolchains.launcherFor { languageVersion = JavaLanguageVersion.of(21) }
+    classpath = sourceSets.gpuTest.runtimeClasspath
+    mainClass = 'com.haikalat.host.renderer.terrain.batch.FaceComputeTest'
+    args 'models'
+}

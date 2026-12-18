@@ -1,83 +1,39 @@
 plugins {
-    id 'java-library'
-    id 'idea'
-    id 'net.neoforged.moddev' version '2.0.141'
+    id 'base'
 }
 
-group = mod_group_id
-version = mod_version
-base.archivesName = mod_id
-java.toolchain.languageVersion = JavaLanguageVersion.of(21)
-
-tasks.named('jar', Jar) {
-    archiveClassifier.set("mc${minecraft_version}-neoforge")
+allprojects {
+    group = mod_group_id
+    version = mod_version
+    tasks.withType(JavaCompile).configureEach { options.encoding = 'UTF-8' }
+    tasks.withType(Jar).configureEach {
+        preserveFileTimestamps = false
+        reproducibleFileOrder = true
+    }
 }
-
-repositories {
-    // Resolve Maven Central artifacts before ModDevGradle's unfiltered NeoForge repository.
-    def centralRepository = mavenCentral()
-    remove(centralRepository)
-    add(0, centralRepository)
-    maven {
-        name = 'NeoForgeMirror'
-        url = uri('https://maven.creeperhost.net')
-        content {
-            includeGroupByRegex 'net\\.neoforged(\\..*)?'
-            includeGroup 'org.parchmentmc.data'
+subprojects {
+    plugins.withId('java') {
+        java.toolchain.languageVersion = JavaLanguageVersion.of(21)
+        dependencies {
+            testImplementation 'org.junit.jupiter:junit-jupiter:5.11.4'
+            testRuntimeOnly 'org.junit.platform:junit-platform-launcher:1.11.4'
         }
+        tasks.withType(Test).configureEach { useJUnitPlatform() }
     }
-}
-
-neoForge {
-    version = neo_version
-
-    parchment {
-        minecraftVersion = minecraft_version
-        mappingsVersion = parchment_mappings_version
-    }
-
-    runs {
-        client {
-            client()
-            gameDirectory = file('run/client')
-            // -Phaikalathost.* configures only ModDev's client.
-            systemProperties.putAll(providers.gradlePropertiesPrefixedBy('haikalathost.'))
-        }
-    }
-
-    mods {
-        "${mod_id}" {
-            sourceSet(sourceSets.main)
-        }
-    }
-}
-
-var generateModMetadata = tasks.register('generateModMetadata', ProcessResources) {
-    var propertiesToExpand = [
-            minecraft_version   : minecraft_version,
-            neo_version         : neo_version,
-            loader_version_range: loader_version_range,
-            mod_id              : mod_id,
-            mod_name            : mod_name,
-            mod_version         : mod_version,
-            mod_license         : mod_license,
-    ]
-    inputs.properties propertiesToExpand
-    expand propertiesToExpand
-    from 'src/main/templates'
-    into layout.buildDirectory.dir('generated/resources/modMetadata')
-}
-sourceSets.main.resources.srcDir generateModMetadata
-neoForge.ideSyncTask generateModMetadata
-
-tasks.withType(JavaCompile).configureEach {
-    options.encoding = 'UTF-8'
 }
 
 apply from: 'gradle/haikalat.gradle'
-apply from: 'gradle/distribution.gradle'
-
-tasks.withType(Jar).configureEach {
-    preserveFileTimestamps = false
-    reproducibleFileOrder = true
+apply from: 'gradle/boundaries.gradle'
+if (findProject(':host-neoforge') == null) {
+    tasks.named('check') { dependsOn ':host-renderer:check', 'verifyBoundaries' }
+    tasks.named('assemble') { dependsOn ':host-renderer:jar' }
+    return
 }
+apply from: 'gradle/distribution.gradle'
+apply from: 'gradle/benchmark.gradle'
+apply from: 'test/architecture/contracts.gradle'
+
+tasks.named('check') {
+    dependsOn ':host-renderer:check', ':host-neoforge:check', 'verifyBoundaries', 'verifyHostArtifact'
+}
+tasks.named('assemble') { dependsOn ':host-neoforge:assemble' }

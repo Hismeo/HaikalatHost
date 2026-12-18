@@ -1,0 +1,369 @@
+"""Offline checks for the live probe's evidence. Run with unittest discovery."""
+from contextlib import redirect_stdout
+import csv
+import io
+import json
+from pathlib import Path
+from tempfile import TemporaryDirectory
+import unittest
+from zipfile import ZipFile
+
+import compare_semantics as semantic
+import export_results as evidence
+import run
+import section_timing as timing
+
+
+def one_leg(number=1):
+    prefix = f'traverse.section.leg{number}.'
+    times = dict(queue=80, admission=12, dependencies=51, lightWait=1, neighborWait=50, capture=9,
+                 executor=8, build=20, publishWait=16, uploadBatch=9, firstVisible=130, afterCaptureStart=67)
+    return {prefix + phase + suffix: str(value)
+            for phase, time in times.items()
+            for suffix, value in (('Count', 1), ('Ns', time), ('P50Ns', time), ('P95Ns', time))}
+
+
+class PairedEvidence(unittest.TestCase):
+    def test_first_cycle_order_and_noise_match_the_comparison(self):
+        clients = ['base','fast','copy']
+        manifest = dict(short_warmup=False, matched_display='off',
+                        runs=[dict(name=n, cycle=1, status='PASS') for n in clients])
+        def result(name):
+            return dict(fixed=dict(fps=200 if name=='fast' else 100, p50_ms=1,p95_ms=2,p99_ms=3))
+        cycles = [{n:result(n) for n in clients[::(1 if i%2==0 else -1)]} for i in range(6)]
+        table = list(evidence.contrasts('set',manifest,cycles,('base','copy')))
+        self.assertEqual(len(table),4)
+        self.assertEqual((table[0]['before'],table[0]['after']),('base','fast'))
+        self.assertEqual(table[0]['outcome'],'GAIN')
+        self.assertEqual(table[0]['ab_pct'],100.0)
+        self.assertEqual(table[1]['outcome'],'INCONCLUSIVE')
+        manifest['short_warmup'] = True
+        self.assertEqual(next(evidence.contrasts('set',manifest,cycles,('base','copy')))['outcome'],'EXPLORATORY')
+
+
+class WorkEvidence(unittest.TestCase):
+    def test_phase_cost_uses_verified_frame_count_and_preserves_missing_values(self):
+        props = {'traverse.thread_cpu_ns':'39','traverse.thread_allocated_bytes':'0'}
+        sample = evidence.phase_cost('traverse', 2, props, [])
+        self.assertEqual((39, 0, ''), (sample['cpu_ns'], sample['allocated_bytes'], sample['callbacks']))
+        other = evidence.phase_cost('fixed', 3, {}, [])
+        self.assertEqual(('', ''), (other['cpu_ns'], other['allocated_bytes']))
+        with self.assertRaises(ValueError):
+            evidence.phase_cost('traverse', 3, props, [dict(phase='traverse', frames=2)])
+
+    def test_boundary_deltas_cover_every_world_stage(self):
+        props = {'fixed.host.frames':'19','fixed.host.callbacks':'190',
+                 'fixed.host.handoffs':'117','fixed.host.submissions':'153'}
+        self.assertEqual(list(evidence.work_samples(props)), [
+            dict(phase='fixed', frames=19, callbacks=190, handoffs=117, submissions=153)])
+        for key, value in [('frames',0),('callbacks',191),('handoffs',191),('submissions',0)]:
+            with self.subTest(key=key), self.assertRaises(ValueError):
+                list(evidence.work_samples({**props, 'fixed.host.'+key:str(value)}))
+
+    def test_installation_or_a_startup_message_alone_does_not_prove_ownership(self):
+        with TemporaryDirectory() as folder:
+            case = Path(folder)
+            (case / 'logs').mkdir()
+            (case / 'logs/latest.log').write_text('HaikalatHost owns renderLevel', encoding='utf8')
+            self.assertEqual(evidence.owner(case,'host',{},[]),'unconfirmed')
+            self.assertEqual(evidence.owner(case,'host',{},[{'frames':19}]),'reremake')
+            self.assertEqual(evidence.owner(case,'sodium',{'sodium.visible':'0'},[]),'unconfirmed')
+            self.assertEqual(evidence.owner(case,'sodium',{'sodium.visible':'1'},[]),'sodium')
+
+
+class Timings(unittest.TestCase):
+    def test_no_counter_is_not_a_zero_duration(self):
+        self.assertEqual(timing.phase_rows({'traverse.section.queueCount': 1}, 2), [])
+
+    def test_return_leg_is_independent(self):
+        props = {**one_leg(), **one_leg(2)}
+        props['traverse.section.leg2.buildP50Ns'] = '10'
+        rows = [r for r in timing.phase_rows(props, 2) if r['metric'] == 'build']
+        self.assertEqual([r['leg'] for r in rows], [1, 2])
+        self.assertEqual([r['p50_ms'] for r in rows], [20 / 1e6, 10 / 1e6])
+
+    def test_optional_last_rejection_must_cover_the_same_windows(self):
+        props = one_leg()
+        prefix = 'traverse.section.leg1.'
+        for k, ns in (('blockedThrough', 45), ('retryWindow', 6)):
+            for suffix in ('Count', 'Ns', 'P50Ns', 'P95Ns'):
+                props[prefix+k+suffix] = 1 if suffix == 'Count' else ns
+        rows = timing.phase_rows(props, 1)
+        self.assertEqual(6 / 1e6, next(r['p95_ms'] for r in rows if r['metric'] == 'retryWindow'))
+        with self.assertRaises(ValueError):
+            timing.phase_rows({**props, **one_leg(2)}, 2)
+        for k, ns in (('lastNeighborCheck', 6), ('notificationLag', 5)):
+            for suffix in ('Count', 'Ns', 'P50Ns', 'P95Ns'):
+                props[prefix+k+suffix] = 1 if suffix == 'Count' else ns
+        self.assertEqual(len(rows)+2,len(timing.phase_rows(props,1)))
+        with self.assertRaises(ValueError):
+            timing.phase_rows({**props,prefix+'notificationLagNs':7},1)
+        for k, ns in zip(timing.ARRIVAL, (1, 2, 2)):
+            for suffix in ('Count', 'Ns', 'P50Ns', 'P95Ns'):
+                props[prefix+k+suffix] = 1 if suffix == 'Count' else ns
+        self.assertEqual(len(rows)+5,len(timing.phase_rows(props,1)))
+        for k, v in [('schedulerWaitCount', 2), ('beforeSchedulerNs', 5)]:
+            with self.assertRaises(ValueError):
+                timing.phase_rows({**props,prefix+k:v},1)
+        props[prefix+'retryWindowNs'] = 8
+        with self.assertRaises(ValueError):
+            timing.phase_rows(props, 1)
+
+    def test_partial_interval_never_implies_full_percentiles(self):
+        props = one_leg()
+        prefix = 'traverse.section.leg1.uploadBatch'
+        props[prefix+'Retained'] = 0
+        del props[prefix+'P50Ns'], props[prefix+'P95Ns']
+        row, = [r for r in timing.phase_rows(props, 1) if r['metric'] == 'uploadBatch']
+        self.assertEqual((row['count'], row['retained'], row['p95_ms']), (1, 0, ''))
+
+    def test_interval_integrity(self):
+        for key, value in [('neighborWaitNs', 100), ('queueNs', 81), ('admissionNs', 16),
+                           ('executorCount', 2), ('captureRetained', 2), ('buildP50Ns', -10),
+                           ('firstVisibleCount', 4)]:
+            with self.subTest(metric=key), self.assertRaises(ValueError):
+                timing.phase_rows({**one_leg(), 'traverse.section.leg1.'+key: value}, 1)
+        with self.assertRaises(ValueError):
+            timing.phase_rows(one_leg(), 2)
+        with self.assertRaises(ValueError):
+            timing.phase_rows({**one_leg(), **one_leg(2)}, 1)
+
+    def test_worker_and_visibility_must_really_be_idle(self):
+        base = dict(chunks=20, loads=1, unloads=1, reported_ready=1, free=4, queued=0, uploads=0,
+                    dirty=0, uncompiled=0, added=0, removed=0)
+        for field, value in {'free': 3, 'queued': 1, 'uncompiled': 1, 'dirty': 1, 'uploads': 1, 'reported_ready': 0}.items():
+            with self.subTest(field=field):
+                self.assertEqual(timing.idle_window([{**base, field: value}, base], 4, 20), (0, 1))
+        self.assertEqual(timing.idle_window([base], 4, 21), (0, None))
+        late = dict(base, added=1)
+        self.assertEqual(timing.idle_window([base, late], 4, 20, final_set=True), (0, 1))
+
+    def test_stop_only_on_both_orders_at_one_display_state(self):
+        counts = {}
+        on, off = dict(display='on'), dict(display='off')
+        for rows, cycle in [([off], 0), ([on], 1), ([off, on], 1), ([], 1), ([off], 2)]:
+            self.assertIsNone(run.matched_display_orders(counts, rows, cycle, 1))
+        self.assertEqual(run.matched_display_orders(counts, [off, off], 3, 1), 'off')
+        self.assertEqual(counts, {'on': [0, 1], 'off': [2, 1]})
+
+
+class Evidence(unittest.TestCase):
+    def setUp(self):
+        self.temp = TemporaryDirectory()
+        self.addCleanup(self.temp.cleanup)
+        self.root = Path(self.temp.name)
+        self.log = self.root / 'console.log'
+        self.stdout = redirect_stdout(io.StringIO())
+        self.stdout.__enter__()
+        self.addCleanup(self.stdout.__exit__, None, None, None)
+
+    def test_renderer_handoff_needs_a_named_owner_and_no_host_activity(self):
+        current = 'HaikalatHost leaves world rendering to sodium'
+        old = 'Haikalat render hooks disabled because sodium owns the renderer'
+        for line in (current, old):
+            self.log.write_text(line)
+            semantic.check_renderer_owner(self.root, 'sodium')
+        for line in ('', current+'fork', current+'\nHaikalatHost owns renderLevel,',
+                     current+'\nHaikalatHost world frames=42', old+'\nHaikalat terrain totals:',
+                     current+'\nHaikalatHost leaves world rendering to iris'):
+            self.log.write_text(line)
+            with self.assertRaises(ValueError):
+                semantic.check_renderer_owner(self.root, 'sodium')
+
+    def test_renderer_handoff_rejects_one_host_stage_even_with_a_yield_log(self):
+        before, after = self.root / 'reference', self.root / 'host'
+        before.mkdir()
+        after.mkdir()
+        (self.root / 'manifest.json').write_text('{}')
+        trace = ''.join(f'HOSTPERF WORLD_STAGE {label} {event} 0\n'
+                        for label in semantic.CHECKPOINTS for event in range(1, 12))
+        (before / 'console.log').write_text(trace)
+        log = after / 'console.log'
+        expected = 'HaikalatHost leaves world rendering to sodium\n' + trace
+        log.write_text(expected)
+        semantic.check_renderer_owner(after, 'sodium', before)
+        log.write_text(expected.replace(' 2 0\n', ' 2 3\n', 1))
+        with self.assertRaises(ValueError):
+            semantic.check_renderer_owner(after, 'sodium', before)
+
+    def test_actors_require_joint_parity_and_coverage(self):
+        ref = self.root / 'before'
+        ref.mkdir()
+        poses = ''.join(f'HOSTPERF BIPED {i} [{i}, -2, 3, 4, 5]\n' for i in range(4))
+        (ref/'console.log').write_text(poses)
+        route = ''.join(f'coverage animation type=net.minecraft.client.model.{name}Model handled={n} external=0\n'
+                        for name, n in [('Player', 8), ('Skeleton', 8), ('Zombie', 4), ('Elytra', 8)])
+        text = poses+route
+        self.log.write_text(text)
+        semantic.check_actors(ref, self.root)
+        for bad in (text.replace('handled=8', 'handled=7'), text.replace('external=0', 'external=1'),
+                    text.replace('ElytraModel', 'OtherModel'), text.replace('-2', '2'),
+                    text.replace('BIPED 0', 'BIPED 1')):
+            self.log.write_text(bad)
+            with self.assertRaises(ValueError):
+                semantic.check_actors(ref, self.root)
+
+    def test_creatures_require_each_model_and_its_pose(self):
+        ref = self.root / 'before'
+        ref.mkdir()
+        poses = ''.join(f'HOSTPERF CREATURE {i} [{i}, 3, -1, 4, 5]\n' for i in range(4))
+        (ref/'console.log').write_text(poses)
+        route = ''.join(f'coverage animation type=net.minecraft.client.model.{name}Model handled={n} external=0\n'
+                        for name, n in [('Creeper', 4), ('Villager', 8), ('Spider', 8)])
+        text = poses+route
+        self.log.write_text(text)
+        semantic.check_actors(ref, self.root, creatures=True)
+        for bad in (text.replace('SpiderModel', 'Unknown'), text.replace('external=0', 'external=1'),
+                    text.replace('CREATURE', 'BIPED'), text.replace('-1', '1')):
+            self.log.write_text(bad)
+            with self.assertRaises(ValueError):
+                semantic.check_actors(ref, self.root, creatures=True)
+
+    def test_genuine_gpu_work_and_lossless_storage_accounting(self):
+        line = ('HaikalatHost world frames=4 events=40 modelUploads=2 modelInstances=10 modelGroups=4 '
+                'modelVertices=128 modelBytes=960 faceDispatches=7 faceReuses=3 packedQuads=20 '
+                'terrainQuads=50 packedExtraBytes=160 vertexUploadBytes=5120\n')
+        self.log.write_text(line)
+        semantic.check_gpu_work(self.root, faces=True, models=True)
+        semantic.check_packed(self.root)
+        for field in ('modelUploads', 'modelInstances', 'modelGroups', 'modelVertices', 'modelBytes',
+                      'faceDispatches', 'faceReuses'):
+            self.log.write_text(line.replace(field+'=', 'absent='))
+            with self.assertRaises(ValueError):
+                semantic.check_gpu_work(self.root, faces=True, models=True)
+        for before, after in [('160', '159'), ('160', '640'), ('5120', '5192')]:
+            self.log.write_text(line.replace(before, after))
+            with self.assertRaises(ValueError):
+                semantic.check_packed(self.root)
+
+    def test_graph_producers_are_bounded_by_their_consumers(self):
+        fields = dict(frames=4, events=40, faceDispatches=11, faceReuses=4,
+                      worldPlans=9, submits=16, indirectPasses=18, indirectUpdates=7)
+        def check(**changes):
+            summary = ' '.join(f'{k}={v}' for k, v in (fields | changes).items() if v is not None)
+            self.log.write_text('HaikalatHost world '+summary+'\n')
+            semantic.check_gpu_work(self.root, faces=True)
+        check()
+        for bad in (dict(worldPlans=None), dict(worldPlans=17), dict(indirectPasses=21),
+                    dict(indirectUpdates=0), dict(indirectUpdates=19), dict(indirectPasses=None)):
+            with self.assertRaises(ValueError):
+                check(**bad)
+
+    def test_missing_changed_or_extra_optional_libraries_are_detected(self):
+        mods = self.root/'mods'
+        mods.mkdir()
+        probe, library = mods/'hostperf.jar', mods/'service.jar'
+        probe.write_bytes(b'probe')
+        library.write_bytes(b'asm')
+        manifest = dict(hostperf_sha256=run.digest(probe))
+        record = dict(addons=[], libraries=[dict(jar=r'D:\source\service.jar', sha256=run.digest(library))])
+        run.verify_installed(self.root, manifest, record)
+        for payload in [None, b'replaced']:
+            if payload is None:
+                library.unlink()
+            else:
+                library.write_bytes(payload)
+            with self.assertRaises(ValueError):
+                run.verify_installed(self.root, manifest, record)
+        with self.assertRaises(ValueError):
+            run.verify_installed(self.root, manifest, dict(addons=[]))
+
+    def test_no_probe_output_in_world(self):
+        (self.root/'level.dat').write_bytes(b'fixture')
+        (self.root/'session.lock').write_bytes(b'lock')
+        self.assertEqual(list(run.fingerprint_world(self.root)), ['level.dat'])
+        with self.assertRaises(ValueError):
+            run.output_directory(self.root/'results', self.root)
+
+    def test_legacy_storage_and_malformed_current_sample(self):
+        old = dict(vStorage=4, vLive=4, iStorage=2, iLive=1, sourceVertex=4, sourceIndex=1, vReplica=4, iReplica=1)
+        run.validate_terrain_storage(self.root, old)
+        for bad in [dict(fenceIssued=1), dict(vLive=7), dict(iLive=-1), dict(uploadBytes=4)]:
+            with self.subTest(fields=bad), self.assertRaises(RuntimeError):
+                run.validate_terrain_storage(self.root, {**old, **bad})
+
+    def test_world_windows_track_deltas_and_conserve_bytes(self):
+        start = dict(phase='', start_epoch_ms=0, end_epoch_ms=10, worldStorage=1, nativeDraws=4, groups=1,
+                     submissions=4, callbacks=10, worldHandoffs=0, uploadBytes=8, vertexUploadBytes=4,
+                     indexUploadBytes=4, vertexWrites=1, indexWrites=1, fenceIssued=2, fenceComplete=1, retiringBatches=1)
+        end = dict(start, phase='fixed', start_epoch_ms=10, end_epoch_ms=20, nativeDraws=9)
+        run.write_world_boundaries(self.root, [start, end])
+        with (self.root/'world-boundaries.csv').open(newline='') as src:
+            row, = list(csv.DictReader(src))
+        self.assertEqual((row['nativeDraws'], row['uploadBytes']), ('5', '0'))
+        for bad in [dict(nativeDraws=3), dict(worldHandoffs=3), dict(retiringBatches=3), dict(uploadBytes=7)]:
+            with self.subTest(fields=bad), self.assertRaises(RuntimeError):
+                run.write_world_boundaries(self.root, [start, {**end, **bad}])
+
+    def test_object_limit_cannot_cover_alpha_or_truncation(self):
+        self.assertEqual(semantic.object_rgb_delta(bytes(4), bytes([1, 0, 2, 0])), 2)
+        for other in [bytes(3), bytes(8), bytes([0, 0, 0, 1])]:
+            with self.assertRaises(ValueError):
+                semantic.object_rgb_delta(bytes(4), other)
+
+    def test_rebuild_and_sparse_update_are_separate_claims(self):
+        line = 'HOSTPERF EDITS count=4 patchedRows=4 rebuilds=0\n'
+        self.log.write_text(line*4)
+        semantic.check_edits(self.root, True)
+        self.log.write_text(line*3+'HOSTPERF EDITS count=4 patchedRows=0 rebuilds=4\n')
+        semantic.check_edits(self.root, False)
+        with self.assertRaises(ValueError):
+            semantic.check_edits(self.root, True)
+        self.log.write_text(line*3)
+        with self.assertRaises(ValueError):
+            semantic.check_edits(self.root, False)
+
+    def test_fences_and_observed_counts_must_balance(self):
+        line = ('HaikalatHost world frames=3 events=30 slotA=2 slotB=1 slotIssued=3 slotComplete=3 '
+                'slotWrites=4 slotBytes=200 slotPeak=100 slotTimeouts=0 slotWaits=1 slotWaitNs=20 '
+                'slotSpills=0 packedQuads=43 terrainQuads=50\n')
+        self.log.write_text(line)
+        semantic.check_slots(self.root)
+        semantic.check_packed(self.root)
+        for peak, shares in [(4,1),(2,3),(1,1)]:
+            self.log.write_text(line.rstrip()+f' slotPendingPeak={peak} slotShared={shares}\n')
+            with self.assertRaises(ValueError):
+                semantic.check_slots(self.root)
+        self.log.write_text(line)
+        for a, b in [('events=30', 'events=29'), ('slotComplete=3', 'slotComplete=2'),
+                     ('slotTimeouts=0', 'slotTimeouts=1'), ('slotB=1', 'slotB=0')]:
+            self.log.write_text(line.replace(a, b))
+            with self.subTest(field=a), self.assertRaises(ValueError):
+                semantic.check_slots(self.root)
+        self.log.write_text(line.replace('packedQuads=43', 'packedQuads=51'))
+        with self.assertRaises(ValueError):
+            semantic.check_packed(self.root)
+
+    def test_reference_verifies_installed_probe_and_libraries(self):
+        def case(label, probe=b'identical', graphics=False):
+            folder = self.root/label/'sample'
+            mods = folder/'mods'
+            mods.mkdir(parents=True)
+            with ZipFile(mods/'hostperf.jar','w') as jar:
+                jar.writestr('test.class',probe)
+            record = dict(case='sample',status='PASS',addons=[],type='vanilla')
+            if label != 'baseline':
+                record.update(type='host', libraries=[])
+                for jar in ['host.jar', 'asm.jar']:
+                    (mods/jar).write_bytes(jar.encode())
+                    digest = dict(jar=jar, sha256=run.digest(mods/jar))
+                    if jar=='host.jar':
+                        record.update(digest)
+                    else:
+                        record['libraries'].append(digest)
+            data = dict(verify_semantics=True, runs=[record], switch_graphics=graphics,
+                        hostperf_sha256=run.digest(mods/'hostperf.jar'))
+            (folder.parent/'manifest.json').write_text(json.dumps(data))
+            return folder
+        baseline, host = case('baseline'), case('host')
+        self.assertTrue(semantic.check_reference(baseline, host))
+        for bad in [case('probe',b'changed'),case('quality', graphics=True)]:
+            with self.assertRaises(ValueError):
+                semantic.check_reference(baseline, bad)
+        (host/'mods'/'asm.jar').write_bytes(b'different')
+        with self.assertRaises(ValueError):
+            semantic.check_reference(baseline, host)
+
+
+if __name__ == '__main__':
+    unittest.main()

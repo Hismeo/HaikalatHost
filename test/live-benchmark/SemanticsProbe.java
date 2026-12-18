@@ -10,6 +10,7 @@ import com.mojang.blaze3d.vertex.MeshData;
 import com.mojang.blaze3d.vertex.VertexBuffer;
 import com.mojang.blaze3d.vertex.VertexFormat;
 import net.minecraft.client.Minecraft;
+import net.minecraft.client.GraphicsStatus;
 import net.minecraft.client.gui.screens.TitleScreen;
 import net.minecraft.client.multiplayer.ClientLevel;
 import net.minecraft.client.renderer.GameRenderer;
@@ -49,6 +50,10 @@ final class SemanticsProbe {
     private static final int SSBO_SLOTS = 3;
     private static final boolean SODIUM = Boolean.getBoolean("hostperf.expectSodium");
     private static final boolean RESORT = Boolean.getBoolean("hostperf.resort");
+    private static final boolean SWITCH_GRAPHICS = Boolean.getBoolean("hostperf.switchGraphics");
+    private static final GraphicsStatus[] QUALITY = {
+            GraphicsStatus.FANCY, GraphicsStatus.FABULOUS, GraphicsStatus.FAST, GraphicsStatus.FANCY
+    };
     private static final boolean CAMERA_STEP = Boolean.getBoolean("hostperf.cameraStep");
     private static final double STEP_DISTANCE = Double.parseDouble(System.getProperty("hostperf.stepDistance", "0.1875"));
     private static final boolean TRIPWIRE = Boolean.getBoolean("hostperf.tripwire");
@@ -72,6 +77,8 @@ final class SemanticsProbe {
     private CompletableFuture<Void> reload;
     private Vec3 resortTarget;
     private int resortUploads;
+    private long hostSortStart = -1;
+    private final java.util.Map<Long,Long> sortedSections = new java.util.HashMap<>();
     private CompletableFuture<Void> teleport;
     private final IdentityHashMap<VertexBuffer, Boolean> sortedBuffers = new IdentityHashMap<>();
     private ClientLevel firstWorld;
@@ -85,12 +92,51 @@ final class SemanticsProbe {
         return checkpoint == 0 || checkpoint == 3 ? STEP_DISTANCE : -STEP_DISTANCE;
     }
 
-    void stage(RenderLevelStageEvent event) {
+    // Temporarily unregister the observer itself. Its normal GL queries must force a
+    // handoff, which would otherwise hide bugs in the merged path at every checkpoint.
+    private static final boolean QUIET_FRAME = Boolean.getBoolean("hostperf.quietFrame");
+    private final java.util.function.Consumer<RenderLevelStageEvent> observer = this::stage;
+    private boolean quietPending, quietCaptured;
+    private HostSections.Work beforeQuiet;
+
+    void observe() {
+        net.neoforged.neoforge.common.NeoForge.EVENT_BUS.addListener(RenderLevelStageEvent.class, observer);
+    }
+
+    void beforeWorld() {
+        if (quietPending) beforeQuiet = HostSections.Work.sample(Minecraft.getInstance().levelRenderer);
+    }
+
+    void afterWorld() {
+        if (!quietPending) return;
+        Minecraft game = Minecraft.getInstance();
+        var target = game.getMainRenderTarget();
+        var after = HostSections.Work.sample(game.levelRenderer);
+        require(beforeQuiet != null, "missing quiet frame entry");
+        System.out.println("HOSTPERF QUIET " + LABELS[checkpoint]
+                + " callbacks=" + (after.callbacks() - beforeQuiet.callbacks())
+                + " handoffs=" + (after.handoffs() - beforeQuiet.handoffs())
+                + " submissions=" + (after.submissions() - beforeQuiet.submissions()));
+        capture(target.getColorTextureId(), target.getDepthTextureId(), target.width, target.height, "-quiet");
+        require(glGetError() == GL_NO_ERROR, "quiet frame GL error");
+        quietPending = false;
+        quietCaptured = true;
+    }
+
+    private void stage(RenderLevelStageEvent event) {
+        require(!quietPending, "stage observer remained registered during the quiet frame");
         if (!armed || failure != null) return;
         try {
             Minecraft game = Minecraft.getInstance();
             var target = game.getMainRenderTarget();
             var particles = game.levelRenderer.getParticlesTarget();
+            if (SWITCH_GRAPHICS) {
+                boolean separate = QUALITY[checkpoint] == GraphicsStatus.FABULOUS;
+                require(game.options.graphicsMode().get() == QUALITY[checkpoint], "graphics mode did not change");
+                require(Minecraft.useShaderTransparency() == separate && (particles != null) == separate
+                        && (game.levelRenderer.getTranslucentTarget() != null) == separate,
+                        "stale transparency targets after graphics switch at " + LABELS[checkpoint]);
+            }
             int draw = glGetInteger(GL_DRAW_FRAMEBUFFER_BINDING);
             var stage = event.getStage();
             events.add(stage);
@@ -98,13 +144,19 @@ final class SemanticsProbe {
             // Correct pixels alone cannot distinguish takeover from an intact fallback.
             // Inspect only the 11 callbacks on each readback frame, never measured frames.
             int owners = StackWalker.getInstance().walk(stack -> stack.mapToInt(frame -> switch (frame.getClassName()) {
-                case "com.haikalat.host.renderer.world.WorldRenderer" -> frame.getMethodName().equals("render") ? 1 : 0;
+                case "com.haikalat.host.renderer.world.WorldRenderer" -> switch (frame.getMethodName()) {
+                    case "render" -> 1;
+                    case "layer" -> 2;
+                    default -> 0;
+                };
                 case "com.haikalat.host.renderer.terrain.NativeTerrainRenderer" -> frame.getMethodName().equals("drawWorld") ? 2 : 0;
                 default -> 0;
             }).reduce(0, (a, b) -> a | b));
             System.out.println("HOSTPERF WORLD_STAGE " + LABELS[checkpoint] + " " + events.size() + " " + owners);
             require(glGetError() == GL_NO_ERROR, "GL error at " + stage);
             if (stage == AFTER_SKY) {
+                SceneFixture.begin();
+                ParticleFixture.install();
                 require(!CAMERA_STEP || cameraStepped, "readback did not run the camera step");
                 bindSentinels();
                 if (query == 0) query = glCreateQueries(GL_VERTICES_SUBMITTED);
@@ -132,7 +184,12 @@ final class SemanticsProbe {
                 capture(target.getColorTextureId(), target.getDepthTextureId(), target.width, target.height, suffix);
                 if (stage == AFTER_CUTOUT_MIPPED_BLOCKS_BLOCKS) bindSentinels();
             }
-            if (stage == AFTER_BLOCK_ENTITIES && !SODIUM) bindSentinels();
+            if (stage == AFTER_ENTITIES) SceneFixture.verify();
+            if (stage == AFTER_BLOCK_ENTITIES && !SODIUM) {
+                if (SceneFixture.captureObjects()) capture(target.getColorTextureId(), target.getDepthTextureId(),
+                        target.width, target.height, "-objects");
+                bindSentinels();
+            }
             if (stage == AFTER_TRANSLUCENT_BLOCKS && !SODIUM) {
                 checkAndRestoreBindings();
                 var layerTarget = Minecraft.useShaderTransparency() ? game.levelRenderer.getTranslucentTarget() : target;
@@ -155,6 +212,7 @@ final class SemanticsProbe {
                 wires.append(LABELS[checkpoint]).append(',').append(submitted).append('\n');
             }
             if (stage == AFTER_PARTICLES) {
+                ParticleFixture.restore();
                 require(draw == (particles == null ? target : particles).frameBufferId, "wrong particles event target");
                 var vertices = game.renderBuffers().bufferSource().getBuffer(RenderType.debugFilledBox());
                 vertices.addVertex(-.3f, -.3f, -4).setColor(MARKER_COLOR);
@@ -204,6 +262,19 @@ final class SemanticsProbe {
         if (complete) return true;
         if (armed || !settled || (reload != null && !reload.isDone())) return false;
         require(!primingVisibility, "attempted to read back a priming view");
+        if (hostSortStart>=0 && checkpoint==1) {
+            var host=HostSections.active(game.levelRenderer);
+            if (host!=null) {
+                long updates=0;
+                if (sortedSections.isEmpty()) updates=host.indexUpdates()-hostSortStart;
+                else for (var entry : sortedSections.entrySet()) {
+                    long current=host.indexUpdates(entry.getKey());
+                    require(current>=entry.getValue(),"Resort lost a section from the original visible set");
+                    updates+=current-entry.getValue();
+                }
+                resortUploads=Math.toIntExact(updates);
+            }
+        }
         if (RESORT && checkpoint == 1 && (resortTarget == null || game.player.position().distanceToSqr(resortTarget) > 0.01
                 || resortUploads == 0)) {
             return false;
@@ -217,6 +288,16 @@ final class SemanticsProbe {
         var target = game.getMainRenderTarget();
         if (window.getWidth() != wantedWidth) return false;
         require(target.width == window.getWidth() && target.height == window.getHeight(), "stale main framebuffer dimensions");
+        if (QUIET_FRAME) {
+            if (quietPending) return false;
+            if (!quietCaptured) {
+                net.neoforged.neoforge.common.NeoForge.EVENT_BUS.unregister(observer);
+                quietPending = true;
+                return false;
+            }
+            observe();
+            quietCaptured = false;
+        }
         events.clear();
         tailDrawn = false;
         cameraStepped = false;
@@ -237,6 +318,12 @@ final class SemanticsProbe {
     /** The caller resets fixture configuration when this method opens the next world. */
     boolean advance(Minecraft game) throws IOException {
         complete = false;
+        if (SWITCH_GRAPHICS && checkpoint+1 < QUALITY.length) {
+            var quality = QUALITY[checkpoint+1];
+            game.options.graphicsMode().set(quality);
+            game.levelRenderer.allChanged();
+            System.out.println("HOSTPERF graphics switch to " + quality.name());
+        }
         switch (checkpoint++) {
             case 0 -> {
                 if (POST_BOUNDARY) blur(game, "standalone");
@@ -294,7 +381,21 @@ final class SemanticsProbe {
                     pixels.put((byte) (i % size < size / 2 ? 0 : 255)).put((byte) 77).put((byte) 138).put((byte) 255);
                 }
                 glTextureSubImage2D(target.getColorTextureId(), 0, 0, 0, size, size, GL_RGBA, GL_UNSIGNED_BYTE, pixels.flip());
-                chain.process(0.25F);
+                require(glGetQueryi(GL_VERTICES_SUBMITTED, GL_CURRENT_QUERY) == 0, "blur overlapped another query");
+                int blurQuery = glCreateQueries(GL_VERTICES_SUBMITTED);
+                try {
+                    glBeginQuery(GL_VERTICES_SUBMITTED, blurQuery);
+                    try {
+                        chain.process(0.25F);
+                    } finally {
+                        glEndQuery(GL_VERTICES_SUBMITTED);
+                    }
+                    long vertices = glGetQueryObjectui64(blurQuery, GL_QUERY_RESULT);
+                    System.out.println("HOSTPERF BLUR vertices " + scope + " " + vertices);
+                    require(vertices == 6 * 6, "expected six blur quads");
+                } finally {
+                    glDeleteQueries(blurQuery);
+                }
                 glGetTextureImage(target.getColorTextureId(), 0, GL_RGBA, GL_UNSIGNED_BYTE, pixels);
                 int middle = Byte.toUnsignedInt(pixels.get((size * size / 2 + size / 2) * 4));
                 require(middle > 0 && middle < 255 && pixels.get(0) != pixels.get((size - 1) * 4),
@@ -349,16 +450,30 @@ final class SemanticsProbe {
     boolean beginResort(Minecraft game) {
         if (!RESORT || checkpoint != 1 || teleport != null) return false;
         if (game.getWindow().getWidth() != reduced(Integer.getInteger("hostperf.width", 1280))) return true;
-        for (var section : ((VisibleSectionsAccessor) game.levelRenderer).hostperf$visibleSections()) {
-            if (!section.getCompiled().isEmpty(RenderType.translucent())) {
-                sortedBuffers.put(section.getBuffer(RenderType.translucent()), Boolean.TRUE);
+        var host=HostSections.active(game.levelRenderer);
+        int meshes;
+        if (host!=null) {
+            int[] count={0};
+            host.visit(row -> {
+                if (row.translucent()<=0) return;
+                count[0]++;
+                if (host.hasSectionIndices()) sortedSections.put(row.key(),host.indexUpdates(row.key()));
+            });
+            meshes=count[0];
+            hostSortStart=host.indexUpdates();
+        } else {
+            for (var section : ((VisibleSectionsAccessor) game.levelRenderer).hostperf$visibleSections()) {
+                if (!section.getCompiled().isEmpty(RenderType.translucent())) {
+                    sortedBuffers.put(section.getBuffer(RenderType.translucent()), Boolean.TRUE);
+                }
             }
+            meshes=sortedBuffers.size();
         }
-        require(!sortedBuffers.isEmpty(), "Resort fixture requires visible translucent geometry");
+        require(meshes>0, "Resort fixture requires visible translucent geometry");
         var server = game.getSingleplayerServer();
         var id = game.player.getUUID();
         Vec3 target = resortTarget = game.player.position().add(2, 3, 2);
-        System.out.println("HOSTPERF RESORT meshes=" + sortedBuffers.size() + " target=" + target);
+        System.out.println("HOSTPERF RESORT meshes=" + meshes + " target=" + target);
         teleport = server.submit(() -> {
             var player = server.getPlayerList().getPlayer(id);
             require(player != null, "Missing integrated player for resort");
@@ -404,6 +519,8 @@ final class SemanticsProbe {
     static long compiledSignature(Minecraft game) {
         // Sodium owns its own section lists and implements both public readiness queries.
         if (SODIUM) return game.levelRenderer.countRenderedSections();
+        var host=HostSections.active(game.levelRenderer);
+        if (host!=null) return host.signature();
         var renderer = (VisibleSectionsAccessor) game.levelRenderer;
         if (!OcclusionStatus.settled(renderer.hostperf$occlusion())) return 0;
         var sections = renderer.hostperf$visibleSections();
@@ -430,6 +547,20 @@ final class SemanticsProbe {
         boolean externalVirtual = false;
         BlockPos last = null;
         long key = Long.MAX_VALUE;
+        var host=HostSections.active(game.levelRenderer);
+        if (host!=null) {
+            require(!SHARED,"The shared-VBO fixture requires a legacy Minecraft VBO");
+            require(sections.isEmpty() && game.levelRenderer.getSectionRenderDispatcher()==null
+                    && ((VisibleSectionsAccessor)game.levelRenderer).hostperf$viewArea()==null,
+                    "Host and stock terrain owners are both live");
+            host.visit(row -> {
+                if (row.solid()==0) return;
+                text.append(row.x()).append(',').append(row.y()).append(',').append(row.z()).append('\n');
+                geometry.append(row.x()).append(',').append(row.y()).append(',').append(row.z())
+                        .append(',').append(row.solid()).append('\n');
+            });
+            System.out.println("HOSTPERF STOCK_TERRAIN dispatcher=0 viewArea=0 sections=0");
+        }
         for (var section : sections) {
             if (section.getCompiled().isEmpty(RenderType.solid())) continue;
             var pos = section.getOrigin();

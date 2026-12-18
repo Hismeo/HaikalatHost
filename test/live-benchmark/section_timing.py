@@ -93,9 +93,84 @@ def timing_rows(folder, steps, legs):
     return result
 
 
+# Successful section publications, batch uploads and first-draw submissions have distinct
+# denominators. Summed time can overlap between workers. Never add individual percentiles.
+PUBLICATION = ('queue', 'admission', 'dependencies', 'lightWait', 'neighborWait', 'capture',
+               'executor', 'build', 'publishWait')
+RETRIES = ('blockedThrough', 'retryWindow')
+NOTICES = ('lastNeighborCheck', 'notificationLag')
+ARRIVAL = ('awaitHostFrame', 'beforeScheduler', 'schedulerWait')
+VISIBLE = ('firstVisible', 'afterCaptureStart')
+PHASES = PUBLICATION + ('uploadBatch',) + VISIBLE
+
+
+def phase_rows(props, legs):
+    prefix = 'traverse.section.'
+    if not any(key.startswith(prefix + 'leg') for key in props):
+        return []  # Vanilla, Sodium or an older Host with only aggregate counters.
+    result = []
+    def recorded(group):
+        return group if any(any('.'+phase in key for phase in group)
+                            for key in props if key.startswith(prefix + 'leg')) else ()
+
+    notices, retries = recorded(NOTICES), recorded(RETRIES)
+    arrival = recorded(ARRIVAL)
+    if arrival and not notices:
+        raise ValueError('Frame arrival timing requires notification samples')
+    if notices and not retries:
+        raise ValueError('Arrival timing requires retry windows')
+    for leg in range(1, legs + 1):
+        base = prefix + f'leg{leg}.'
+        info = {k[len(base):]: int(v) for k, v in props.items() if k.startswith(base)}
+        counts, totals = {}, {}
+        for phase in PHASES + retries + notices + arrival:
+            key = phase + 'Count'
+            if key not in info:
+                raise ValueError(f'Missing {base}{key}')
+            count = counts[phase] = info[key]
+            retained = info.get(phase + 'Retained', count)
+            total = totals[phase] = info[phase + 'Ns'] if count else 0
+            if not 0 <= retained <= count or total < 0:
+                raise ValueError(f'Invalid timing window for {base}{phase}')
+            p50 = info[phase + 'P50Ns'] if retained else None
+            p95 = info[phase + 'P95Ns'] if retained else None
+            if retained and not 0 <= p50 <= p95 <= total:
+                raise ValueError(f'Invalid percentiles for {base}{phase}')
+            result.append(dict(leg=leg, metric=phase, count=count, retained=retained, total_ns=total,
+                               p50_ms=p50 / 1e6 if retained else '', p95_ms=p95 / 1e6 if retained else ''))
+        for group in PUBLICATION + retries, VISIBLE:
+            if len({counts[p] for p in group}) != 1:
+                raise ValueError(f'Different sample counts in {base}{group}')
+        if totals['queue'] != sum(totals[k] for k in ('admission', 'dependencies', 'capture', 'executor')):
+            raise ValueError(f'Queue does not match component times in {base}')
+        if totals['dependencies'] != totals['lightWait'] + totals['neighborWait']:
+            raise ValueError(f'Dependency wait does not match light and neighbor totals in {base}')
+        if retries and totals['dependencies'] != sum(totals[k] for k in retries):
+            raise ValueError(f'Last failed check and retry window do not partition waits in {base}')
+        for values in (counts, totals):
+            if notices and not values['notificationLag'] <= values['lastNeighborCheck'] <= values['retryWindow']:
+                raise ValueError(f'Notification window outside dependency retry window in {base}')
+        if arrival and (any(counts[k] != counts['notificationLag'] for k in arrival)
+                        or sum(totals[k] for k in arrival) != totals['notificationLag']):
+            raise ValueError(f'Frame and scheduler timing do not partition arrivals in {base}')
+        if totals['firstVisible'] < totals['afterCaptureStart']:
+            raise ValueError(f'First draw predates capture in {base}')
+    if any(k.startswith(prefix + f'leg{legs+1}.') for k in props):
+        raise ValueError('More timing windows than route legs')
+    return result
+
+
 def summarize_timing(folder, steps, legs):
     result = timing_rows(folder, steps, legs)
     with (folder / 'section-timing.csv').open('w', encoding='utf8', newline='') as stream:
         writer = csv.DictWriter(stream, fieldnames=list(result[0]), lineterminator='\n')
         writer.writeheader()
         writer.writerows(result)
+    props = dict(line.split('=', 1) for line in (folder / 'result.properties').read_text('utf8').splitlines()
+                 if '=' in line and not line.startswith(('#', '!')))
+    phases = phase_rows(props, legs)
+    if phases:
+        with (folder / 'section-phases.csv').open('w', encoding='utf8', newline='') as stream:
+            writer = csv.DictWriter(stream, fieldnames=list(phases[0]), lineterminator='\n')
+            writer.writeheader()
+            writer.writerows(phases)

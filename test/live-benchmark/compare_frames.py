@@ -8,7 +8,7 @@ from pathlib import Path
 from statistics import fmean, median
 
 from display_state import during
-from run import percentile, route_steps
+from run import percentile, route_steps, verify_installed
 from section_timing import timing_rows
 
 
@@ -198,10 +198,12 @@ def load(folder, names, noise, details=False):
         cycle = cycles.setdefault(run['cycle'], {})
         if run['status'] != 'PASS' or name in cycle:
             raise ValueError('Incomplete or duplicate client ' + run['case'])
+        verify_installed(folder / run['case'], manifest, run)
         addons = sorted((a['id'], a['sha256']) for a in run['addons'])
+        libraries = tuple(a['sha256'] for a in run.get('libraries', []))
         config = (run['type'], run.get('sha256'), run.get('config_sha256'), run.get('sodium_settings'),
                   run.get('sync_debug', False), run['host_properties'],
-                  run.get('pack_sha256'), addons)
+                  run.get('pack_sha256'), addons, libraries)
         if configurations.setdefault(name, config) != config:
             raise ValueError('Configuration changed for ' + name)
         samples = rows[run['case']]

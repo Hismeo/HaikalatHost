@@ -1,0 +1,84 @@
+package com.haikalat.host.renderer.terrain.upload;
+
+import com.haikalat.host.renderer.diagnostics.Counters;
+import com.haikalat.host.renderer.resource.mesh.QuadIndices;
+import static org.lwjgl.opengl.GL46C.*;
+
+public final class PageReplacementTest {
+    private static void checkCopies() {
+        var counters=new Counters();
+        try (var target=com.kaleblangley.haikalat.backend.buffer.GlBuffer.staticVertexBuffer();
+             var transfer=new TerrainTransfer(counters)) {
+            target.allocateDynamicStorage(32);
+            for (int i=0;i<2;i++) {
+                transfer.acquire(2).put(i).put(~i);
+                transfer.submit(target,8L*i+16);
+                transfer.acquire(2).put(i+9).put(i-2);
+                transfer.submit(target,8L*i);
+                if (transfer.acquire(1<<20)!=null) throw new AssertionError("Would cross a slot boundary");
+                transfer.finish();
+            }
+            int[] result=new int[8];
+            glGetNamedBufferSubData(target.id(),0L,result);
+            if (!java.util.Arrays.equals(result,new int[]{9,-2,10,-1,0,-1,1,-2}))
+                throw new AssertionError("Overlapping terrain transfer offsets");
+        }
+        if (counters.transferIssued!=2 || counters.transferComplete!=2 || counters.transferBytes!=32)
+            throw new AssertionError("Undrained terrain copy");
+    }
+
+    /** Simulate a full first page without allocating or uploading a giant CPU mesh. */
+    public static void run() {
+        checkCopies();
+        var stats = new Counters();
+        try (var indices=new QuadIndices(); var stream=new PageStream(stats,indices,false)) {
+            int[] data=new int[4*7];
+            var first=stream.reserve(1,null);
+            stream.append(data);
+            var space=first.page().space;
+            var filler=space.tryAllocate(space.snapshot().capacity()-1);
+            if (filler==null) throw new AssertionError("Failed to occupy the rest of the page");
+
+            var moved=stream.reserve(1,first);
+            stream.append(data);
+            if (moved.page()==first.page()) throw new AssertionError("Overwrote a live range");
+            filler.close();
+            first.release();
+
+            var replaced=stream.reserve(1,moved);
+            stream.append(data);
+            stream.flush();
+            if (replaced.page()!=moved.page() || replaced.firstVertex()==moved.firstVertex())
+                throw new AssertionError("Replacement changed groups or reused an in-flight vertex range");
+            if (stats.pageMigrations!=1 || stats.vertexWrites!=2) throw new AssertionError("Redundant transfers");
+            moved.release();
+            replaced.release();
+            stream.collect();
+            if (stream.occupancy().live()!=0 || glGetError()!=GL_NO_ERROR) throw new AssertionError("Leaked terrain range");
+        }
+        try (var indices=new QuadIndices(); var stream=new PageStream(stats,indices,false)) {
+            var first=stream.reserve(128,null);
+            stream.append(new int[128*28]);
+            int capacity=first.page().space.capacity();
+            int remaining=capacity-(capacity>>>7)-128;
+            var fill=stream.reserve(remaining,null);
+            stream.append(new int[remaining*28]);
+            var next=stream.reserve(1,null);
+            stream.append(new int[28]);
+            var edited=stream.reserve(129,first);
+            stream.append(new int[129*28]);
+            stream.flush();
+            if (first.page()!=fill.page() || first.page()==next.page() || first.page()!=edited.page()
+                    || stream.occupancy().live()!=remaining+128+1+129 || stats.pageMigrations!=1)
+                throw new AssertionError("Fresh uploads consumed the room for concurrent replacements");
+            next.release();
+            fill.release();
+            first.release();
+            edited.release();
+            stream.collect();
+            if (stream.occupancy().live()!=0 || stream.occupancy().reserved()!=capacity)
+                throw new AssertionError("Failed to reclaim replacement headroom");
+        }
+        System.out.println("PASS replacement stayed on its current page after an earlier page became free");
+    }
+}

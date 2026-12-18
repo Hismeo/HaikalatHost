@@ -1,0 +1,131 @@
+plugins {
+    id 'java-library'
+    id 'idea'
+    id 'net.neoforged.moddev' version '2.0.141'
+}
+
+base.archivesName = mod_id
+java.toolchain.languageVersion = JavaLanguageVersion.of(21)
+
+tasks.named('jar', Jar) {
+    destinationDirectory = rootProject.layout.buildDirectory.dir('libs')
+    archiveClassifier.set("mc${minecraft_version}-neoforge")
+}
+
+repositories {
+    // Resolve Maven Central artifacts before ModDevGradle's unfiltered NeoForge repository.
+    def centralRepository = mavenCentral()
+    remove(centralRepository)
+    add(0, centralRepository)
+    maven {
+        name = 'NeoForgeMirror'
+        url = uri('https://maven.creeperhost.net')
+        content {
+            includeGroupByRegex 'net\\.neoforged(\\..*)?'
+            includeGroup 'org.parchmentmc.data'
+        }
+    }
+}
+
+neoForge {
+    version = neo_version
+
+    parchment {
+        minecraftVersion = minecraft_version
+        mappingsVersion = parchment_mappings_version
+    }
+
+    runs {
+        client {
+            client()
+            gameDirectory = rootProject.file('run/client')
+            // -Phaikalathost.* configures only ModDev's client.
+            systemProperties.putAll(providers.gradlePropertiesPrefixedBy('haikalathost.'))
+        }
+    }
+
+    mods {
+        "${mod_id}" {
+            sourceSet(sourceSets.main)
+            sourceSet(project(':host-renderer').sourceSets.main)
+        }
+    }
+}
+
+var generateModMetadata = tasks.register('generateModMetadata', ProcessResources) {
+    var propertiesToExpand = [
+            minecraft_version   : minecraft_version,
+            neo_version         : neo_version,
+            loader_version_range: loader_version_range,
+            mod_id              : mod_id,
+            mod_name            : mod_name,
+            mod_version         : mod_version,
+            mod_license         : mod_license,
+    ]
+    inputs.properties propertiesToExpand
+    expand propertiesToExpand
+    from 'src/main/templates'
+    into layout.buildDirectory.dir('generated/resources/modMetadata')
+}
+sourceSets.main.resources.srcDir generateModMetadata
+neoForge.ideSyncTask generateModMetadata
+
+
+sourceSets {
+    test {
+        // Adapter tests use the same game data classes as the client. The loader and renderer tests stay isolated.
+        compileClasspath += sourceSets.main.compileClasspath
+        runtimeClasspath += sourceSets.main.compileClasspath
+    }
+    fixture {
+        java.srcDir rootProject.file('test/fixtures/java')
+        resources.srcDir rootProject.file('test/fixtures/resources')
+        compileClasspath += sourceSets.main.compileClasspath
+    }
+    asmAdapter
+    asmAdapterTest {
+        compileClasspath += sourceSets.asmAdapter.output
+        runtimeClasspath += sourceSets.asmAdapter.output
+    }
+}
+configurations {
+    asmAdapterTestImplementation.extendsFrom asmAdapterImplementation, testImplementation
+    asmAdapterTestRuntimeOnly.extendsFrom testRuntimeOnly
+}
+
+dependencies {
+    implementation project(':host-renderer')
+    testImplementation 'org.ow2.asm:asm-tree:9.8'
+    asmAdapterImplementation('net.neoforged.fancymodloader:loader:4.0.42') { transitive = false }
+    asmAdapterImplementation('cpw.mods:modlauncher:11.0.5') { transitive = false }
+    asmAdapterImplementation 'org.ow2.asm:asm-tree:9.8'
+}
+
+def renderer = project(':host-renderer').sourceSets.main.output
+tasks.named('jar', Jar) {
+    from renderer
+    duplicatesStrategy = DuplicatesStrategy.FAIL
+}
+
+tasks.register('asmAdapterJar', Jar) {
+    archiveBaseName = 'haikalathost-asm'
+    destinationDirectory = rootProject.layout.buildDirectory.dir('optional')
+    from sourceSets.asmAdapter.output
+    manifest.attributes 'Automatic-Module-Name': 'com.haikalat.host.transform', 'FMLModType': 'LIBRARY'
+}
+// Game logging initializes as soon as a test touches the runtime. Keep its logs with test output.
+tasks.withType(Test).configureEach { workingDir = temporaryDir }
+
+tasks.register('asmAdapterTest', Test) {
+    testClassesDirs = sourceSets.asmAdapterTest.output.classesDirs
+    classpath = sourceSets.asmAdapterTest.runtimeClasspath
+}
+tasks.named('check') { dependsOn 'asmAdapterTest' }
+tasks.named('assemble') { dependsOn 'asmAdapterJar' }
+
+tasks.register('fixtureJar', Jar) {
+    archiveBaseName = 'hostfixture'
+    destinationDirectory = rootProject.layout.buildDirectory.dir('fixtures')
+    from sourceSets.fixture.output
+}
+tasks.named('check') { dependsOn 'fixtureJar' }

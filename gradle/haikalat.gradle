@@ -38,12 +38,15 @@ final def verifyHaikalat = tasks.register('verifyHaikalat') {
     }
 }
 
-dependencies { compileOnly files(coreJar) }
-tasks.named('compileJava') { dependsOn verifyHaikalat }
+def renderer = project(':host-renderer')
+evaluationDependsOn(renderer.path)
+def platform = findProject(':host-neoforge')
+if (platform == null) return
+evaluationDependsOn(platform.path)
 
 // Core is part of the mod's transforming module in both ModDev and the production JAR.
 // This also keeps its own ServiceLoader provider and resources together with its consumer.
-tasks.named('processResources', ProcessResources) {
+platform.tasks.named('processResources', ProcessResources) {
     dependsOn verifyHaikalat
     from(zipTree(coreJar)) {
         exclude 'META-INF/MANIFEST.MF', 'META-INF/*.SF', 'META-INF/*.RSA', 'META-INF/*.DSA'
@@ -55,7 +58,7 @@ final File surface = file('gradle/haikalat-api.allowlist')
 final File apiDir = file(providers.gradleProperty('haikalatApiDir')
         .getOrElse(new File(coreSource, 'docs/architecture/public-api').path))
 final def upstream = fileTree(apiDir) { include '*.allowlist'; exclude 'stable-baseline.allowlist' }
-final def hostArtifact = tasks.named('jar', Jar).flatMap { it.archiveFile }
+final def hostArtifact = platform.tasks.named('jar', Jar).flatMap { it.archiveFile }
 final def verifyHostArtifact = tasks.register('verifyHostArtifact') {
     group = 'verification'
     description = 'Verify public Core linkage and isolation of the production mod JAR.'
@@ -80,7 +83,8 @@ final def verifyHostArtifact = tasks.register('verifyHostArtifact') {
             def service = 'META-INF/services/com.kaleblangley.haikalat.core.command.CommandPlayback'
             def required = [service, 'META-INF/LICENSE-haikalat', 'haikalat-build.properties',
                             'META-INF/neoforge.mods.toml', 'haikalathost.mixins.json',
-                            'com/haikalat/host/HaikalatHost.class']
+                            'com/haikalat/host/minecraft/HaikalatHost.class',
+                            'com/haikalat/host/renderer/api/HostRenderer.class']
             if (!names.containsAll(required)) throw new GradleException("Missing mod files: ${required - names}")
             def providers = zip.getInputStream(zip.getEntry(service)).withCloseable { it.readLines('UTF-8') }
                     .collect { it.split('#', 2)[0].trim() }.findAll { it }
@@ -88,7 +92,7 @@ final def verifyHostArtifact = tasks.register('verifyHostArtifact') {
                 throw new GradleException("Missing CommandPlayback implementation: $providers")
             }
             def forbidden = ['it/unimi/dsi/fastutil/', 'org/lwjgl/', 'org/joml/', 'org/openjdk/jmh/',
-                             'com/haikalat/benchmark/', 'com/haikalat/check/', 'org/junit/',
+                             'com/haikalat/benchmark/', 'com/haikalat/check/', 'com/haikalat/host/transform/', 'org/junit/',
                              'META-INF/services/com.haikalat.benchmark.']
             def leaks = names.findAll { name -> forbidden.any { name.startsWith(it) } }
             if (leaks) throw new GradleException("Platform or test dependencies leaked into the mod: ${leaks.take(10)}")
@@ -108,4 +112,3 @@ final def verifyHostArtifact = tasks.register('verifyHostArtifact') {
         }
     }
 }
-tasks.named('check') { dependsOn verifyHostArtifact }

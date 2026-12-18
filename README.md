@@ -1,93 +1,62 @@
-# HaikalatHost
+# HaikalatHost · reremake
 
-Minecraft 1.21.1 · NeoForge 21.1.215 至 21.1.x · Java 21 · OpenGL 4.6 · Haikalat v0.29.2
+Minecraft 1.21.1 客户端 · Java 21 · NeoForge 21.1.x · OpenGL 4.6 · Haikalat Core 0.29.2
 
-这是客户端渲染模组。开启优化组合后，Host 接管 `LevelRenderer.renderLevel` 的世界绘制顺序、区段重建调度、烘焙前的方块筛选和地形提交，复用 HaikalatCore 的命令、几何存储和 GPU 同步。Host 会补查游戏遮挡图中新接通的路径，保留游戏的模型烘焙、对象绘制器和 NeoForge 事件。**默认关闭渲染钩子**。
+Host 定义世界渲染流程。独立的 `host-renderer` 负责区段、地形、天空、天气、标准对象和合成。游戏数据、模组事件和第三方绘制集中在 `host-neoforge`。Core 提供渲染图、命令、分配器与 GPU 同步。
 
-[实现与边界](docs/architecture.md) · [客户端复现](test/live-benchmark/README.md) · [历史工作报告](REPORT.md) · [与旧 Host 的对照](docs/performance.md) · [历史验证](docs/verification.md)
+[架构与边界](docs/architecture.md) · [世界流程图](docs/world-passes.md) · [延迟提交与 GPU 绘制](docs/streaming.md) · [迁移清单](docs/migration.md) · [性能](docs/performance.md) · [画面验证](docs/verification.md) · [可选 ASM](docs/asm-adapter.md)
 
-## 安装与启动
+## 启动
 
-1. 准备 Minecraft **1.21.1** 客户端、64 位 Java **21** 和支持 OpenGL **4.6** 的显卡驱动。选择 NeoForge **21.1.215 至 21.1.x**，本次实测版本为 **21.1.267**。
-2. 使用独立的游戏实例，移除同一实例中旧版 HaikalatHost。将发行包 `mods/` 下唯一的 `haikalathost-1.0-alpha-mc1.21.1-neoforge.jar` 放进该实例的 `mods` 目录。自己构建时从 `build/libs/` 取同名文件。**只装这一份**，Core 已内嵌。无需安装 HKLBenchmark，别把 `vendor` 里的 JAR 放进 `mods`。
-3. 在启动器的 **JVM 参数** 中追加下面一行。更改后重新启动 NeoForge 客户端，进入世界。
+1. 建议先用独立实例。编译版本为 NeoForge 21.1.215，实机使用 21.1.267。其他版本要通过入口指纹检查才能接管。
+2. 从 `build/libs/` 或发行包的 `mods/` 取 `haikalathost-1.0-alpha-mc1.21.1-neoforge.jar`，放到客户端 `mods/`。移除同实例的旧版 Host。主包已含 renderer 和 Core。请勿把 `vendor/`、测试夹具或单独的 renderer JAR 放进游戏。
+3. 在启动器的 JVM 参数中加入 `-Dhaikalathost.optimized=true`，重启后进入世界。日志中的 `HaikalatHost owns renderLevel` 表示已接管。去掉参数并重启即可恢复原版渲染入口。
 
-首次试用建议只开基础组合。
+默认关闭接管。与 Sodium 同装时，Host 让 Sodium 继续绘制。关键入口被改写或缺少所需 GL 能力时也会跳过接管。当前只支持单个活动世界视图，递归视图会被跳过。请先查看[扩展与限制](docs/architecture.md#扩展与限制)。
+
+| 可选 JVM 参数 | 作用 |
+| --- | --- |
+| `-Dhaikalathost.diagnostics=true` | 在世界释放时输出阶段与区段统计 |
+| `-Dhaikalathost.coverage=true` | 分类型统计 Host 与外部对象绘制次数 |
+| `-Dhaikalathost.terrainStats=true` | 采集地形存储、提交、交权和围栏计数 |
+| `-Dhaikalathost.workers=8` | 设定构建线程数，支持 1 至 32。默认按可用处理器数自动选择 |
+| `-Dhaikalathost.traceFrames=5` | 记录少量帧的提交点与动态槽使用，可设 0 到 32 |
+| `-Dhaikalathost.gpuCull=true` | GPU 视锥剔除候选区段 |
+| `-Dhaikalathost.experimental.deferredWorld=true` | 在必须对外可见前合并可延后的命令 |
+| `-Dhaikalathost.experimental.doubleBuffer=true` | 动态几何与实例使用两个独立的映射槽 |
+| `-Dhaikalathost.experimental.streamAhead=true` | 双缓冲启用时允许复用未写入的空闲范围，最多有三帧围栏在途 |
+| `-Dhaikalathost.experimental.gpuFaces=true` | GPU 为前三个地形层过滤可确定背向的面 |
+| `-Dhaikalathost.experimental.gpuModels=true` | 缓存刚性模型，向 GPU 发送部件姿态与绘制参数 |
+| `-Dhaikalathost.experimental.terrainStaging=true` | 固定地形层用两块独立的映射区上传，繁忙时改用普通上传 |
+| `-Dhaikalathost.experimental.gpuParticles=true` | 标准粒子逐实例上传，在 GPU 展开四个顶点 |
+| `-Dhaikalathost.experimental.gpuWeather=true` | 雨雪按列上传，GPU 生成四边形 |
+| `-Dhaikalathost.experimental.compactTerrain=true` | 尝试压缩固定层顶点，保留原始位置精度 |
+
+上述实验路径和 GPU 剔除均默认关闭。[数据流与限制](docs/streaming.md)说明每个开关的适用范围。
+
+可选 ASM 服务独立放在 `build/optional/`，需要[显式安装并指定目标类](docs/asm-adapter.md)。只用主包即可运行 Host。
+
+### 复现实测配置
+
+报告里的 `host` 只打开接管。`fast` 也只安装主包，使用下面整行 JVM 参数。去掉四个 `experimental` 参数即可回到 `host`。
 
 ```text
--Dhaikalathost.optimized=true
+-Dhaikalathost.optimized=true -Dhaikalathost.experimental.deferredWorld=true -Dhaikalathost.experimental.doubleBuffer=true -Dhaikalathost.experimental.gpuFaces=true -Dhaikalathost.experimental.gpuModels=true
 ```
 
-这个组合开启 `worldRenderer=true`、`terrain=ordered`、`linkedSamplers=true`、`sceneColors=true`、`sectionVisibility=true` 和 `earlyTerrainFlush=true`。单项设置优先。GPU 剔除、区块限流、后处理、共享顶点直传及实体模型优化仍需单独启用。移除所有开关即可恢复默认行为。
-
-世界模式已核对 NeoForge 21.1.215 和 21.1.267 的三个接管入口。发现未知方法体或其他模组注入时，Host 保留游戏的世界绘制流程。需要原来的逐层接管时，在优化组合后添加 `-Dhaikalathost.worldRenderer=false`。
-
-### 确认是否生效
-
-在 `logs/latest.log` 搜索 `Haikalat world renderer active`，这条日志在完成第一次世界绘制后出现。`world=true` 仅表示请求启用，`using compatibility renderer` 表示入口检查未通过。退出世界时查看 `Haikalat terrain totals` 中的 `native_draws`。加 `-Dhaikalathost.diagnostics=true` 可逐层检查 `path=core reason=recordInto` 或回退原因。加 `-Dhaikalathost.terrainStats=true` 可在控制台查看 `TERRAIN_STORAGE`。完成诊断后移除统计选项。
-
-顶点池满时，Host 可以在当前批次中直接读取已验证的独立 VBO，保持绘制顺序。观察统计时，`borrowedDraws` 表示这种借用，`vanillaDraws` 表示交回原版的标准地形绘制。`submissions` 统计 Host 提交次数，实际 GL 绘制次数另看 `native_gl_draw_calls`。区段更新的统计见[架构说明](docs/architecture.md)。
-
-若日志出现 `render hooks idle`，检查 JVM 参数。出现 `render hooks disabled` 时检查渲染器冲突，例如 Sodium、Embeddium 或 Iris。退出游戏并移除所有 `-Dhaikalathost.*` 参数可停用优化，移除模组 JAR 可卸载。
-
-### 复现移动测试的组合
-
-下方参数在本机 NVIDIA 上启用区段限流和背面筛选。同步调试投递会影响驱动行为，限流会改变网格就绪时间。复现[历史报告](REPORT.md)中的层级路径时，还需指定 `-Dhaikalathost.worldRenderer=false` 并核对测量版本。
-
-```text
--Dhaikalathost.optimized=true -Dhaikalathost.terrainFaces=true -Dhaikalathost.sectionBudget=12 -Dhaikalathost.nvidiaSyncDebug=true
-```
-
-## 选择路径
-
-`-Dhaikalathost.terrain=` 只选一个值：
-
-| 值 | 执行范围 |
-| --- | --- |
-| `vanilla`（默认） | 不接管地形；无效值也走原版 |
-| `solid-direct` | 原版 Solid 着色器，Host 共享 VAO、索引和有序直接绘制 |
-| `solid` | Solid 多重间接绘制（MDI） |
-| `solid-cull` | Solid MDI 加 Core GPU 视锥剔除，使用实际网格包围盒 |
-| `opaque` | Solid、Cutout Mipped、Cutout 各自有序 MDI |
-| `ordered` | 在 `opaque` 上增加反向遍历的 Translucent，保留原版透明排序与独立索引更新 |
-| `ordered-cull` | 实验性。对 `ordered` 的三个不透明层分别做 GPU 视锥剔除，透明层保持原顺序 |
-
-下表的选项都以 `-Dhaikalathost.` 开头。未指定启动参数时，所有渲染钩子均关闭。
-
-| 选项 | 用途和限制 |
-| --- | --- |
-| `worldRenderer=true` | 单独使用时选择 `ordered` 地形并调度完整世界视图。显式指定 `terrain=vanilla` 会关闭世界接管。只设置 `terrain=ordered` 时保留逐层入口。 |
-| `terrainFaces=true` | 仅用于 `ordered`。根据原版 BLOCK 顶点位置和当前 GL 状态筛掉可证明不可见的矩形背面，保持剩余索引顺序。 |
-| `sectionVisibility=true` | 按连续空气区间计算六面连通性。世界模式下还会在烘焙前跳过原版空气和确定六面封闭的普通方块。设为 `false` 可关闭这两项。 |
-| `terrainArenaMiB=256` | 常规配置下单个世界的顶点镜像上限，可选 64–512 的整数。默认单层 96 MiB、多层 160 MiB，非法值恢复对应默认值。索引缓冲另计。仅在有显存余量且 `capacityMisses` 持续增加时试调，并检查移动时的 P99。 |
-| `earlyTerrainFlush=true` | 在 Cutout 最后一段提交后调用一次 `glFlush`，让驱动提前处理地形。只对多层路径生效，收益取决于驱动和场景。 |
-| `sectionBudget=12` | 实验性。地形模式下每次限制普通异步重建派发，范围 1–128。减少加载尖峰，但新网格可能晚几帧出现。不会拆分已排队的上传。 |
-| `nvidiaSyncDebug=true` | 单独选择。在 NVIDIA 的普通 GL 上下文中开启同步调试消息投递，可能改变驱动提交时机。影响当前上下文的调试回调，卸载地形时恢复。不会改驱动设置。 |
-| `postGraph=true` | 可单独开启。按 PostPass 实例和附件翻译已知后处理，包括 Fabulous 透明合成。NeoForge 阶段回调内的 Pass 仍由调用方执行。 |
-| `sceneColors=true` | 天空和雾颜色的保序立方采样，减少中间向量。 |
-| `linkedSamplers=true` | 对原版资源复用 sampler 名称和链接位置。仍按序读取全部 12 个槽，apply 绑定当次纹理。 |
-| `itemQuads=true` | 仅对确认的物品网格和消费者复用亮度、光照输入与法线向量。 |
-| `itemStream=true` | 需要 `itemQuads=true`。一次准备四份物品顶点视图，保留逐顶点烘焙光照和法线处理。 |
-| `modelParts=true` | 原版模型叶子部件复用临时姿态和顶点向量。不复用访客、自定义 Cube、子树或普通 pushPose 的姿态。 |
-| `cubeBatch=true` | 需要 `modelParts=true`。在标准 Cube 与 NEW_ENTITY 缓冲区之间复用同一顶点的变换结果，按面保留法线和 UV。 |
-| `particleQuads=true` | 仅对原版 Flame、Smoke、EndRod、Dust 粒子复用旋转临时量。 |
-| `particleBatch=true` | 需要 `particleQuads=true`。只在四元数完全相同时复用四角旋转，一次申请四个标准粒子顶点。 |
-| `immediateSort=true` | 对原版 BufferSource 尾批逐项验证上次的稳定顺序，失效时重新排序。独立于地形重排。检测到 ImmediatelyFast 时停用。 |
-| `terrainStats=true` | 每秒输出地形上传、容量、退役、命中、编码、提交和交接数据，关闭世界时汇总。 |
-| `diagnostics=true` | 记录后处理、sampler 和即时排序等路径的选择。 |
-
-检测到 ImmediatelyFast 时停用 `itemStream`、`cubeBatch`、`particleBatch` 和 `immediateSort`。这些选项只用于保留原版顶点布局和写入合同的客户端。
-
-常规地形路径保留原有 VBO，**额外**使用 96 MiB（单层）或 160 MiB（多层）顶点镜像，两个 `ordered` 模式另用 16 MiB 动态索引（`terrainFaces` 使用 32 MiB 加 192 KiB 顺序前缀），另有共享索引及小型命令缓冲。检测到 Sodium、Embeddium、Rubidium、Iris、Oculus 或 VulkanMod 时让出全部渲染钩子。未知 shader、附件、网格或没有足够镜像空间时允许原版执行。不会拦截任意第三方 raw GL。
-
-### 可选的地形存储实验
-
-下列选项沿用 `-Dhaikalathost.` 前缀，默认和 `optimized` 都不会启用。需要原始 VBO 名称的模组可能无法识别共享存储，建议只在独立测试实例启用。
-
-- 同时设置 `experimental.virtualBuffers=true` 和 `experimental.directUpload=true` 可让受支持的 Solid 网格直接写入共享顶点池。多层模式再加 `experimental.virtualOpaque=true` 可覆盖两种 Cutout。透明层保留原版排序和私有存储。
-- `experimental.unifiedArena=true` 开启按层预算。此时 `terrainArenaMiB` 为初始容量，`experimental.arenaMaxMiB` 默认为初始容量，显式提高后才按需增长。`experimental.arenaBlockMiB` 指定增长块大小，默认 64 MiB。`experimental.arenaAffinity=relocate` 允许为减少跨块绘制而搬迁已有范围。容量只统计顶点池。
+`full` 在 `fast` 上加装[可选 ASM 库](docs/asm-adapter.md#如何启用)，并指定两个平台调试监听器。三组配置都保留未知监听器的同步交权。另测的 `gpuCull`、`compactTerrain` 和 `streamAhead` 不包含在这三组里。
 
 ## 构建与开发
+
+```powershell
+.\gradlew.bat check
+.\gradlew.bat "-PrendererOnly" build
+.\gradlew.bat build benchmarkApi portableProject
+```
+
+有 OpenGL 4.6 环境时可额外运行 `.\gradlew.bat :host-renderer:verifyGpuRenderer`，在隐藏窗口中核对真实 GPU 输出。
+
+独立构建只解析 `host-renderer` 和通用依赖。常规 `check` 还检查游戏边界、Core 调用、可选服务与主包内容。最后一条命令需要 HKLBenchmark API，生成实机探针依赖及完整项目包。
 
 ### 从完整项目包构建
 
@@ -115,7 +84,7 @@ try {
 
 ### 从 Git 源码构建
 
-仅检出 Host 时，默认使用同级 `learnopengl`（Haikalat v0.29.2）目录。HKLBenchmark 仅用于真实客户端回归。下面的步骤在 Host 根目录执行，已有正确版本的 Core 源码时跳过克隆。
+仅检出 Host 时，默认使用同级 `learnopengl`（Haikalat v0.29.2）目录。HKLBenchmark 用于离线微基准和实机探针，正常构建无需安装。下面的步骤在 Host 根目录执行，已有正确版本的 Core 源码时跳过克隆。
 
 ```powershell
 git clone --branch v0.29.2 --depth 1 https://github.com/KLjiana/haikalat.git ..\learnopengl
@@ -134,8 +103,12 @@ try {
 .\gradlew.bat runClient "-Phaikalathost.optimized=true"
 ```
 
-ModDev 客户端用 `-Phaikalathost.*` 转交参数；不会写入发布包。可传 `-PhaikalatJar=<file>`、`-PhaikalatSourceDir=<dir>`、`-PhaikalatApiDir=<dir>` 和 `-PhklBenchmarkDir=<dir>` 指定其他路径。构建校验 Core 版本、修订、许可、回放服务、[API 名单](gradle/haikalat-api.allowlist)及产物隔离。游戏提供 fastutil 8.5.12、LWJGL 与 JOML。
+ModDev 客户端用 `-Phaikalathost.*` 转交参数，不会写入发布包。可传 `-PhaikalatJar=<file>`、`-PhaikalatSourceDir=<dir>`、`-PhaikalatApiDir=<dir>` 和 `-PhklBenchmarkDir=<dir>` 指定其他路径。构建校验 Core 版本、修订、许可、回放服务、[API 名单](gradle/haikalat-api.allowlist)及产物隔离。游戏提供 fastutil 8.5.12、LWJGL 与 JOML。
 
-## 整管线回归
+## 回归
 
-[客户端回归指南](test/live-benchmark/README.md)说明如何在同一份存档上对比原版和 Host 的整帧画面、渲染事件、资源重载、切换世界和移动帧时。客户端回归按需单独运行。使用同级 `../HKLBenchmark` 源码或已附带其 API 的项目包时，运行 `.\gradlew.bat build benchmarkApi` 准备依赖。
+[本轮画面与接管验证](docs/verification.md) · [帧时、区段加载及配对结果](docs/performance.md)
+
+- [HKLBenchmark](test/hkl-benchmark/README.md) 覆盖视角旋转、行走、连续区段更新、六面连通、区段构建及模型姿态。结果按每批输入计时。
+- [真实客户端](test/live-benchmark/README.md) 用独立游戏进程核对事件、颜色、深度、区段就绪和帧时。
+- [remake 基线](test/reference/README.md) 记录对照版本和输入来源。[历史报告](REPORT.md) 保留此前实验。

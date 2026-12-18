@@ -1,10 +1,10 @@
 # 真实客户端整管线回归
 
-仓库只保留贯穿真实客户端的回归检查。临时探针和单点实验用完即删。日常构建不会自动启动游戏。
+日常构建不会启动游戏。下列命令针对 reremake，旧版参数留给历史基线。离线负载与重放说明见 [HKLBenchmark](../hkl-benchmark/README.md)。
 
 ## 准备
 
-Windows x64、Python 3.9+、JDK 21（`JAVA_HOME`）、已能离线运行 Minecraft 1.21.1 / NeoForge 21.1.267 的 Prism 环境。使用关闭游戏后的 Overworld 存档副本。世界应有可见地形、水面和 Cutout 方块，出生点上方留有空间；不要在存档内指定输出目录。
+Windows x64、Python 3.9+、JDK 21（`JAVA_HOME`）、已能离线运行 Minecraft 1.21.1 / NeoForge 21.1.267 的 Prism 环境。使用关闭游戏后的 Overworld 存档副本。世界应有可见地形、水面和 Cutout 方块，出生点上方留有空间。不要在存档内指定输出目录。
 
 ```powershell
 .\gradlew.bat build benchmarkApi
@@ -39,45 +39,145 @@ $world = 'run/frozen'
 
 ## 生命周期与像素
 
-同一次回归分别启动原版和 Host。四个检查点覆盖初次渲染、调整窗口、重载资源和进入第二个世界。对比器逐字节核对颜色和深度附件，并检查事件顺序、地形路径、资源退役和原版交接。下面的组合同时覆盖虚拟顶点存储、着色器重链接和后处理。
+每个变体独立启动。原版和 Host 共同经历首次渲染、调整窗口、重载资源、进入第二个世界。`--exact-all` 对照全部阶段的原始颜色和深度数据，`--world-renderer` 检查 10 个内部阶段的所有权、五层地形和外层 `AFTER_LEVEL`。对比时保留两边的 `manifest.json`、探针、日志和读回文件。
 
 ```powershell
-python -B $run --world $world --out run/check --compact --hidden --variant vanilla --variant "host=$hostJar" `
-  --graphics FABULOUS --distance 8 --width 960 --height 540 --timeout 320 `
-  --verify-semantics --resort --shared-vbo --camera-step --tripwire --relink --post-boundary --rejected-close `
-  --host-property optimized=true --host-property worldRenderer=true --host-property terrainFaces=true `
-  --host-property postGraph=true --host-property linkedSamplers=true --host-property diagnostics=true `
-  --host-property sectionBudget=12 --host-property terrainStats=true --host-property terrainArenaMiB=160 `
-  --host-property experimental.virtualBuffers=true --host-property experimental.directUpload=true `
-  --host-property experimental.unifiedArena=true --host-property experimental.virtualOpaque=true `
-  --host-property experimental.arenaMaxMiB=480 --host-property experimental.arenaBlockMiB=320 `
-  --host-property experimental.arenaAffinity=relocate
+$common = @('--world',$world,'--compact','--hidden','--no-vram','--distance','8',
+  '--width','960','--height','540','--timeout','320','--verify-semantics',
+  '--host-property','optimized=true','--host-property','diagnostics=true',
+  '--host-property','terrainStats=true')
+$exact = @('--require-reference','--world-renderer','--exact-all','--drained')
+$gpu = @('--variant',"gpu=$hostJar",
+  '--variant-property','gpu:experimental.deferredWorld=true',
+  '--variant-property','gpu:experimental.doubleBuffer=true',
+  '--variant-property','gpu:experimental.gpuFaces=true',
+  '--variant-property','gpu:experimental.gpuModels=true')
+$gpuChecks = @('--fewer-solid-vertices','--double-buffer','--gpu-faces')
+python -B $run @common --out run/check --variant vanilla --variant "direct=$hostJar" @gpu `
+  --graphics FABULOUS --resort --tripwire --camera-step --post-boundary
 if ($LASTEXITCODE) { throw 'Client regression failed' }
-python -B $compare run/check/01-vanilla run/check/01-host --require-reference --exact-all --world-renderer `
-  --resort --shared-vbo --camera-step --tripwire --empty-tripwire --relink --post-boundary --virtual-storage `
-  --post-translated transparency --post-translated blit --sampler-linked minecraft:rendertype_solid `
-  --section-budget 12 --section-scans --drained --resident --early-flush --terrain-mode mdi --ordered-faces `
-  --terrain-layer solid --terrain-layer cutout_mipped --terrain-layer cutout --terrain-layer translucent
+python -B $compare run/check/01-vanilla run/check/01-direct @exact --resort --tripwire --post-boundary
+if ($LASTEXITCODE) { throw 'Direct regression failed' }
+python -B $compare run/check/01-vanilla run/check/01-gpu @exact @gpuChecks --resort --tripwire --post-boundary
+if ($LASTEXITCODE) { throw 'GPU regression failed' }
 ```
 
-### 顶点池压力回归
+- `--drained` 要求换世界和关闭时均有地形围栏完成记录。`--double-buffer` 还检查两个动态槽确实有过写入且围栏全部收回。
+- `--fewer-solid-vertices` 要求 Solid 向 GPU 提交的顶点数确实减少。`--gpu-faces` 同时检查过滤与复用计数。带计算节点计数的版本还需满足计算节点数不超过间接绘制节点数，每帧间接地形绘制节点不超过五个。`--gpu-models` 检查有实际模型的场景中几何上传、实例、绘制组和字节数。
+- `--resort` 要求移动导致水面索引更新。`--tripwire` 比较空层和非空层。`--post-boundary` 同时核对事件内和事件外的后处理。`--camera-step` 在启动器里驱动视点变化。对比器旧的同名选项只适用于 remake。
+- 在 GPU 变体后追加 `--variant-property gpu:experimental.compactTerrain=true`，对比时加 `--packed`，核对压缩面数、尾部字节及上传量。保留相同渲染开关单独测压缩的收益。
 
-用 8 MiB 的固定上限让四个地形层都需要借用原版 VBO。这组仍使用前一节的无 Host 参考进程。测试检查两个世界的实际借用次数、命令复用、空区段处理、每次提交内的绘制段、上传参数复用、层尾清理，以及所有颜色和深度读回。用其他存档时要确保四层都有足够的几何数据。
+### 对象、区段修改和环境
 
 ```powershell
-python -B $run --world $world --out run/tight --compact --hidden --variant "host=$hostJar" `
-  --graphics FABULOUS --distance 8 --width 960 --height 540 --timeout 320 `
-  --verify-semantics --resort --shared-vbo --camera-step --tripwire --relink --post-boundary --rejected-close `
-  --host-property optimized=true --host-property diagnostics=true --host-property terrainStats=true `
-  --host-property experimental.unifiedArena=true --host-property terrainArenaMiB=8
-if ($LASTEXITCODE) { throw 'Small-arena client failed' }
-python -B $compare run/check/01-vanilla run/tight/01-host --require-reference --exact-all --world-renderer `
-  --resort --shared-vbo --borrowed-vbo --section-updates --tripwire --empty-tripwire --drained --terrain-mode mdi
+python -B $run @common --out run/poses --variant vanilla --variant "direct=$hostJar" @gpu `
+  --graphics FANCY --scene poses --host-property coverage=true
+if ($LASTEXITCODE) { throw 'Pose scene failed' }
+python -B $compare run/poses/01-vanilla run/poses/01-direct @exact --object-rgb 0
+if ($LASTEXITCODE) { throw 'Direct pose regression failed' }
+python -B $compare run/poses/01-vanilla run/poses/01-gpu @exact @gpuChecks --object-rgb 0 --gpu-models
+
+python -B $run @common --out run/actors --variant vanilla --variant "direct=$hostJar" @gpu `
+  --graphics FABULOUS --scene actors --host-property coverage=true --post-boundary
+python -B $compare run/actors/01-vanilla run/actors/01-direct @exact --object-rgb 0 --actors --post-boundary
+python -B $compare run/actors/01-vanilla run/actors/01-gpu @exact @gpuChecks --object-rgb 0 --gpu-models --actors --post-boundary
+
+python -B $run @common --out run/creatures --variant vanilla --variant "direct=$hostJar" @gpu `
+  --graphics FABULOUS --scene creatures --host-property coverage=true --post-boundary
+python -B $compare run/creatures/01-vanilla run/creatures/01-direct @exact --object-rgb 0 --creatures --post-boundary
+python -B $compare run/creatures/01-vanilla run/creatures/01-gpu @exact @gpuChecks --object-rgb 0 --gpu-models --creatures --post-boundary
+
+python -B $run @common --out run/vehicles --variant vanilla --variant "direct=$hostJar" @gpu `
+  --graphics FANCY --scene vehicles --host-property coverage=true
+python -B $compare run/vehicles/01-vanilla run/vehicles/01-direct @exact --object-rgb 0 --vehicles
+python -B $compare run/vehicles/01-vanilla run/vehicles/01-gpu @exact @gpuChecks --object-rgb 0 --vehicles
+if ($LASTEXITCODE) { throw 'GPU pose regression failed' }
+
+python -B $run @common --out run/edits --variant vanilla --variant "direct=$hostJar" `
+  --graphics FANCY --scene edits --post-boundary
+if ($LASTEXITCODE) { throw 'Edit scene failed' }
+python -B $compare run/edits/01-vanilla run/edits/01-direct @exact --post-boundary --edits partial
+```
+
+| `--scene` | 额外验证 |
+| --- | --- |
+| `actors` | `--actors` 比较五个角色在四次 Post 事件中的关节数据，并检查模型接管次数。包含潜行、持弓和幼年姿态，鞘翅角度也进入姿态摘要，最后一帧只有其中一具同皮肤骷髅受伤 |
+| `creatures` | `--creatures` 核对苦力怕、蜘蛛、洞穴蜘蛛、村民及流浪商人的骨骼摘要与动画归属。检查膨胀、闪白、受伤、幼年、职业和帽子图层 |
+| `figures` | `--gallery figures --object-rgb 0` 核对 11 个实体、8 类骨骼、5 个图层的处理归属和烈焰人 12 根火棒的位置 |
+| `displays` | `--gallery displays --object-rgb 0` 检查讲台、附魔台、旗帜、头颅、潮涌核心、营火和饰纹陶罐的归属与可见时机 |
+| `vehicles` | `--vehicles` 检查普通船、运输船、竹筏、运输竹筏和矿车。水池上使用固定的粒子输入，逐阶段检查水面深度遮罩和颜色 |
+| `objects`、`poses` | 方块实体事件后追加颜色与深度读回。`--object-rgb 0` 要求完全一致。用于定位的 `--object-rgb 1` 允许后段 RGB 差 1 级，不能和 `--exact-all` 共用 |
+| `edits` | 每个检查点真实修改可见方块四次。`--edits updates` 要求每次都有更新，`--edits partial` 还禁止重建完整表 |
+| `particles` | 固定样本检查特殊粒子动画与深度 |
+| `night`、`sunset`、`storm`、`border` | 检查天空、天气、世界边界，单独记录中间附件和最终合成结果 |
+
+### 新增对象与上传路径
+
+使用上面的 `$common`、`$exact`、`$gpu`、`$gpuChecks`。每次只需要重跑受影响的场景。对照进程可以复用，比较器会核对两个目录里的实际探针、世界、游戏设置和附加模组。
+
+```powershell
+$streams = $gpu + @(
+  '--variant-property','gpu:experimental.terrainStaging=true',
+  '--variant-property','gpu:experimental.gpuParticles=true',
+  '--variant-property','gpu:experimental.gpuWeather=true')
+foreach ($scene in 'figures','displays','particles','storm') {
+    $out = "run/check-$scene"
+    $sceneArgs = @('--scene',$scene,'--graphics','FANCY')
+    $checks = @('--terrain-staging')
+    if ($scene -eq 'storm') {
+        $sceneArgs += @('--yaw','25','--pitch','8')
+        $checks += '--gpu-weather'
+    } elseif ($scene -eq 'particles') {
+        $sceneArgs += @('--host-property','coverage=true','--post-boundary')
+        $checks += @('--gpu-particles','--post-boundary')
+    } else {
+        $sceneArgs += @('--host-property','coverage=true')
+        $checks += @('--gallery',$scene,'--object-rgb','0','--gpu-models')
+    }
+    python -B $run @common --variant vanilla @streams @sceneArgs --out $out
+    if ($LASTEXITCODE) { throw "Client failed in $scene" }
+    python -B $compare "$out/01-vanilla" "$out/01-gpu" @exact @gpuChecks @checks
+    if ($LASTEXITCODE) { throw "Comparison failed in $scene" }
+}
+```
+
+`--terrain-staging` 检查非零复制、槽容量和围栏回收。粒子和天气要求实例数、命令数及传输字节相符。截图和事件顺序仍按原标准比较。
+
+### 回调与让权
+
+```powershell
+$asm = 'build/optional/haikalathost-asm-1.0-alpha.jar'
+$monitors = 'net.neoforged.neoforge.client.BlockEntityRenderBoundsDebugRenderer,net.neoforged.neoforge.client.ParticleBoundsDebugRenderer'
+python -B $run @common --out run/quiet --variant vanilla --variant "direct=$hostJar" @gpu `
+  --variant-library "gpu=$asm" --variant-property gpu:asm=true --variant-property "gpu:asm.classes=$monitors" `
+  --graphics FANCY --switch-graphics --post-boundary --quiet-frame
+if ($LASTEXITCODE) { throw 'Graphics switch regression failed' }
+python -B $compare run/quiet/01-vanilla run/quiet/01-direct @exact --post-boundary --quiet-frame direct
+if ($LASTEXITCODE) { throw 'Direct boundaries changed' }
+python -B $compare run/quiet/01-vanilla run/quiet/01-gpu @exact @gpuChecks --post-boundary --quiet-frame merged
+```
+
+`--quiet-frame` 在每处检查点临时移除逐阶段读回监听器，单独运行完整的一帧，再恢复监听器检查事件顺序。合并模式仅在上述两个平台监听器通过验证、没有其他未知监听器时预期零交权。对比普通帧要让双方安装相同模组。夹具和转换开关见 [ASM Adapter](../../docs/asm-adapter.md)。
+
+兼容测试使用独立目录和默认世界，可加入 `--competing-hook`，或关闭优化。比较时只传 `--require-reference --exact-all --stock-world`，核对四处均由原版绘制，Host 未分配自己的世界渲染器。
+
+### 和 Sodium 同时安装
+
+基准进程只装 Sodium，第二个进程装同一份 Sodium 和启用接管的 Host。`--renderer-owner sodium` 要求 Host 在入口确认让权，四次检查点都没有 Host 阶段，同一进程内也不能有接管或提交统计。Sodium 有独立的透明层调度，探针对它不读取原版透明层中间目标。下面逐项要求剩余七份附件完全相同，另查完整事件顺序。
+
+```powershell
+$sodium = 'build/world/sodium-neoforge-0.8.15.jar'
+python -B $run @common --out run/owner --graphics FANCY --sodium $sodium --variant sodium=sodium `
+  --variant "host=$hostJar" --variant-addon "host:sodium=$sodium"
+if ($LASTEXITCODE) { throw 'Sodium compatibility launch failed' }
+python -B $compare run/owner/01-sodium run/owner/01-host --require-reference --renderer-owner sodium `
+  --exact solid-color --exact solid-depth --exact cutout-mipped-color --exact cutout-mipped-depth `
+  --exact cutout-color --exact cutout-depth --exact composited
 ```
 
 ## 区块加载
 
-在下方移动命令中加入 `--section-timing`，并设置 `--travel-legs 2` 或更大值。比较新旧 Host 时用两个不同的 JAR，分别传入 `--variant "old=$oldJar"` 和 `--variant "new=$hostJar"`，两边都启用 `--host-property optimized=true --host-property terrainStats=true`。
+下方移动命令加入 `--section-timing` 后，对每个单程独立采样。对照两个 Host 版本时用 `--variant "old=$oldJar" --variant "new=$hostJar"`，同时指定 `--host-property optimized=true --host-property terrainStats=true --host-property diagnostics=true`。
 
 - `section-trace.csv` 在每步到达时记录首帧，此后移动期间至少间隔 10 毫秒，端点至少间隔 4 毫秒，末帧必采。记录可见的非空区段坐标集合变化、同坐标网格替换、未编译和脏区段数、待编译和待上传队列以及可用构建缓冲数。
 - `section-timing.csv` 按单程汇总。移动列给出抵达后 0、100、150、200 毫秒各时点第一份可用样本的中位数和有效步数。每段的最后一步单独按端点处理。未到采样时刻就进入下一步时不补值。
@@ -87,21 +187,71 @@ python -B $compare run/check/01-vanilla run/tight/01-host --require-reference --
 
 `compare_frames.py` 会根据原始记录重算各单程的分母和达标步数。`ready_pct` 只看每步首帧的队列报告。`idle<=200` 对应首次空闲，`set<=200` 还检查可见集合。各项计数按同一显示条件下的成对运行合计，端点 `last_set_ms` 取中位数。
 
-对已知包含迟到遮挡路径的路线，运行 `python -B test/live-benchmark/compare_frames.py run/travel old new --require-revisits`。此选项要求新版在每次运行中都实际重访过节点。没有遮挡或没有新入口的存档不必使用此项。
+- `section-phases.csv` 仅在新版 Host 提供逐程样本时生成。`queue` 从标脏到实际开工，包含 `admission`、`dependencies`、`capture` 和 `executor`。依赖等待按上次检查的原因分为光照和邻区块。新记录还按时间分为 `blockedThrough`（第一次到最后一次检查失败）和 `retryWindow`（最后一次失败到快照开始）。后者包含数据仍未到达的时间，只是最终就绪后等待重试的上限。两种拆分分别加总到 `dependencies`，不能把四项相加。`build` 是工作线程生成网格，`publishWait` 是完成后等渲染线程接收，`uploadBatch` 按合并批次统计。`firstVisible` 是标脏到首个包含该网格的成功提交帧，`afterCaptureStart` 以快照开始为起点。分位数不能直接相加。`retained` 小于 `count` 时分位数只代表保留的样本。
+- `lastNeighborCheck` 只统计最后一次失败由缺列引起的区段，`notificationLag` 进一步要求实际收到所缺各列的通知。从最后一次通知到下次进入 Host 的时间记为 `awaitHostFrame`，进入后到调度器首次运行记为 `beforeScheduler`，从首次可调度到开始快照记为 `schedulerWait`。三项用相同样本，累计时间相加应等于 `notificationLag`。收齐通知后仍要重新检查列和光照，无法据此断言邻列之前都可用。
+- 每个性能阶段在计时前后各采集一次 Host 的回调、交权和图提交计数。导出时 `--require-owners` 核对实际接管证据。当前 Host 同时需要启动日志和阶段增量，`work.csv` 中每个测量帧应有十个阶段回调。旧版按世界启动日志识别，Sodium 要有正数可见区段。
+- `--section-timing` 还在出发和每程终点读取 JVM 对 `Host-mesh-*` 构建线程的分配与 CPU 计数。`export_results.py` 在 `workers.csv` 输出同一批线程的单程增量，包含终点停稳期间的任务。缺少计数器或线程池改变时留空。这里统计堆分配量，不能推算驻留内存。
+- `terrain-storage.csv` 与 `terrain-leg-storage.csv` 按时间和单程记录地形容量、有效字节、上传、提交与交权。`reported_ready` 仅是渲染器的报告值，仍要独立核对可见区段、在途任务和装卸计数。
 
-这些观测不影响路线放行条件，但会占用 CPU。只在相同探针和显示状态下比较。画面验证的 `--section-scans` 会检查两个世界的遮挡修正是否启用，以及空气、封闭方块、越界光照和重复通知是否被过滤。故意关闭筛选、替换编译器或没有相应地形的存档可仅用 `--section-updates`。核实遮挡路径修正时，查看移动测试退出世界时的 `Haikalat visibility checks`。只有 `active=true` 且 `revisited` 大于零，才说明这条路线确实触发了局部重访。
+### 复现本轮往返
+
+用准备阶段的 `$world`、`$run` 和 `$hostJar`。把 `$oldJar` 指向要对照的前一版。报告中的 `prior` 是 `ca4c31df…`，[指纹见基线](../reference/README.md)。每组统计 23 个中途位置和一个终点，不能把全程 FPS 当作移动时 FPS。
+
+```powershell
+$oldJar = 'D:\bench\prior.jar'
+python -B $run --world $world --out run/travelPool --compact --hidden --no-vram --allow-unfocused --require-gl46 `
+  --variant "prior=$oldJar" --variant "latest=$hostJar" --repeats 2 --matched-orders 1 `
+  --host-property optimized=true --host-property diagnostics=true --host-property terrainStats=true --host-property workers=8 `
+  --host-property experimental.deferredWorld=true --host-property experimental.doubleBuffer=true `
+  --host-property experimental.gpuFaces=true --host-property experimental.gpuModels=true --section-timing `
+  --graphics FANCY --width 1280 --height 720 --distance 16 --traverse --travel-steps 24 --travel-legs 2 `
+  --travel-interval-ticks 6 --travel-step-blocks 16 --travel-altitude 190 --yaw -90 `
+  --warmup 14 --warmup-frames 2000 --seconds 10 --timeout 360
+if ($LASTEXITCODE) { throw 'Travel measurement failed' }
+python -B test/live-benchmark/export_results.py run/travelPool --out run/travel-report --require-owners
+```
 
 ## 帧时与堆栈
 
-帧时单独测量，避免读回附件影响结果。下面的路线包括移动、等待区块加载和视野稳定后的停留。保留默认的每阶段至少 30 秒、2,000 帧预热。两轮只适合核对趋势，正式比较应增加重复次数并检查顺序、显示状态和波动。
+帧时单独运行，去掉 `--verify-semantics`、`--section-timing` 和 `--jfr`。固定机位和转向使用默认场景，混合场景用 `--mixed`，往返移动用下例。显示状态、路线、输入哈希或探针版本不同的样本分开报告。
 
 ```powershell
-python -B $run --world $world --out run/travel --compact --hidden --allow-unfocused --require-gl46 `
-  --variant vanilla --variant "host=$hostJar" --host-property optimized=true --repeats 2 --timeout 400 `
-  --graphics FANCY --distance 16 --traverse --travel-steps 24 --travel-legs 2 --travel-interval-ticks 6 `
-  --travel-step-blocks 16 --travel-altitude 190 --yaw -90 --seconds 7
+python -B $run --world $world --out run/travel --compact --hidden --no-vram --allow-unfocused --require-gl46 `
+  --variant vanilla --variant "direct=$hostJar" --host-property optimized=true --repeats 6 --matched-orders 1 `
+  --graphics FANCY --width 1280 --height 720 --distance 16 --traverse --travel-steps 24 --travel-legs 2 `
+  --travel-interval-ticks 6 --travel-step-blocks 16 --travel-altitude 190 --yaw -90 `
+  --warmup 14 --warmup-frames 2000 --seconds 10 --timeout 400
 if ($LASTEXITCODE) { throw 'Client measurement failed' }
-python -B test/live-benchmark/compare_frames.py run/travel vanilla host
+python -B test/live-benchmark/compare_frames.py run/travel vanilla direct
+python -B -m unittest discover -s test/live-benchmark -p "test_*.py"
 ```
 
-隐藏窗口的结果只代表对应的运行条件。静态和转向可使用默认场景，混合实体、粒子和 HUD 可使用 `--mixed`，高密度地形可使用 `--dense`。`--jfr` 仅用于单独诊断，带采样的结果不参与帧时比较。其他参数见 `python -B $run --help`。
+`--matched-orders 1` 在相同显示条件下收齐一次正序及一次逆序后提前结束，`--repeats` 是上限。两轮用于发现趋势，正式比较应增加重复次数，检查波动并保留原始数据。隐藏窗口的结果只代表对应的运行条件。其他参数见 `python -B $run --help`。
+
+### 保存配对证据
+
+开启 `diagnostics` 时，导出器还会写入 `worlds.csv`，每次世界释放对应一行。表中有同帧发布量、光照通知、上传槽回收、间接表变化和粒子实例数。旧版缺失的计数字段留空。该表包含预热和收尾，区间统计请读 `phases.csv` 和 `work.csv`。
+
+```powershell
+python -B test/live-benchmark/export_results.py run/travel --out run/paired-report
+```
+
+命令接受一个或多个输出目录，只保存同一显示状态下配齐正逆顺序的样本。新目录中的 `inputs.csv` 记录变体、顺序与文件摘要，`frames.csv` 按场景或单程保存 FPS、帧时与就绪计数。有可用数据时，另存 `phases.csv` 和 `terrain.csv`。后者给出单次进程内各字段的采样最大值，累计计数包含预热。原始清单和安装包仍需保留以便重新核对。
+
+### 同包对照与正式比较
+
+同一个 JVM 内的连续帧共享地形、编译缓存和负载，统计时每个客户端进程只贡献一个场景样本。下面用相同二进制和参数启动两份 `host`，其中一份命名为 `twin`。`fast` 只增加四项实验开关。每轮把三者都跑一次，下一轮倒序。
+
+```powershell
+python -B $run --world $world --out run/balanced --compact --hidden --no-vram --allow-unfocused --require-gl46 `
+  --variant "host=$hostJar" --variant "fast=$hostJar" --variant "twin=$hostJar" --host-property optimized=true `
+  --variant-property fast:experimental.deferredWorld=true --variant-property fast:experimental.doubleBuffer=true `
+  --variant-property fast:experimental.gpuFaces=true --variant-property fast:experimental.gpuModels=true `
+  --graphics FANCY --width 1280 --height 720 --distance 16 --warmup 30 --warmup-frames 2000 --seconds 10 `
+  --repeats 8 --matched-orders 3 --timeout 360
+if ($LASTEXITCODE) { throw 'Client measurement failed' }
+python -B test/live-benchmark/compare_frames.py run/balanced host fast --noise host twin --breakdown
+python -B test/live-benchmark/export_results.py run/balanced --out run/balanced-report --require-owners --noise host twin
+```
+
+`--require-owners` 会检查实际接管日志和帧内计数。`work.csv` 记录整个计时阶段的帧数、渲染线程 CPU 纳秒和堆分配字节。往返计时包含端点停留，不能用单程移动帧数作分母。新版 Host 还记录事件、交权和提交次数，并要求 Host 计数与逐帧记录一致。`pairs.csv` 保存配对变化、正逆两组的中位数、同包波动和判定。波动取同包配对对数比绝对值的第 75 百分位。只有两种顺序各至少三轮、两组中位变化同向且都超出波动，才给出提升或退步结论。图形状态与预热也必须符合 `compare_frames.py` 的条件。这个判据不提供统计置信区间。

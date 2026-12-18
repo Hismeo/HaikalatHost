@@ -1,0 +1,9 @@
+series,case,leg,workers,allocated_bytes,cpu_ns
+travelPool,01-prior,1,8,96084856,3500000000
+travelPool,01-prior,2,8,27976512,625000000
+travelPool,01-latest,1,8,82859880,2234375000
+travelPool,01-latest,2,8,23247304,328125000
+travelPool,02-latest,1,8,91504536,2328125000
+travelPool,02-latest,2,8,22450880,421875000
+travelPool,02-prior,1,8,97242640,3718750000
+travelPool,02-prior,2,8,25597528,546875000

@@ -7,19 +7,23 @@ def apiName = 'HKLBenchmark-0.1.0-SNAPSHOT-api.jar'
 def apiRoot = hkl?.projectDir ?: file('vendor/HKLBenchmark')
 def frameApi = new File(apiRoot, hkl == null ? apiName : "build/libs/${apiName}")
 def hasFrameApi = hkl != null || frameApi.isFile()
+ext.benchmarkApiFile = frameApi
 tasks.register('benchmarkApi') {
     group = 'verification'
     description = 'Prepare the HKLBenchmark API used by the full client regression.'
     if (hkl != null) dependsOn hkl.task(':apiJar')
     else if (!hasFrameApi) doLast { throw new GradleException('Check out ../HKLBenchmark or set -PhklBenchmarkDir=<path>.') }
 }
-def modJar = tasks.named('jar', Jar).flatMap { it.archiveFile }
+def platform = project(':host-neoforge')
+def modJar = platform.tasks.named('jar', Jar).flatMap { it.archiveFile }
+def asmJar = platform.tasks.named('asmAdapterJar', Jar).flatMap { it.archiveFile }
 def metadata = layout.buildDirectory.dir('distribution-files')
 def coreName = "haikalat-${core.version}.jar"
 def gitFiles = [file('.gitignore'), file('.gitattributes')]
 
 def prepare = tasks.register('prepareDistribution') {
     inputs.file(modJar)
+    inputs.file(asmJar)
     inputs.file(core.jar)
     if (hasFrameApi) {
         dependsOn tasks.named('benchmarkApi')
@@ -36,6 +40,7 @@ def prepare = tasks.register('prepareDistribution') {
             MessageDigest.getInstance('SHA-256').digest(file.bytes).encodeHex().toString()
         }
         def sums = "${hash(mod)}  mods/${mod.name}\n${hash(core.jar)}  vendor/${coreName}\n"
+        sums += "${hash(asmJar.get().asFile)}  optional/${asmJar.get().asFile.name}\n"
         if (hasFrameApi) sums += "${hash(frameApi)}  vendor/HKLBenchmark/${frameApi.name}\n"
         new File(target, 'SHA256SUMS').setText(sums, 'US-ASCII')
     }
@@ -65,12 +70,14 @@ tasks.register('portableProject', Zip) {
             rename { name -> name.startsWith('git') ? '.' + name : name }
         }
         into('mods') { from(modJar) }
+        into('optional') { from(asmJar) }
         from(projectDir) {
             include 'gradlew', 'gradlew.bat', 'gradle.properties', 'settings.gradle', 'build.gradle',
                     'gradle/*.gradle', 'gradle/*.allowlist', 'gradle/wrapper/gradle-wrapper.*',
                     'README.md', 'REPORT.md',
-                    'src/main/java/**/*.java', 'src/main/resources/**', 'src/main/templates/**',
-                    'docs/*.md', 'docs/measurements/*.csv',
+                    'AGENTS.md', 'host-*/build.gradle', 'host-*/src/**',
+                    'test/architecture/**', 'test/fixtures/**', 'test/reference/**', 'test/hkl-benchmark/**',
+                    'docs/*.md', 'docs/measurements/**/*.csv',
                     'test/live-benchmark/*.java', 'test/live-benchmark/*.py', 'test/live-benchmark/*.md'
         }
         into('vendor') {

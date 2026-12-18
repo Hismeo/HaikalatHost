@@ -13,6 +13,10 @@ pluginManagement {
 }
 
 rootProject.name = 'HaikalatHost'
+include 'host-renderer'
+// Do not even resolve the game tooling when checking the renderer on a standalone JDK.
+if (providers.gradleProperty('rendererOnly').isPresent()) return
+include 'host-neoforge'
 
 // A portable checkout already contains the client probe's API JAR.
 def custom = providers.gradleProperty('hklBenchmarkDir')
