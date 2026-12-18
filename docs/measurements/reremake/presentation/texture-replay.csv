@@ -1,0 +1,4 @@
+step,frame,interval_ms,register_ms,location,source
+8,986,19.1868,0.5178,minecraft:textures/entity/sheep/sheep.png,EntityInput.beginLiving
+8,986,19.1868,0.2339,minecraft:textures/entity/sheep/sheep_fur.png,other
+12,1496,7.9982,0.3786,minecraft:textures/entity/cow/cow.png,EntityInput.beginLiving

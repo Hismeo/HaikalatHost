@@ -187,6 +187,21 @@ python -B $compare run/owner/01-sodium run/owner/01-host --require-reference --r
 
 `compare_frames.py` 会根据原始记录重算各单程的分母和达标步数。`ready_pct` 只看每步首帧的队列报告。`idle<=200` 对应首次空闲，`set<=200` 还检查可见集合。各项计数按同一显示条件下的成对运行合计，端点 `last_set_ms` 取中位数。
 
+`--breakdown` 和导出的 `frames.csv` 按单程移动区间计算 `low1_fps`。取耗时最长的 1% 帧，数量向上取整，用 1000 除以这些帧的平均毫秒数。`tail_lvl_ms` 和 `tail_out_ms` 分别是同一批慢帧里 `renderLevel` 和整次游戏渲染之外的平均时间，中间还隔着其他绘制。`worst_lvl_ms` 和 `worst_out_ms` 取最长整帧 `worst_ms` 对应的两段耗时。原始 `summary.csv` 的 `one_percent_low_fps` 包含端点停留。
+
+每个客户端的原始 `frames.csv` 把游戏渲染外的时间分成六段，按纳秒记录。六项加 `render_wall_ns` 必须等于 `interval_ns`。`level_wall_ns` 已包含在游戏渲染里。GPU 时间戳独立计时，可能与 CPU 的交换等待重叠。
+
+| 字段 | 计时范围 |
+| --- | --- |
+| `before_render_ns` | 上次换帧采样到 RenderFrameEvent.Pre，包含探针收尾、任务和 tick |
+| `after_render_ns` | RenderFrameEvent.Post 到 flipFrame，包含向窗口复制画面 |
+| `first_poll_ns` | flipFrame 入口到 replayQueue 前，包含第一次事件轮询 |
+| `replay_ns` | 回放队列、清理绘制状态到交换缓冲前 |
+| `swap_ns` | glfwSwapBuffers 调用前到返回后 |
+| `after_swap_ns` | 交换返回到本次采样，包含第二次事件轮询 |
+
+`--breakdown` 的 `worst_*_ms` 取同一帧。查渲染外耗时最高的一帧时，按原始记录的 `interval_ns - render_wall_ns` 排序。旧版缺少六段时保留总耗时，分段留空。性能运行的 `pauses.log` 记录 GC 和安全点，按 `result.properties` 的阶段 `start_epoch_ms` 加累计帧时对齐，墙钟只精确到毫秒。加 `--jfr` 可另采 Java 和原生方法栈。
+
 - `section-phases.csv` 仅在新版 Host 提供逐程样本时生成。`queue` 从标脏到实际开工，包含 `admission`、`dependencies`、`capture` 和 `executor`。依赖等待按上次检查的原因分为光照和邻区块。新记录还按时间分为 `blockedThrough`（第一次到最后一次检查失败）和 `retryWindow`（最后一次失败到快照开始）。后者包含数据仍未到达的时间，只是最终就绪后等待重试的上限。两种拆分分别加总到 `dependencies`，不能把四项相加。`build` 是工作线程生成网格，`publishWait` 是完成后等渲染线程接收，`uploadBatch` 按合并批次统计。`firstVisible` 是标脏到首个包含该网格的成功提交帧，`afterCaptureStart` 以快照开始为起点。分位数不能直接相加。`retained` 小于 `count` 时分位数只代表保留的样本。
 - `lastNeighborCheck` 只统计最后一次失败由缺列引起的区段，`notificationLag` 进一步要求实际收到所缺各列的通知。从最后一次通知到下次进入 Host 的时间记为 `awaitHostFrame`，进入后到调度器首次运行记为 `beforeScheduler`，从首次可调度到开始快照记为 `schedulerWait`。三项用相同样本，累计时间相加应等于 `notificationLag`。收齐通知后仍要重新检查列和光照，无法据此断言邻列之前都可用。
 - 每个性能阶段在计时前后各采集一次 Host 的回调、交权和图提交计数。导出时 `--require-owners` 核对实际接管证据。当前 Host 同时需要启动日志和阶段增量，`work.csv` 中每个测量帧应有十个阶段回调。旧版按世界启动日志识别，Sodium 要有正数可见区段。

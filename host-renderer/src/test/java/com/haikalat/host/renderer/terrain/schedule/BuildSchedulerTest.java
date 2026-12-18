@@ -201,6 +201,28 @@ class BuildSchedulerTest {
         assertTrue(q.isEmpty());
     }
 
+    @Test void largeArrivalWaveStillServesRebuildsAndShrinksAfterReorder() {
+        prepare(new Inputs() {
+            @Override public boolean loaded(int x,int z) { return z==0; }
+        });
+        var q = new ReadySections();
+        var wave = new com.haikalat.host.renderer.terrain.section.Section.Arrival();
+        for (int row=0;row<9;row++) {
+            var s = store.find(row-4,0,0);
+            s.row = row;
+            if (row<2) s.compiled = true;
+            else {
+                s.blocked(100,1);
+                s.columnArrived(1,101,wave);
+            }
+            q.add(s);
+        }
+        for (int row : new int[]{2,3,4,0}) assertEquals(row,q.poll().row);
+        q.truncate(7);
+        for (int row : new int[]{5,1,6}) assertEquals(row,q.poll().row);
+        assertTrue(q.isEmpty());
+    }
+
     @Test void finalArrivalPromotesAlreadyQueuedHoleExactlyOnce() {
         var input = new Inputs() {
             final java.util.List<Integer> order=new java.util.ArrayList<>();

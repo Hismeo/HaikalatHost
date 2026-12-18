@@ -5,13 +5,14 @@ import com.haikalat.host.renderer.api.input.FrameInput;
 import com.haikalat.host.renderer.terrain.section.Section;
 import java.util.Arrays;
 
-/** Visibility samples depend only on the camera and the starting corner. The reached cells change
- * on every flood, so only the sample locations survive a new traversal at the same eye position. */
+/** Ray paths are indexed relative to the view grid. Translating the grid and eye together
+ * preserves the paths, but never the set of cells reached by the flood. */
 final class SightLines {
     private int[] starts = new int[0], samples = new int[8192];
     private byte[] flags = new byte[0];
     private int side, baseX, baseY, baseZ, top, used;
     private double eyeX, eyeY, eyeZ;
+    private double localX, localZ;
 
     // Half-section camera steps invalidate the occlusion graph even when its root is unchanged.
     boolean sameRegion(FrameInput f) {
@@ -29,7 +30,10 @@ final class SightLines {
         int width = 2 * f.radius() + 2;
         int height = f.maxSection() - f.minSection() + 1;
         int count = Math.multiplyExact(Math.multiplyExact(width, width), height);
-        boolean moved = !at(f);
+        int left = f.sectionX() - f.radius(), back = f.sectionZ() - f.radius();
+        double offsetX = f.x() - left * 16.0, offsetZ = f.z() - back * 16.0;
+        boolean moved = side != width || baseY != f.minSection() || top != f.maxSection()
+                || localX != offsetX || eyeY != f.y() || localZ != offsetZ;
         if (count > flags.length) {
             flags = new byte[count];
             starts = new int[count];
@@ -39,8 +43,10 @@ final class SightLines {
         }
         if (moved) used = 0;
         side = width;
-        baseX = f.sectionX() - f.radius();
-        baseZ = f.sectionZ() - f.radius();
+        baseX = left;
+        baseZ = back;
+        localX = offsetX;
+        localZ = offsetZ;
         baseY = f.minSection();
         top = f.maxSection();
         eyeX = f.x();
@@ -77,7 +83,7 @@ final class SightLines {
         int key = cell(a, b, c);
         if (starts[key] == 0) {
             starts[key] = used + 1;
-            trace(a * 16, b * 16, c * 16);
+            trace((a-baseX) * 16, b * 16, (c-baseZ) * 16);
         }
         for (int i = starts[key] - 1; samples[i] >= 0; i++) {
             if (flags[samples[i]] == 0) return false;
@@ -86,7 +92,7 @@ final class SightLines {
     }
 
     private void trace(double x, double y, double z) {
-        double dx = eyeX-x, dy = eyeY-y, dz = eyeZ-z;
+        double dx = localX-x, dy = eyeY-y, dz = localZ-z;
         double length = Math.sqrt(dx*dx + dy*dy + dz*dz);
         if (length > 60) {
             double step = 28.0 / length;
@@ -98,7 +104,8 @@ final class SightLines {
                 y += dy;
                 z += dz;
                 if (y < baseY * 16 || y > top * 16) break;
-                add(cell((int)Math.floor(x) >> 4, (int)Math.floor(y) >> 4, (int)Math.floor(z) >> 4));
+                int row = ((int)Math.floor(y) >> 4) - baseY;
+                add((row * side + ((int)Math.floor(z) >> 4)) * side + ((int)Math.floor(x) >> 4));
             }
         }
         add(-1);

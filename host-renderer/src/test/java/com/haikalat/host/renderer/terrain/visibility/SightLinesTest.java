@@ -18,8 +18,11 @@ class SightLinesTest {
         var chunks = new Inputs() { public boolean loaded(int x, int z) { return true; } };
         var random = new Random(714);
         int stamp = 0;
-        for (var height : new double[]{-110, -40, 78.9, 78.9, 361}) {
-            var f = new FrameInput(-36.25, height, 31.999, 0, 0, 192, 12, -4, 20, true,
+        int shift = 0;
+        for (var height : new double[]{-110, -40, 78.9, 78.9, 78.9, 361}) {
+            shift += 16;
+            double z = height==78.9 ? 31.875-shift : 31.999;
+            var f = new FrameInput(-36.25+shift, height, z, 0, 0, 192, 12, -4, 20, true,
                     new Matrix4f(), new Matrix4f(), new Quaternionf(), 1, 2, true, false);
             store.synchronize(f, chunks);
             for (int pass = 0; pass < 3; pass++) {

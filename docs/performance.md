@@ -2,7 +2,7 @@
 
 对照版本、冻结输入和复测方式见[基线清单](../test/reference/README.md)、[实机回归](../test/live-benchmark/README.md)与 [HKLBenchmark](../test/hkl-benchmark/README.md)。旧版报告见 [remake](remake-performance.md)。
 
-同一存档与 16 区块视距下的独立对照见 [reremake 与 Sodium 0.8.15 的往返实测](sodium.md)。
+16 区块视距下的实测见 [Nsight、JFR 与区段首次提交](presentation.md)、[移动慢帧定位与修复前后对比](slow-frames.md)和 [reremake 与 Sodium 0.8.15 的往返实测](sodium.md)。
 
 ## 本轮移动加载 · 2026-12-18
 

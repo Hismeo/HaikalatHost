@@ -28,6 +28,12 @@ public final class RigidMeshes implements AutoCloseable {
     private DrawRange[] ranges=new DrawRange[256];
 
     public RigidMeshes(Counters stats) { this.stats=stats; }
+
+    /** Pay the first storage and VAO creation cost when installing the world resources. */
+    public void prepare() {
+        if (arena==null) arena=new IndexedGeometryArena(RigidGeometry.LAYOUT,GL_TRIANGLES,
+                4096,6144,MAX_VERTICES,MAX_VERTICES/2*3);
+    }
     public int size() { return size; }
     public int commandCount() { return batch.commands(); }
 
@@ -72,8 +78,7 @@ public final class RigidMeshes implements AutoCloseable {
         if (vertices>MAX_VERTICES-uploadedVertices) return null;
         var mesh=RigidGeometry.bake(geometry,atlas);
         if (mesh==null) return null;
-        if (arena==null) arena=new IndexedGeometryArena(RigidGeometry.LAYOUT,GL_TRIANGLES,
-                4096,6144,MAX_VERTICES,MAX_VERTICES/2*3);
+        prepare();
         var handle=arena.upload(mesh);
         configuredVao=0; // Upload may grow the arena and replace its vertex array.
         uploadedVertices+=vertices;

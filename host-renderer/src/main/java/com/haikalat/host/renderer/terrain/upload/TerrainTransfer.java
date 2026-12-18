@@ -17,6 +17,7 @@ final class TerrainTransfer implements AutoCloseable {
     private final FrameRingLayout layout=new FrameRingLayout(BYTES,2,256);
     private final SlotCompletionTracker<GpuFence> fences;
     private final GlBuffer staging=GlBuffer.dynamicVertexBuffer();
+    private GlBuffer overflow;
     private final IntBuffer[] windows=new IntBuffer[2];
     private final Counters counters;
     private int next,slot=-1,cursor;
@@ -63,15 +64,29 @@ final class TerrainTransfer implements AutoCloseable {
     void submit(GlBuffer destination,long offset) {
         IntBuffer source=windows[slot];
         long bytes=(long)(source.position()-cursor)*Integer.BYTES;
-        if (bytes<=0 || offset<0 || offset>destination.sizeBytes()-bytes)
-            throw new IllegalArgumentException("Invalid terrain transfer range");
         long from=layout.slotOffsetBytes(slot)+(long)cursor*Integer.BYTES;
         // Core copyTo only copies a prefix. Both ends here are sub-allocations.
+        copy(staging,from,destination,offset,bytes);
         cursor=source.position();
-        glCopyNamedBufferSubData(staging.id(),destination.id(),from,offset,bytes);
         counters.transferCopies++;
         counters.transferBytes+=bytes;
         counters.transferPeak=Math.max(counters.transferPeak,(long)cursor*Integer.BYTES);
+    }
+
+    /** Both slots can still be read by earlier copies. Replace the storage of a small
+     * source buffer, never a live terrain page. GL keeps the old source alive for the copy. */
+    void spill(IntBuffer source, GlBuffer destination, long offset) {
+        if (closed || failed) throw new IllegalStateException("Unavailable terrain upload slots");
+        if (overflow==null) overflow=GlBuffer.dynamicVertexBuffer();
+        overflow.upload(source);
+        copy(overflow,0,destination,offset,overflow.sizeBytes());
+        counters.transferFallbackBytes+=overflow.sizeBytes();
+    }
+
+    private static void copy(GlBuffer source,long from,GlBuffer destination,long offset,long bytes) {
+        if (bytes<=0 || offset<0 || offset>destination.sizeBytes()-bytes)
+            throw new IllegalArgumentException("Invalid terrain transfer range");
+        glCopyNamedBufferSubData(source.id(),destination.id(),from,offset,bytes);
     }
 
     void finish() {
@@ -102,6 +117,7 @@ final class TerrainTransfer implements AutoCloseable {
         } finally {
             fences.discard(0);
             fences.discard(1);
+            if (overflow!=null) overflow.close();
             staging.close();
         }
     }

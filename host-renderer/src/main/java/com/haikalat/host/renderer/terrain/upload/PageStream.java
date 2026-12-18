@@ -108,8 +108,8 @@ final class PageStream implements AutoCloseable {
             long bytes=(long)(vertices.position()-start)*Integer.BYTES;
             long offset=(long)first*wordsPerQuad*Integer.BYTES;
             if (vertices==scratch) {
-                current.vertices.update(offset,vertices.flip());
-                if (transfer!=null) counters.transferFallbackBytes+=bytes;
+                if (transfer!=null) transfer.spill(vertices.flip(),current.vertices,offset);
+                else current.vertices.update(offset,vertices.flip());
             } else transfer.submit(current.vertices,offset);
             counters.vertexUploads+=bytes;
             counters.vertexWrites++;

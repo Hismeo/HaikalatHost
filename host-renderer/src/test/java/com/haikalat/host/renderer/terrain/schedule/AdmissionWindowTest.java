@@ -1,10 +1,30 @@
 package com.haikalat.host.renderer.terrain.schedule;
 
+import com.kaleblangley.haikalat.gpu.transfer.UploadBudget;
+
 import org.junit.jupiter.api.Test;
 
 import static org.junit.jupiter.api.Assertions.*;
 
 class AdmissionWindowTest {
+    @Test void dispatchBurstIsIndependentOfBacklogCapacity() {
+        var window = new AdmissionWindow();
+        var budget = new UploadBudget(64,4L<<20);
+        assertEquals(8,window.captureLimit(1,budget,1024,false));
+        assertEquals(32,window.captureLimit(32,budget,1024,false));
+        assertEquals(16,window.captureLimit(8,budget,1024,true));
+        assertTrue(window.captureLimit(8,budget,1024,true) < window.available(8,1,0));
+    }
+
+    @Test void idleWorkersCanUseTheNextBatchWithinTimeAndByteEstimates() {
+        var window = new AdmissionWindow();
+        var budget = new UploadBudget(30, 3L<<20);
+        assertEquals(30,window.captureLimit(8,budget,64*1024,false));
+        assertEquals(24,window.captureLimit(8,budget,128*1024,false));
+        assertEquals(16,window.captureLimit(8,budget,512*1024,false));
+        assertEquals(16,window.captureLimit(8,budget,64*1024,true));
+    }
+
     @Test void completedWorkOnlyReleasesTwoMoreTicketsPerWorker() {
         var window=new AdmissionWindow();
         assertEquals(8,window.available(4,1,16,16));

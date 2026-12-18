@@ -27,7 +27,7 @@ Host 定义世界渲染流程。独立的 `host-renderer` 负责区段、地形�
 | `-Dhaikalathost.experimental.streamAhead=true` | 双缓冲启用时允许复用未写入的空闲范围，最多有三帧围栏在途 |
 | `-Dhaikalathost.experimental.gpuFaces=true` | GPU 为前三个地形层过滤可确定背向的面 |
 | `-Dhaikalathost.experimental.gpuModels=true` | 缓存刚性模型，向 GPU 发送部件姿态与绘制参数 |
-| `-Dhaikalathost.experimental.terrainStaging=true` | 固定地形层用两块独立的映射区上传，繁忙时改用普通上传 |
+| `-Dhaikalathost.experimental.terrainStaging=true` | 固定地形层用两块映射区上传，繁忙时从临时缓冲复制。默认跟随双缓冲，可显式设为 `false` 关闭 |
 | `-Dhaikalathost.experimental.gpuParticles=true` | 标准粒子逐实例上传，在 GPU 展开四个顶点 |
 | `-Dhaikalathost.experimental.gpuWeather=true` | 雨雪按列上传，GPU 生成四边形 |
 | `-Dhaikalathost.experimental.compactTerrain=true` | 尝试压缩固定层顶点，保留原始位置精度 |

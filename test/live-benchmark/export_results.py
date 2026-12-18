@@ -10,11 +10,15 @@ from pathlib import Path
 from zipfile import ZipFile
 
 from compare_frames import METRICS, classify, load
+from run import OUTSIDE
 from section_timing import phase_rows
 from compare_semantics import world_counts
 
 
-FRAME = ('fps', 'p50_ms', 'p95_ms', 'p99_ms', 'level_p50_ms', 'level_p95_ms', 'level_p99_ms',
+FRAME = ('fps', 'p50_ms', 'p95_ms', 'p99_ms', 'low1_fps', 'tail_lvl_ms', 'tail_out_ms',
+         'worst_ms', 'worst_lvl_ms', 'worst_out_ms',
+         *('worst_' + name + '_ms' for name in OUTSIDE),
+         'level_p50_ms', 'level_p95_ms', 'level_p99_ms',
          'gpu_p50_ms', 'gpu_p95_ms', 'gpu_pct', 'render_thread_cpu_ms', 'render_thread_allocated_bytes',
          'ready_s', 'stream_s')
 MOVEMENT = ('moving_steps', 'observed_idle', 'idle_by_150ms', 'idle_by_200ms', 'final_set_by_200ms',

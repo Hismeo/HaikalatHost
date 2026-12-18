@@ -8,7 +8,7 @@ from pathlib import Path
 from statistics import fmean, median
 
 from display_state import during
-from run import percentile, route_steps, verify_installed
+from run import OUTSIDE, outside_times, percentile, route_steps, verify_installed
 from section_timing import timing_rows
 
 
@@ -29,10 +29,10 @@ def frame_components(frame):
     if (min(render, level) < 0 or status not in ('AVAILABLE', 'SKIPPED', 'NOT_REQUESTED')
             or (status == 'AVAILABLE') != (gpu is not None) or gpu is not None and gpu < 0):
         raise ValueError('Invalid frame timing sample at ' + frame['frame'])
-    return render, level, gpu, status != 'NOT_REQUESTED'
+    return render, level, gpu, status != 'NOT_REQUESTED', *outside_times(frame)
 
 
-def breakdown(samples):
+def breakdown(samples, intervals=None):
     values = {}
     for i, prefix in enumerate(('render', 'level', 'gpu')):
         measured = [sample[i] / 1e6 for sample in samples if sample[i] is not None]
@@ -43,6 +43,22 @@ def breakdown(samples):
     if requested:
         values['gpu_count'] = sum(row[2] is not None for row in samples)
         values['gpu_pct'] = 100 * values['gpu_count'] / requested
+    if intervals is not None:
+        if not intervals or len(intervals) != len(samples):
+            raise ValueError('Expected one timing record per measured frame')
+        # Rank whole frames once. Independent percentiles lose the association between a
+        # long interval and the work done inside renderLevel during that particular frame.
+        tail = sorted(range(len(intervals)), key=intervals.__getitem__, reverse=True)[:math.ceil(len(intervals)/100)]
+        values['low1_fps'] = 1e9 / fmean(intervals[i] for i in tail)
+        values['tail_lvl_ms'] = fmean(samples[i][1] for i in tail) / 1e6
+        values['tail_out_ms'] = fmean(intervals[i]-samples[i][0] for i in tail) / 1e6
+        worst = tail[0]
+        values['worst_ms'] = intervals[worst] / 1e6
+        values['worst_lvl_ms'] = samples[worst][1] / 1e6
+        values['worst_out_ms'] = (intervals[worst]-samples[worst][0]) / 1e6
+        if len(samples[worst]) > 4:
+            for name, ns in zip(OUTSIDE, samples[worst][4:]):
+                values['worst_' + name + '_ms'] = ns / 1e6
     return values
 
 
@@ -81,7 +97,7 @@ def travel_samples(folder, route, intervals, source, components=None):
         if components is not None:
             if len(components) != len(intervals):
                 raise ValueError('Timing and travel frames disagree')
-            row.update(breakdown(components[first:last]))
+            row.update(breakdown(components[first:last], intervals[first:last]))
         return row
 
     samples = None
@@ -239,7 +255,7 @@ def load(folder, names, noise, details=False):
                                      components['traverse'] if details else None)
         elif details:
             for scene, row in samples.items():
-                row.update(breakdown(components[scene]))
+                row.update(breakdown(components[scene], intervals[scene]))
         cycle[name] = samples
     expected = manifest.get('repeats', len(cycles))
     if not cycles or set(cycles) != set(range(1, expected + 1)) or any(set(c) != names for c in cycles.values()):
@@ -301,6 +317,8 @@ def compare(folder, pair, noise, details=False, check_revisits=False):
         print(f'A/A {noise[0]} vs {noise[1]} | noise = P75 absolute log ratio, shown as upper %')
     if details:
         print('Extra timings in ms: render wall time, nested LevelRenderer, sampled GPU spans. Do not add them.')
+        print('1% low uses the mean duration of the slowest 1% of whole frames. '
+              'tail_lvl and tail_out measure renderLevel and time outside rendering on those frames.')
     regression = False
     if manifest.get('traverse'):
         print('Per leg: FPS and frame times during travel only.')
@@ -365,7 +383,9 @@ def report(cycles, scene, pair, noise, eligible):
             print(f'{key:12} {values[0]:10.2f} {values[1]:10.2f}')
     if 'render_p50' in cycles[0][pair[0]][scene]:
         fields = [f'{prefix}_p{p}' for prefix in ('render', 'level', 'gpu') for p in (50, 95, 99)]
-        for key in fields + ['gpu_count', 'gpu_pct']:
+        fields.extend(['gpu_count', 'gpu_pct', 'low1_fps', 'tail_lvl_ms', 'tail_out_ms',
+                       'worst_ms', 'worst_lvl_ms', 'worst_out_ms'])
+        for key in fields + ['worst_' + name + '_ms' for name in OUTSIDE]:
             if all(key in c[name][scene] for c in cycles for name in pair):
                 values = [median(c[name][scene][key] for c in cycles) for name in pair]
                 print(f'{key:12} {values[0]:10.4f} {values[1]:10.4f}')

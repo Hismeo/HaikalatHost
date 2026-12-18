@@ -50,9 +50,11 @@ public final class BuildScheduler implements AutoCloseable {
     private int inFlight;
     private double buildNs = 1_000_000, bytesPerMesh = 96*1024, uploadNs = 80_000;
     private final AdmissionWindow window = new AdmissionWindow();
+    private static final long UPLOAD_NS = 1_000_000L;
+    private long transferNanos;
     private UploadBudget budget;
     private int uploaded;
-    private long uploadedBytes,transferNanos;
+    private long uploadedBytes;
     private Section.Arrival arriving;
     private long retry, sequence;
     private volatile boolean closed;
@@ -167,12 +169,18 @@ public final class BuildScheduler implements AutoCloseable {
     }
 
     private void admit(SectionInput source, FrameInput f, int admissions) {
-        long deadline = System.nanoTime() + (inFlight == 0 ? 1_800_000L : 1_100_000L);
+        // Bound actual worker jobs, not air, stale tickets or unavailable neighbours.
+        // A refill shares this limit so it cannot create a second full burst of uploads.
+        var planned = uploadBudget();
+        boolean saturated = transferNanos >= UPLOAD_NS || uploaded >= planned.maxRequests()
+                || uploadedBytes >= planned.maxBytes() || !results.isEmpty();
+        int remaining = window.captureLimit(workers,planned,bytesPerMesh,saturated);
+        long deadline = System.nanoTime() + 1_000_000L;
         source.beginCapture();
         try {
             int inspected = 0;
             boolean refilled=false;
-            while (!queue.isEmpty() && inspected < 4096) {
+            while (remaining > 0 && !queue.isEmpty() && inspected < 4096) {
                 if (inspected >= 8 && System.nanoTime() >= deadline) break;
                 if (admissions == 0) {
                     // During capture fast workers may finish their entire wave.
@@ -224,6 +232,7 @@ public final class BuildScheduler implements AutoCloseable {
                 }
                 inFlight++;
                 admissions--;
+                remaining--;
                 long order=sequence++;
                 if (refilled) counters.extraAdmissions++;
                 pool.execute(new Job(this,s,ticket,captureStart,System.nanoTime(),snapshot,
@@ -258,13 +267,20 @@ public final class BuildScheduler implements AutoCloseable {
         }
     }
 
+    private UploadBudget uploadBudget() {
+        if (budget==null) {
+            // Keep the normal batch within one mapped slot. The oversized first-result
+            // exception below always lets a large mesh progress.
+            int limit = Math.clamp((int)(UPLOAD_NS / uploadNs), 8, window.baseLimit(workers) * 2);
+            budget = new UploadBudget(limit,Math.clamp((long)(limit*bytesPerMesh),1L<<20,4L<<20));
+        }
+        return budget;
+    }
+
     /** Nonblocking. The early and late drains share one adaptive request, byte and time budget. */
     public void publishReady(FrameInput f) {
-        if (results.isEmpty() || transferNanos>=2_000_000L) return;
-        if (budget==null) {
-            int limit = Math.clamp((int)(1_500_000.0 / uploadNs), 4, batch.length);
-            budget = new UploadBudget(limit,Math.clamp((long)(limit*bytesPerMesh),2L<<20,12L<<20));
-        }
+        if (results.isEmpty() || transferNanos >= UPLOAD_NS) return;
+        var budget = uploadBudget();
         if (uploaded>=budget.maxRequests() || uploadedBytes>=budget.maxBytes()) return;
         int done = 0, published = 0;
         long bytes = 0, start = System.nanoTime();
@@ -276,7 +292,7 @@ public final class BuildScheduler implements AutoCloseable {
                 // The first valid result may exceed the byte budget. Otherwise one
                 // unusually large mod mesh could permanently block the queue.
                 if (uploaded+done!=0 && (uploadedBytes+bytes+size>budget.maxBytes()
-                        || transferNanos+System.nanoTime()-start>=2_000_000L)) break;
+                        || transferNanos+System.nanoTime()-start>=UPLOAD_NS)) break;
                 results.remove();
                 inFlight--;
                 Section s = result.section;
@@ -328,7 +344,8 @@ public final class BuildScheduler implements AutoCloseable {
             uploaded+=done;
             uploadedBytes+=bytes;
             transferNanos+=cost;
-            uploadNs += (cost/(double)done - uploadNs)*.125;
+            // One driver stall shouldn't throttle the next several dozen frames.
+            uploadNs += (Math.min(cost/(double)done, UPLOAD_NS/4.0) - uploadNs)*.125;
             counters.uploadBatch.add(cost);
             counters.uploads += done;
             counters.bytes += bytes;

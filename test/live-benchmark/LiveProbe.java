@@ -67,6 +67,9 @@ public final class LiveProbe {
     private final FrameSeries renders = new FrameSeries(SOURCE, 0, LIMIT);
     private final FrameSeries levels = new FrameSeries(SOURCE, 0, LIMIT);
     private final FrameSeries gpu = new FrameSeries(SOURCE, 0, LIMIT);
+    // Five boundaries split the time outside RenderFrameEvent. Defer formatting until exit.
+    private final long[] outside = semantics == null ? new long[5 * LIMIT] : null;
+    private long flipStart, queueStart, swapStart, swapEnd;
     private long levelStart, levelNs;
     private final int[] ends = new int[PHASES.length];
     private final Properties info = new Properties();
@@ -128,6 +131,11 @@ public final class LiveProbe {
     public static void swapped(Window window) {
         if (instance != null && !instance.done) instance.onSwap(window);
     }
+
+    public static void flipStart() { if (instance != null) instance.flipStart = System.nanoTime(); }
+    public static void queueStart() { if (instance != null) instance.queueStart = System.nanoTime(); }
+    public static void swapStart() { if (instance != null) instance.swapStart = System.nanoTime(); }
+    public static void swapEnd() { if (instance != null) instance.swapEnd = System.nanoTime(); }
 
     public static void sharedDraw(MeshData mesh) {
         if (instance != null && instance.semantics != null) instance.semantics.draw(mesh);
@@ -203,6 +211,15 @@ public final class LiveProbe {
             require(renderNs > 0, "Missing game render span");
             require(ALLOW_UNFOCUSED || game.isWindowActive(), "Game lost focus during sampling");
             require(levelNs > 0, "Missing LevelRenderer span");
+            require(previousSwap <= renderStart && renderStart + renderNs <= flipStart
+                    && flipStart <= queueStart && queueStart <= swapStart && swapStart <= swapEnd
+                    && swapEnd <= now, "Missing or unordered presentation timestamps");
+            int offset = count * 5;
+            outside[offset] = renderStart - previousSwap;
+            outside[offset+1] = flipStart - (renderStart + renderNs);
+            outside[offset+2] = queueStart - flipStart;
+            outside[offset+3] = swapStart - queueStart;
+            outside[offset+4] = swapEnd - swapStart;
             intervals.record(SOURCE, count, now - previousSwap);
             renders.record(SOURCE, count, renderNs);
             levels.record(SOURCE, count, levelNs);
@@ -548,14 +565,22 @@ public final class LiveProbe {
         if (timers != null) timers.close();
         for (FrameSeries series : new FrameSeries[] {intervals, renders, levels, gpu}) series.finish(count);
         try (var file = Files.newBufferedWriter(Path.of("frames.csv"))) {
-            file.write("phase,frame,interval_ns,render_wall_ns,level_wall_ns,gpu_timestamp_ns,gpu_status\n");
+            file.write("phase,frame,interval_ns,render_wall_ns,level_wall_ns,gpu_timestamp_ns,gpu_status,"
+                    + "before_render_ns,after_render_ns,first_poll_ns,replay_ns,swap_ns,after_swap_ns\n");
             int segment = 0;
             for (int i = 0; i < count; i++) {
                 if (i == ends[segment]) segment++;
                 var status = gpu.statusAt(i);
                 file.write(PHASES[segment] + "," + i + "," + intervals.nanosAt(i) + "," + renders.nanosAt(i)
                         + "," + levels.nanosAt(i) + "," + (status == FrameSeries.Status.AVAILABLE ? gpu.nanosAt(i) : "")
-                        + "," + status + "\n");
+                        + "," + status);
+                long remainder = intervals.nanosAt(i) - renders.nanosAt(i);
+                for (int j = 0; j < 5; j++) {
+                    long ns = outside[i*5+j];
+                    file.write("," + ns);
+                    remainder -= ns;
+                }
+                file.write("," + remainder + "\n");
             }
         }
         Files.writeString(Path.of("checks.csv"), checkpoints);

@@ -17,7 +17,8 @@ import java.util.function.LongConsumer;
 
 /** One ordered traversal for all consumers. Mesh publication updates one row of the layer index. */
 public final class VisibleSections {
-    private static final Face[] DIRECTIONS = {Face.DOWN, Face.UP, Face.NORTH, Face.SOUTH, Face.WEST, Face.EAST};
+    private byte[] horizontal = new byte[0];
+    private int width;
     private final ObjectArrayList<Section> reachable = new ObjectArrayList<>();
     private final ObjectArrayList<Section> firstDraw = new ObjectArrayList<>();
     private final ObjectArrayList<Section> visible = new ObjectArrayList<>();
@@ -82,7 +83,7 @@ public final class VisibleSections {
                     ? store.restartDepth(changes) : 0;
             cx = f.sectionX(); cy = f.sectionY(); cz = f.sectionZ();
             smart = f.smartCulling();
-            radius = f.radius();
+            if (radius != f.radius()) resize(f.radius());
             retained = traverse(store,f,restart);
             store.traversed(cy,publication);
             changes = store.changes();
@@ -230,7 +231,7 @@ public final class VisibleSections {
             int y = Math.clamp(cy, f.minSection(), f.maxSection()-1);
             for (int z = cz-radius; z <= cz+radius; z++) {
                 for (int x = cx-radius; x <= cx+radius; x++) {
-                    if (!within(x,z,radius)) continue;
+                    if (!within(x-cx,z-cz,radius)) continue;
                     Section s = store.find(x,y,z);
                     if (s != null) {
                         int entry = cy < y ? Face.DOWN.bit : cy > y ? Face.UP.bit : 63;
@@ -259,20 +260,42 @@ public final class VisibleSections {
                 available = lines.outgoing(from,available,cx,cy,cz);
                 if (available==0) continue;
             }
-            for (Face face : DIRECTIONS) {
-                if ((available & face.bit) == 0) continue;
-                int nx = from.x+face.x, ny = from.y+face.y, nz = from.z+face.z;
-                if (Math.abs(ny-cy) > radius && eye != null || !within(nx,nz,radius)) continue;
-                Section to = store.find(nx,ny,nz);
-                if (to == null) continue;
-                if (to.visit != stamp) discover(to,stamp,face.oppositeBit(),from.blockedDirections|face.oppositeBit());
-                else to.entrances |= face.oppositeBit();
+            int x=from.x, y=from.y, z=from.z, blocked=from.blockedDirections;
+            // Preserve discovery order. A root outside the world uses the full height.
+            if ((available & Face.DOWN.bit)!=0 && (eye==null || y>cy-radius))
+                enter(store.find(x,y-1,z),stamp,Face.UP.bit,blocked);
+            if ((available & Face.UP.bit)!=0 && (eye==null || y<cy+radius))
+                enter(store.find(x,y+1,z),stamp,Face.DOWN.bit,blocked);
+            available &= horizontal[(z-cz+radius)*width+x-cx+radius];
+            if ((available & Face.NORTH.bit)!=0) enter(store.find(x,y,z-1),stamp,Face.SOUTH.bit,blocked);
+            if ((available & Face.SOUTH.bit)!=0) enter(store.find(x,y,z+1),stamp,Face.NORTH.bit,blocked);
+            if ((available & Face.WEST.bit)!=0) enter(store.find(x-1,y,z),stamp,Face.EAST.bit,blocked);
+            if ((available & Face.EAST.bit)!=0) enter(store.find(x+1,y,z),stamp,Face.WEST.bit,blocked);
+        }
+    }
+
+    private void enter(Section to, int stamp, int entry, int blocked) {
+        if (to == null) return;
+        if (to.visit != stamp) discover(to,stamp,entry,blocked|entry);
+        else to.entrances |= entry;
+    }
+
+    // The circular cutoff depends on relative X/Z only. Share it across heights and camera moves.
+    private void resize(int r) {
+        radius = r;
+        width = 2*r+1;
+        horizontal = new byte[Math.multiplyExact(width,width)];
+        for (int z=-r; z<=r; z++) {
+            for (int x=-r; x<=r; x++) {
+                horizontal[(z+r)*width+x+r] = (byte)((within(x-1,z,r) ? Face.WEST.bit : 0)
+                        | (within(x+1,z,r) ? Face.EAST.bit : 0) | (within(x,z-1,r) ? Face.NORTH.bit : 0)
+                        | (within(x,z+1,r) ? Face.SOUTH.bit : 0));
             }
         }
     }
 
-    private boolean within(int x, int z, int r) {
-        int a = Math.max(0, Math.abs(x-cx)-1), b = Math.max(0,Math.abs(z-cz)-1);
+    private static boolean within(int x, int z, int r) {
+        int a = Math.max(0, Math.abs(x)-1), b = Math.max(0,Math.abs(z)-1);
         return a*a+b*b < r*r;
     }
 

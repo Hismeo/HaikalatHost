@@ -22,6 +22,14 @@ public final class PageReplacementTest {
             glGetNamedBufferSubData(target.id(),0L,result);
             if (!java.util.Arrays.equals(result,new int[]{9,-2,10,-1,0,-1,1,-2}))
                 throw new AssertionError("Overlapping terrain transfer offsets");
+            var scratch=org.lwjgl.BufferUtils.createIntBuffer(4);
+            scratch.put(0).put(10).put(11).put(0).flip().position(1).limit(3);
+            transfer.spill(scratch,target,8);
+            scratch.clear().put(1).put(-2).flip();
+            transfer.spill(scratch,target,24);
+            glGetNamedBufferSubData(target.id(),0L,result);
+            if (counters.transferFallbackBytes!=16 || !java.util.Arrays.equals(result,new int[]{9,-2,10,11,0,-1,1,-2}))
+                throw new AssertionError("Orphaned upload did not preserve offsets or earlier copies");
         }
         if (counters.transferIssued!=2 || counters.transferComplete!=2 || counters.transferBytes!=32)
             throw new AssertionError("Undrained terrain copy");

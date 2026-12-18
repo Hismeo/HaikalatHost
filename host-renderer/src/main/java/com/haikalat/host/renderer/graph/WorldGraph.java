@@ -71,7 +71,7 @@ public final class WorldGraph implements AutoCloseable {
     private String stage;
     private int light, usedBlocks, usedSpans, units, effects;
     private Dynamic current;
-    private boolean shared;
+    private boolean shared, modelsPrepared;
     private final MaterialRuns runs = new MaterialRuns();
 
     public WorldGraph(FrameCoordinator frames, Counters counts, RenderOptions options) {
@@ -85,6 +85,11 @@ public final class WorldGraph implements AutoCloseable {
     }
 
     public void begin(FrameInput frame, Targets targets) {
+        if (models != null && !modelsPrepared) {
+            programs.get("entity/rigid");
+            models.prepare();
+            modelsPrepared = true;
+        }
         this.targets = targets;
         stream.begin(counts, streamMode);
         view.set(frame.view());

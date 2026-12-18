@@ -1,9 +1,25 @@
 package com.haikalat.host.renderer.terrain.schedule;
 
+import com.kaleblangley.haikalat.gpu.transfer.UploadBudget;
+
 /** Predict the next dispatch opportunity. Each worker can have four CPU jobs and two pending results. */
 final class AdmissionWindow {
     private long previous;
     private double interval = 3_000_000;
+
+    int baseLimit(int workers) {
+        return Math.clamp(workers * 2, 8, 32);
+    }
+
+    /** When the previous results have drained, allow the workers to fill the next
+     * upload batch. Keep the two-wave limit if the uploader is already saturated. */
+    int captureLimit(int workers, UploadBudget budget, double meshBytes, boolean saturated) {
+        int base = baseLimit(workers);
+        if (saturated) return base;
+        int byBytes = (int)(budget.maxBytes() / Math.max(1.0, meshBytes));
+        int ceiling = Math.clamp(workers * 4, base, 32);
+        return Math.clamp(Math.min(budget.maxRequests(), byBytes), base, ceiling);
+    }
 
     void frame(long start) {
         long elapsed = start-previous;

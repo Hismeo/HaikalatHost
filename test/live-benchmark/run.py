@@ -95,7 +95,8 @@ config="hostperf.mixins.json"
         archive.writestr('hostperf.mixins.json', json.dumps({
             'required': True, 'package': 'com.haikalat.check.performance.mixin', 'compatibilityLevel': 'JAVA_21',
             'client': ['MouseMixin', 'SwapMixin', 'LevelTimerMixin']
-                + (semantic_mixins if args.verify_semantics else ['VisibleSectionsAccessor'] if args.section_timing else [])
+                + (semantic_mixins if args.verify_semantics else ['FlipTimerMixin'])
+                + (['VisibleSectionsAccessor'] if args.section_timing else [])
                 + (['ResortProbeMixin'] if args.resort else [])
                 + (['VisualClockMixin'] if args.scene != 'world' else [])
                 + (['ParticleEngineProbe', 'ParticleAgeProbe', 'ParticleSizeProbe', 'ParticleColorProbe']
@@ -182,17 +183,17 @@ def run_client(args, out, run, probe, world, launch, world_hashes):
                       travelSteps=args.travel_steps, travelStepBlocks=args.travel_step_blocks,
                       travelIntervalTicks=args.travel_interval_ticks, travelAltitude=args.travel_altitude,
                       travelLegs=args.travel_legs, deadline=args.timeout - 30)
-    jfr = []
+    diagnostics = [] if args.verify_semantics else ['-Xlog:gc,safepoint:file=pauses.log:timemillis,uptimemillis']
     if args.jfr:
         shutil.copyfile(out / 'diagnostic.jfc', folder / 'diagnostic.jfc')
-        jfr = ['-XX:FlightRecorderOptions=stackdepth=128',
-               '-XX:StartFlightRecording=settings=diagnostic.jfc,filename=profile.jfr,dumponexit=true']
+        diagnostics += ['-XX:FlightRecorderOptions=stackdepth=128',
+                        '-XX:StartFlightRecording=settings=diagnostic.jfc,filename=profile.jfr,dumponexit=true']
     prefix = 'haikalathost.'
     extras = ['-D' + prefix + prop for prop in args.host_property] if run['type'] == 'host' else []
     if run['type'] == 'host':
         extras += ['-D' + prefix + prop for prop in args.variant_properties.get(run['name'], [])]
     run['host_properties'] = extras
-    argfile(folder / 'java-args.txt', ['-Xms2g', '-Xmx5g', '-Dfile.encoding=UTF-8', *jvm, *jfr, *extras,
+    argfile(folder / 'java-args.txt', ['-Xms2g', '-Xmx5g', '-Dfile.encoding=UTF-8', *jvm, *diagnostics, *extras,
         '-DlegacyClassPath.file=' + legacy.as_posix(), *[f'-Dhostperf.{k}={v}' for k, v in properties.items()],
         '-cp', os.pathsep.join(map(str, libs)), 'cpw.mods.bootstraplauncher.BootstrapLauncher',
         '--username', 'Dev', '--accessToken', '0', '--userType', 'legacy', '--versionType', 'release',
@@ -261,6 +262,22 @@ def run_client(args, out, run, probe, world, launch, world_hashes):
         summarize_timing(folder, args.travel_steps, args.travel_legs)
     print('PASS', run['case'], ' '.join(f'{row["scene"]}={row["fps"]:.1f}fps' for row in rows), flush=True)
     return rows
+
+
+OUTSIDE = ('before_render', 'after_render', 'first_poll', 'replay', 'swap', 'after_swap')
+
+
+def outside_times(frame):
+    """Accept legacy traces, but never guess which part of a measured frame was missing."""
+    if not any(name + '_ns' in frame for name in OUTSIDE):
+        return ()
+    try:
+        ns = tuple(int(frame[name + '_ns']) for name in OUTSIDE)
+    except (KeyError, TypeError, ValueError) as error:
+        raise ValueError('Incomplete presentation timing at frame ' + frame['frame']) from error
+    if min(ns) < 0 or sum(ns) + int(frame['render_wall_ns']) != int(frame['interval_ns']):
+        raise ValueError('Presentation timing disagrees with interval at frame ' + frame['frame'])
+    return ns
 
 
 def percentile(values, fraction):
@@ -535,6 +552,8 @@ def summarize(folder, run, expected_legs=None, *, warmup=None, expected_phases=N
         verify_renderer(run, props)
     with (folder / 'frames.csv').open(newline='', encoding='utf8') as file:
         frames = list(csv.DictReader(file))
+    for frame in frames:
+        outside_times(frame)
     with (folder / 'checks.csv').open(newline='', encoding='utf8') as file:
         checks = list(csv.DictReader(file))
     final_warmup = {}
@@ -853,7 +872,8 @@ def main():
     if args.jfr:
         subprocess.run([str(args.java_home / 'bin/jfr.exe'), 'configure', '--input',
                         str(args.java_home / 'lib/jfr/profile.jfc'), '--output', str(out / 'diagnostic.jfc'),
-                        'jdk.Compilation#threshold=1ms'], check=True)
+                        'jdk.Compilation#threshold=1ms', 'jdk.NativeMethodSample#period=2ms',
+                        'jdk.ExecutionSample#period=2ms'], check=True)
     frozen_renderers = {}
     for setup in variants:
         name = setup['name']

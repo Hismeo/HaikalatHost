@@ -11,7 +11,7 @@ final class ReadySections {
     private static final int PLAYER=-3, HOLE=-2, REBUILD=-1;
     private final Lane player = new Lane(), holes = new Lane(), rebuild = new Lane(), ordinary = new Lane();
     private Section[] owners = new Section[256];
-    private boolean regularTurn;
+    private int consecutiveHoles;
     private int size;
 
     static int priority(Section s) {
@@ -79,11 +79,14 @@ final class ReadySections {
         Lane chosen = player;
         if (chosen.first < 0) {
             Lane regular = rebuild.first >= 0 ? rebuild : ordinary;
-            if (holes.first < 0 || (regular.first >= 0 && regularTurn)) {
-                regularTurn = false;
+            // A new column can unblock a whole strip that has already waited a tick.
+            // Serve at most three such rows per rebuild, alternating for small queues.
+            int limit = holes.count >= 4 ? 3 : 1;
+            if (holes.first < 0 || (regular.first >= 0 && consecutiveHoles >= limit)) {
+                consecutiveHoles = 0;
                 chosen = regular;
             } else {
-                regularTurn = true;
+                consecutiveHoles = Math.min(3, consecutiveHoles + 1);
                 chosen = holes;
             }
         }
@@ -106,22 +109,27 @@ final class ReadySections {
 
     private final class Lane {
         final BitSet rows = new BitSet();
-        int first = -1;
+        int first = -1, count;
 
         void add(int row) {
             rows.set(row);
+            count++;
             if (first < 0 || row < first) first = row;
         }
 
         void remove(int row) {
             rows.clear(row);
+            count--;
             if (row == first) first = rows.nextSetBit(row + 1);
         }
 
         void truncate(int from) {
             int end = rows.length();
             if (end <= from) return;
-            for (int i = rows.nextSetBit(from); i >= 0; i = rows.nextSetBit(i+1)) forget(i);
+            for (int i = rows.nextSetBit(from); i >= 0; i = rows.nextSetBit(i+1)) {
+                forget(i);
+                count--;
+            }
             rows.clear(from, end);
             if (first >= from) first = -1;
         }

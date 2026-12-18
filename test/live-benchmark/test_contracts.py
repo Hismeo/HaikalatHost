@@ -8,6 +8,7 @@ from tempfile import TemporaryDirectory
 import unittest
 from zipfile import ZipFile
 
+import compare_frames
 import compare_semantics as semantic
 import export_results as evidence
 import run
@@ -24,6 +25,32 @@ def one_leg(number=1):
 
 
 class PairedEvidence(unittest.TestCase):
+    def test_swap_and_poll_spans_belong_to_the_longest_whole_frame(self):
+        old = dict(frame='10', interval_ns='100', render_wall_ns='40', level_wall_ns='30',
+                   gpu_status='NOT_REQUESTED', gpu_timestamp_ns='')
+        sample = compare_frames.frame_components(old)
+        self.assertNotIn('worst_swap_ms',compare_frames.breakdown([sample], [100]))
+        row = dict(old, before_render_ns='1', after_render_ns='2', first_poll_ns='3',
+                   replay_ns='4', swap_ns='44', after_swap_ns='6')
+        second = dict(row, interval_ns='90', swap_ns='45', after_swap_ns='0', replay_ns='0', before_render_ns='0')
+        report = compare_frames.breakdown([compare_frames.frame_components(f) for f in (row,second)], [100,90])
+        self.assertEqual(44/1e6,report['worst_swap_ms'])
+        self.assertEqual(3/1e6,report['worst_first_poll_ms'])
+        for invalid in (dict(row, swap_ns='45'),dict(row, replay_ns='-1', after_swap_ns='11'),dict(old,swap_ns='60')):
+            with self.assertRaises(ValueError):
+                run.outside_times(invalid)
+
+    def test_tail_keeps_the_world_span_of_the_same_frame(self):
+        frames = [(1_000_000, 900_000, None, False)] * 99 + [
+            (2_000_000, 1_000_000, None, False), (9_000_000, 8_000_000, None, False)]
+        span = [1_000_000] * 99 + [30_000_000, 10_000_000]
+        row = compare_frames.breakdown(frames, span)
+        self.assertEqual((50, 4.5, 14.5), (row['low1_fps'], row['tail_lvl_ms'], row['tail_out_ms']))
+        self.assertEqual((30, 1, 28), (row['worst_ms'], row['worst_lvl_ms'], row['worst_out_ms']))
+        self.assertEqual(1000, compare_frames.breakdown(frames[:1], span[:1])['low1_fps'])
+        with self.assertRaises(ValueError):
+            compare_frames.breakdown(frames, span[:-1])
+
     def test_first_cycle_order_and_noise_match_the_comparison(self):
         clients = ['base','fast','copy']
         manifest = dict(short_warmup=False, matched_display='off',

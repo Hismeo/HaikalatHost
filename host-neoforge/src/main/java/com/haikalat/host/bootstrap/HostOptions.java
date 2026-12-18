@@ -13,7 +13,8 @@ public final class HostOptions {
     public static final boolean COMPUTE=Boolean.getBoolean("haikalathost.gpuCull");
     public static final boolean GPU_FACES=Boolean.getBoolean("haikalathost.experimental.gpuFaces");
     public static final boolean COMPACT_TERRAIN=Boolean.getBoolean("haikalathost.experimental.compactTerrain");
-    public static final boolean TERRAIN_STAGING=Boolean.getBoolean("haikalathost.experimental.terrainStaging");
+    public static final boolean TERRAIN_STAGING=Boolean.parseBoolean(System.getProperty(
+            "haikalathost.experimental.terrainStaging", Boolean.toString(DOUBLE_BUFFER)));
     public static final boolean GPU_WEATHER=Boolean.getBoolean("haikalathost.experimental.gpuWeather");
     public static final boolean GPU_PARTICLES=Boolean.getBoolean("haikalathost.experimental.gpuParticles");
     public static final boolean GPU_MODELS=Boolean.getBoolean("haikalathost.experimental.gpuModels");
