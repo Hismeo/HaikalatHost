@@ -2,6 +2,8 @@
 
 对照版本、冻结输入和复测方式见[基线清单](../test/reference/README.md)、[实机回归](../test/live-benchmark/README.md)与 [HKLBenchmark](../test/hkl-benchmark/README.md)。旧版报告见 [remake](remake-performance.md)。
 
+同一存档与 16 区块视距下的独立对照见 [reremake 与 Sodium 0.8.15 的往返实测](sodium.md)。
+
 ## 本轮移动加载 · 2026-12-18
 
 **区块到齐后，Host 更快画出了完整的一步。** 去程这段等待的中位时间从 35.43 变为 24.50 毫秒。把等待区块本身也算进去，中途就绪时间从 104.82 变为 97.87 毫秒。标脏到首次提交的 P95 只缩短了约 3 毫秒，等待相邻列仍占了很长时间。
