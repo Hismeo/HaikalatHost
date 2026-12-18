@@ -10,14 +10,15 @@ from pathlib import Path
 from zipfile import ZipFile
 
 from compare_frames import METRICS, classify, load
-from run import OUTSIDE
+from run import INSIDE, OUTSIDE
 from section_timing import phase_rows
 from compare_semantics import world_counts
 
 
 FRAME = ('fps', 'p50_ms', 'p95_ms', 'p99_ms', 'low1_fps', 'tail_lvl_ms', 'tail_out_ms',
          'worst_ms', 'worst_lvl_ms', 'worst_out_ms',
-         *('worst_' + name + '_ms' for name in OUTSIDE),
+         *('worst_' + name + '_ms' for name in OUTSIDE + INSIDE),
+         *(name + '_p' + str(p) + '_ms' for name in INSIDE for p in (50, 95, 99)),
          'level_p50_ms', 'level_p95_ms', 'level_p99_ms',
          'gpu_p50_ms', 'gpu_p95_ms', 'gpu_pct', 'render_thread_cpu_ms', 'render_thread_allocated_bytes',
          'ready_s', 'stream_s')
@@ -153,6 +154,7 @@ def summarize(folder, output, strict=False, noise=None):
                 cost = phase_cost(phase, totals[case.name, phase], props, work)
                 output['work'].append(dict(**key, **cost))
             output['inputs'].append(dict(**key, order=index, variant=name, renderer=run['type'], owner=active,
+                frame_owner=props.get('frame.owner',''),
                 gpu=props.get('gpu',''), java=props.get('java',''), minecraft=manifest['minecraft'],
                 neoforge=manifest['neoforge'], sodium=props.get('sodium.version',''),
                 scenario=manifest['fixture'], display=manifest['matched_display'], warmup_s=manifest['warmup_s'],
@@ -167,7 +169,8 @@ def summarize(folder, output, strict=False, noise=None):
                                   if p.startswith('-Dhaikalathost.') and p.endswith('=true'))))
             for scene, row in rows.items():
                 data = {**row, **(row.get('timing') or {})}
-                for field in ('level_p50','level_p95','level_p99','gpu_p50','gpu_p95'):
+                for field in ('level_p50','level_p95','level_p99','gpu_p50','gpu_p95',
+                              *(f'{name}_p{p}' for name in INSIDE for p in (50,95,99))):
                     if field in row:
                         data[field + '_ms'] = row[field]
                 output['frames'].append(dict(**key, scene=scene,

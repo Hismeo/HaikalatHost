@@ -1,32 +1,49 @@
 package com.haikalat.host.renderer.api;
 
-import com.haikalat.host.renderer.api.input.WorldInput;
+import com.haikalat.host.renderer.api.frame.FrameCollector;
+import com.haikalat.host.renderer.api.frame.FrameData.Tick;
+import com.haikalat.host.renderer.api.frame.FrameDrawer;
 import com.haikalat.host.renderer.api.input.RenderOptions;
+import com.haikalat.host.renderer.api.input.WorldInput;
 import com.haikalat.host.renderer.api.output.RenderStats;
-import com.haikalat.host.renderer.api.output.TerrainStorage;
 import com.haikalat.host.renderer.api.output.SectionView;
-import java.util.function.Consumer;
+import com.haikalat.host.renderer.api.output.TerrainStorage;
 import com.haikalat.host.renderer.diagnostics.Counters;
+import com.haikalat.host.renderer.frame.FrameLayout;
 import com.haikalat.host.renderer.runtime.FrameCoordinator;
 import com.haikalat.host.renderer.world.WorldRenderer;
 import com.kaleblangley.haikalat.backend.GlCapabilityContract;
+
+import java.util.function.Consumer;
 import java.util.function.LongConsumer;
 
 /** Single-view entry. Returning false means no frame work was started. Exceptions never authorize replay. */
 public final class HostRenderer implements AutoCloseable {
-    private final FrameCoordinator frames=new FrameCoordinator();
+    /** One per client, also active when no world is installed. */
+    public static final class Frames implements AutoCloseable {
+        private final FrameLayout layout = new FrameLayout();
+
+        public boolean render(Tick tick, FrameCollector input, FrameDrawer output) {
+            return layout.render(tick, input, output);
+        }
+
+        @Override public void close() { layout.close(); }
+    }
+
+    private final FrameCoordinator frames = new FrameCoordinator();
     private final Counters stats;
     private final RenderOptions options;
     private WorldRenderer world;
-    private boolean closed,resetAfterFrame,closeAfterFrame;
+    private boolean closed, resetAfterFrame, closeAfterFrame;
 
-    public HostRenderer(int workers,boolean compute) {
-        this(new RenderOptions(new RenderOptions.Terrain(workers,compute,false,false),false,RenderOptions.Stream.ORPHAN,false,0));
+    public HostRenderer(int workers, boolean compute) {
+        this(new RenderOptions(new RenderOptions.Terrain(workers, compute, false, false),
+                false, RenderOptions.Stream.ORPHAN, false, 0));
     }
 
     public HostRenderer(RenderOptions options) {
-        this.options=options;
-        this.stats=new Counters(options.traceFrames());
+        this.options = options;
+        this.stats = new Counters(options.traceFrames());
     }
 
     public static boolean supported() { return GlCapabilityContract.inspectCurrent().meetsRequirements(); }
@@ -37,7 +54,7 @@ public final class HostRenderer implements AutoCloseable {
         if (closed || !frames.begin(input.targets())) return false;
         try {
             stats.begin();
-            if (world==null) world=new WorldRenderer(frames,stats,options);
+            if (world == null) world = new WorldRenderer(frames, stats, options);
             world.render(input);
             return true;
         } finally {
@@ -47,26 +64,28 @@ public final class HostRenderer implements AutoCloseable {
         }
     }
 
-    public void loaded(int x,int z) { if (world!=null) world.terrain().loaded(x,z); }
-    public void unloaded(int x,int z) { if (world!=null) world.terrain().unloaded(x,z); }
-    public void dirty(int sx,int sy,int sz,boolean urgent) { if (world!=null) world.terrain().dirty(sx,sy,sz,urgent); }
-    public void lightChanged(int sx,int sy,int sz) { if (world!=null) world.terrain().lightChanged(sx,sy,sz); }
-    public void invalidateVisibility() { if (world!=null) world.terrain().invalidate(); }
-    public boolean compiled(int x,int y,int z) { return world!=null && world.terrain().compiled(x,y,z); }
-    public boolean visible(int x,int y,int z) { return world!=null && world.terrain().visible(x,y,z); }
-    public boolean ready() { return world!=null && world.terrain().drained(); }
-    public long sectionSignature() { return world==null?0:world.terrain().signature(); }
+    public void loaded(int x, int z) { if (world != null) world.terrain().loaded(x, z); }
+    public void unloaded(int x, int z) { if (world != null) world.terrain().unloaded(x, z); }
+    public void dirty(int sx, int sy, int sz, boolean urgent) {
+        if (world != null) world.terrain().dirty(sx, sy, sz, urgent);
+    }
+    public void lightChanged(int sx, int sy, int sz) { if (world != null) world.terrain().lightChanged(sx, sy, sz); }
+    public void invalidateVisibility() { if (world != null) world.terrain().invalidate(); }
+    public boolean compiled(int x, int y, int z) { return world != null && world.terrain().compiled(x, y, z); }
+    public boolean visible(int x, int y, int z) { return world != null && world.terrain().visible(x, y, z); }
+    public boolean ready() { return world != null && world.terrain().drained(); }
+    public long sectionSignature() { return world == null ? 0 : world.terrain().signature(); }
     public long indexUpdates() { return stats.indexUpdates; }
     /** Index rewrites of the resident section, excluding its initial mesh upload. */
-    public long indexUpdates(int sx,int sy,int sz) {
+    public long indexUpdates(int sx, int sy, int sz) {
         frames.checkThread();
-        return world==null ? -1 : world.terrain().indexUpdates(sx,sy,sz);
+        return world == null ? -1 : world.terrain().indexUpdates(sx, sy, sz);
     }
-    public int readyToUpload() { return world==null?0:world.terrain().readyToUpload(); }
-    public int idleWorkers() { return world==null?0:world.terrain().idleWorkers(); }
+    public int readyToUpload() { return world == null ? 0 : world.terrain().readyToUpload(); }
+    public int idleWorkers() { return world == null ? 0 : world.terrain().idleWorkers(); }
     public void inspect(Consumer<SectionView> sink) {
         frames.checkThread();
-        if (world!=null) world.terrain().inspect(sink);
+        if (world != null) world.terrain().inspect(sink);
     }
 
     /** Reusable trace buffers. Returns row count, or negative required capacity without writing.
@@ -94,12 +113,12 @@ public final class HostRenderer implements AutoCloseable {
     }
 
     public void blockEntities(LongConsumer consumer) {
-        if (world==null) return;
+        if (world == null) return;
         world.terrain().localEntities(consumer);
         world.terrain().globalEntities(consumer);
     }
 
-    public RenderStats stats() { return world==null?RenderStats.EMPTY:world.terrain().stats(); }
+    public RenderStats stats() { return world == null ? RenderStats.EMPTY : world.terrain().stats(); }
     public String diagnostics() { return stats.summary(); }
     public String frameTrace() { return stats.trace.report(); }
 
@@ -113,21 +132,21 @@ public final class HostRenderer implements AutoCloseable {
 
     public void reload() {
         if (closed) return;
-        if (active()) { resetAfterFrame=true; return; }
+        if (active()) { resetAfterFrame = true; return; }
         frames.invalidate();
-        resetAfterFrame=false;
-        if (world!=null) {
-            var old=world;
-            world=null;
+        resetAfterFrame = false;
+        if (world != null) {
+            var old = world;
+            world = null;
             old.close();
         }
     }
 
     @Override public void close() {
         if (closed) return;
-        if (active()) { closeAfterFrame=true; return; }
+        if (active()) { closeAfterFrame = true; return; }
         reload();
         frames.close();
-        closed=true;
+        closed = true;
     }
 }

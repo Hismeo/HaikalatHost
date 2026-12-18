@@ -72,6 +72,8 @@ tasks.register('portableProject', Zip) {
         into('mods') { from(modJar) }
         into('optional') { from(asmJar) }
         from(projectDir) {
+            // Local planning notes and generated caches are outside the portable source tree.
+            exclude 'docs/astra-world-pipeline.md', '**/__pycache__/**', '**/*.pyc', '**/*.class'
             include 'gradlew', 'gradlew.bat', 'gradle.properties', 'settings.gradle', 'build.gradle',
                     'gradle/*.gradle', 'gradle/*.allowlist', 'gradle/wrapper/gradle-wrapper.*',
                     'README.md', 'REPORT.md',

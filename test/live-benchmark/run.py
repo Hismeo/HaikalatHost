@@ -19,6 +19,8 @@ from section_timing import summarize_timing
 
 ROOT = Path(__file__).resolve().parents[2]
 SOURCES = Path(__file__).resolve().parent
+REPLACEMENT_RENDERERS = frozenset(('sodium', 'embeddium', 'rubidium', 'iris', 'oculus', 'vulkanmod'))
+FRAME_RUNTIME = 'com/haikalat/host/minecraft/frame/FrameRuntime.class'
 
 
 class FocusLost(RuntimeError):
@@ -74,10 +76,20 @@ def prepare_probe(args, out, libs):
     classes = out / 'classes'
     classes.mkdir()
     javac_args = out / 'javac-args.txt'
-    cp = os.pathsep.join(str(x) for x in [args.compile_mc, args.hkl_api, *libs])
+    compile_libs = [args.compile_mc, args.hkl_api, *libs]
+    if args.wrapped_frame:
+        # Match the compile fixture without adding a library to the client or the probe.
+        with ZipFile(args.compile_mc) as archive:
+            bundled, = [n for n in archive.namelist() if n.startswith('META-INF/jarjar/mixinextras-neoforge-') and n.endswith('.jar')]
+            extra = out / 'compile-mixinextras.jar'
+            extra.write_bytes(archive.read(bundled))
+            compile_libs.append(extra)
+    cp = os.pathsep.join(map(str, compile_libs))
     semantic_mixins = ['TailProbeMixin', 'VisibleSectionsAccessor', 'SectionBufferAccessor',
                        'LightTextureMixin', 'TextureAtlasMixin']
     sources = sorted(SOURCES.glob('*.java'))
+    if not args.wrapped_frame:
+        sources.remove(SOURCES / 'FrameWrapperMixin.java')
     argfile(javac_args, ['-proc:none', '--release', '21', '-encoding', 'UTF-8', '-cp', cp, '-d', classes, *sources])
     subprocess.run([str(args.java_home / 'bin/javac.exe'), '@' + str(javac_args)], check=True)
     probe = out / 'hostperf.jar'
@@ -94,14 +106,17 @@ config="hostperf.mixins.json"
 ''')
         archive.writestr('hostperf.mixins.json', json.dumps({
             'required': True, 'package': 'com.haikalat.check.performance.mixin', 'compatibilityLevel': 'JAVA_21',
-            'client': ['MouseMixin', 'SwapMixin', 'LevelTimerMixin']
+            'plugin': 'com.haikalat.check.performance.ProbeMixins',
+            'client': ['MouseMixin', 'SwapMixin', 'LevelTimerMixin', 'FrameTimerMixin']
                 + (semantic_mixins if args.verify_semantics else ['FlipTimerMixin'])
                 + (['VisibleSectionsAccessor'] if args.section_timing else [])
                 + (['ResortProbeMixin'] if args.resort else [])
-                + (['VisualClockMixin'] if args.scene != 'world' else [])
+                + (['VisualClockMixin', 'FrameClockMixin'] if args.scene != 'world' else [])
                 + (['ParticleEngineProbe', 'ParticleAgeProbe', 'ParticleSizeProbe', 'ParticleColorProbe']
                    if args.scene in ('particles', 'vehicles') else [])
                 + (['OwnershipMixin'] if args.competing_hook else [])
+                + (['FrameWrapperMixin'] if args.wrapped_frame else ['FrameConflictMixin'] if args.competing_frame else [])
+                + (['FrameReadbackMixin'] if args.verify_frame else [])
                 + (['MotionCameraMixin'] if args.phase == 'motion' or args.camera_step else [])
                 + (['HiddenWindowMixin'] if args.hidden else []),
             'injectors': {'defaultRequire': 1},
@@ -128,6 +143,28 @@ def install_archive(source, target, compact):
         except OSError:
             pass
     shutil.copyfile(source, target)
+
+
+def host_properties(args, run):
+    if run['type'] != 'host':
+        return []
+    overrides = args.variant_properties.get(run['name'], [])
+    return ['-Dhaikalathost.' + prop for prop in (*args.host_property, *overrides)]
+
+
+def uses_frame_timer(args, run, properties):
+    """Select the matching probe without instrumenting a method checked by FrameGuard."""
+    if run['type'] != 'host' or args.competing_hook or args.competing_frame:
+        return False
+    selected = dict(prop.split('=', 1) for prop in properties)
+    if selected.get('-Dhaikalathost.optimized', 'false').lower() != 'true':
+        return False
+    if selected.get('-Dhaikalathost.fullFrame', 'true').lower() != 'true':
+        return False
+    if any(addon['id'] in REPLACEMENT_RENDERERS for addon in run['addons']):
+        return False
+    with ZipFile(run['jar']) as renderer:
+        return FRAME_RUNTIME in renderer.namelist()
 
 
 def run_client(args, out, run, probe, world, launch, world_hashes):
@@ -188,10 +225,10 @@ def run_client(args, out, run, probe, world, launch, world_hashes):
         shutil.copyfile(out / 'diagnostic.jfc', folder / 'diagnostic.jfc')
         diagnostics += ['-XX:FlightRecorderOptions=stackdepth=128',
                         '-XX:StartFlightRecording=settings=diagnostic.jfc,filename=profile.jfr,dumponexit=true']
-    prefix = 'haikalathost.'
-    extras = ['-D' + prefix + prop for prop in args.host_property] if run['type'] == 'host' else []
-    if run['type'] == 'host':
-        extras += ['-D' + prefix + prop for prop in args.variant_properties.get(run['name'], [])]
+    extras = host_properties(args, run)
+    full_frame = uses_frame_timer(args, run, extras)
+    properties.update(expectFrame=str(full_frame).lower(), verifyFrame=str(args.verify_frame).lower(),
+                      competingFrame=str(args.competing_frame).lower())
     run['host_properties'] = extras
     argfile(folder / 'java-args.txt', ['-Xms2g', '-Xmx5g', '-Dfile.encoding=UTF-8', *jvm, *diagnostics, *extras,
         '-DlegacyClassPath.file=' + legacy.as_posix(), *[f'-Dhostperf.{k}={v}' for k, v in properties.items()],
@@ -265,18 +302,31 @@ def run_client(args, out, run, probe, world, launch, world_hashes):
 
 
 OUTSIDE = ('before_render', 'after_render', 'first_poll', 'replay', 'swap', 'after_swap')
+INSIDE = ('before_level', 'after_level')
+
+
+def _timing_parts(frame, names, label, child, parent):
+    """Legacy traces can omit a whole group. Partial or inconsistent groups are invalid."""
+    if not any(name + '_ns' in frame for name in names):
+        return ()
+    try:
+        ns = tuple(int(frame[name + '_ns']) for name in names)
+        expected = int(frame[parent]) - int(frame[child])
+    except (KeyError, TypeError, ValueError) as error:
+        raise ValueError(f"Incomplete {label} timing at frame {frame['frame']}") from error
+    if min(ns) < 0 or sum(ns) != expected:
+        raise ValueError(f"{label.capitalize()} timing disagrees with {parent} at frame {frame['frame']}")
+    return ns
 
 
 def outside_times(frame):
-    """Accept legacy traces, but never guess which part of a measured frame was missing."""
-    if not any(name + '_ns' in frame for name in OUTSIDE):
-        return ()
-    try:
-        ns = tuple(int(frame[name + '_ns']) for name in OUTSIDE)
-    except (KeyError, TypeError, ValueError) as error:
-        raise ValueError('Incomplete presentation timing at frame ' + frame['frame']) from error
-    if min(ns) < 0 or sum(ns) + int(frame['render_wall_ns']) != int(frame['interval_ns']):
-        raise ValueError('Presentation timing disagrees with interval at frame ' + frame['frame'])
+    return _timing_parts(frame, OUTSIDE, 'presentation', 'render_wall_ns', 'interval_ns')
+
+
+def inside_times(frame):
+    ns = _timing_parts(frame, INSIDE, 'world', 'level_wall_ns', 'render_wall_ns')
+    if ns and not all(name + '_ns' in frame for name in OUTSIDE):
+        raise ValueError('Missing presentation timing at frame ' + frame['frame'])
     return ns
 
 
@@ -554,6 +604,7 @@ def summarize(folder, run, expected_legs=None, *, warmup=None, expected_phases=N
         frames = list(csv.DictReader(file))
     for frame in frames:
         outside_times(frame)
+        inside_times(frame)
     with (folder / 'checks.csv').open(newline='', encoding='utf8') as file:
         checks = list(csv.DictReader(file))
     final_warmup = {}
@@ -725,6 +776,9 @@ def main():
     parser.add_argument('--mixed', action='store_true', help='Measure a fixed world view with additional entities, particles and HUD')
     parser.add_argument('--scene', choices=('world', 'objects', 'poses', 'actors', 'creatures', 'vehicles', 'displays', 'figures', 'edits', 'particles', 'night', 'sunset', 'storm', 'border'), default='world')
     parser.add_argument('--competing-hook', action='store_true', help='Inject a foreign world hook to verify safe handoff')
+    parser.add_argument('--competing-frame', action='store_true', help='Inject an independent GameRenderer hook to test frame handoff')
+    parser.add_argument('--wrapped-frame', action='store_true', help='Test a late MixinExtras wrapper on GameRenderer.render')
+    parser.add_argument('--verify-frame', action='store_true', help='Verify frame callbacks, HUD, hands, screens and back buffer after the world checkpoints')
     parser.add_argument('--hidden', action='store_true', help='Create an invisible GL 4.6 window')
     parser.add_argument('--traverse', action='store_true', help='Replace fixed/turn with an acknowledged cold-approach route')
     parser.add_argument('--section-timing', action='store_true', help='Track visible terrain and queues throughout a multi-leg route')
@@ -767,6 +821,9 @@ def main():
         parser.error('Semantic verification runs each variant once and exits after the lifecycle scenario')
     if args.scene != 'world' and not args.verify_semantics:
         parser.error('Visual fixtures require --verify-semantics')
+    args.competing_frame = args.competing_frame or args.wrapped_frame
+    if (args.competing_frame or args.verify_frame) and not args.verify_semantics:
+        parser.error('Frame checks require --verify-semantics')
     if args.competing_hook and not args.verify_semantics:
         parser.error('The competing hook requires --verify-semantics')
     if args.scene in ('objects', 'poses', 'actors', 'creatures', 'vehicles', 'displays', 'figures', 'edits'):
@@ -927,6 +984,7 @@ def main():
                     camera_step=args.camera_step, step_distance=args.step_distance, yaw=args.yaw, pitch=args.pitch,
                     tripwire=args.tripwire, relink=args.relink, post_boundary=args.post_boundary,
                     compact=args.compact, competing_hook=args.competing_hook,
+                    competing_frame=args.competing_frame, wrapped_frame=args.wrapped_frame, verify_frame=args.verify_frame,
                     fixture='mixed' if args.mixed else 'dense' if args.dense else args.scene,
                     warmup_min_frames=None if args.verify_semantics else args.warmup_frames,
                     short_warmup=not args.verify_semantics and (args.warmup < 30 or args.warmup_frames < 2000), options=options(args),

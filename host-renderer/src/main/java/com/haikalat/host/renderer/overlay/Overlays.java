@@ -9,7 +9,6 @@ import com.haikalat.host.renderer.api.interop.Target.Slot;
 import com.haikalat.host.renderer.graph.WorldGraph;
 import com.haikalat.host.renderer.model.WorldText;
 import com.haikalat.host.renderer.resource.material.Style;
-import com.haikalat.host.renderer.scene.Color;
 import com.haikalat.host.renderer.terrain.TerrainWorld;
 import org.joml.Matrix4f;
 import org.joml.Vector3f;

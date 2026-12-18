@@ -1,6 +1,6 @@
 # 从 remake 迁到 reremake
 
-以 `1625481` 为对照。下表按桌面方案的 22 组核对了 `src/main/java` 下的 97 个文件。旧版 `mixin` 包有 41 个 Java 文件，新版配置注册 7 个类。一个类可以含多个注入点，这两个数字统计的是文件。
+以 `1625481` 为对照。下表按桌面方案的 22 组核对了 `src/main/java` 下的 97 个文件。旧版 `mixin` 包有 41 个 Java 文件。新版配置注册 7 个世界相关类、6 个可选[整帧](client-frame.md)相关类。一个类可以含多个注入点。
 
 ## 保留的 Mixin
 
@@ -13,8 +13,12 @@
 | AgeablePartsMixin | 取得幼体头身分组和缩放参数 | 模型导入器可从公开模型元数据还原分组 |
 | ParticleQueuesMixin | 借用本帧各材质的粒子队列 | 粒子引擎公开受控的队列遍历入口 |
 | QuadAccessMixin | 读取单四边形粒子的尺寸、UV、颜色、位置和光照 | 游戏公开相同粒子属性或提供快照 |
+| ClientFrameMixin | 整帧入口、游戏计时和客户端关闭通知 | 平台能从清屏前接管到换帧后并接收关闭事件 |
+| GameAccessMixin、HandAccessMixin | 读取相机与手部数据，调用单手模型和屏幕特效 | 游戏公开对应数据和绘制入口 |
+| HudAccessMixin、LayerAccessMixin | 读取已按注册顺序排列的 GUI 层 | NeoForge 公开有序层列表 |
+| BlitGuardMixin | 在加载时检查主目标输出方法，未注入绘制代码 | 平台提供主目标输出的所有权检查 |
 
-实际改变执行流程的有两个 Mixin。一个在 `LevelRenderer` 上使用一次 `@WrapMethod` 和 13 处 `@Inject` 声明，其中一处同时处理换世界与关闭。另一个在指标注册时注入一次。其余五个只提供访问接口。
+世界部分在 `LevelRenderer` 上使用一次 `@WrapMethod` 和 13 处 `@Inject` 声明，其中一处同时处理换世界与关闭。指标注册时注入一次。整帧部分在关闭时注入一次，由插件在通过指纹检查的 `runTick` 上增加一个条件分支。关闭整帧接管时跳过这六个类。
 
 字段和方法可见性另有 58 条 [Access Transformer](../host-neoforge/src/main/resources/META-INF/accesstransformer.cfg)。配置仍依赖游戏字段名，升级时要与 Mixin 一起审计。可选 ASM 服务只改显式指定并通过证明的第三方调用点。
 

@@ -5,6 +5,7 @@ import io
 import json
 from pathlib import Path
 from tempfile import TemporaryDirectory
+from types import SimpleNamespace
 import unittest
 from zipfile import ZipFile
 
@@ -24,6 +25,52 @@ def one_leg(number=1):
             for suffix, value in (('Count', 1), ('Ns', time), ('P50Ns', time), ('P95Ns', time))}
 
 
+class FrameEvidence(unittest.TestCase):
+    def test_timer_matches_the_jar_and_effective_host_options(self):
+        args = SimpleNamespace(competing_hook=False, competing_frame=False,
+                               host_property=['optimized=true'], variant_properties={'base': ['fullFrame=false']})
+        with TemporaryDirectory() as folder:
+            jar = Path(folder) / 'host.jar'
+            host = dict(type='host', name='full', jar=jar, addons=[])
+
+            def enabled(**overrides):
+                case = dict(host, **overrides)
+                return run.uses_frame_timer(args, case, run.host_properties(args, case))
+
+            with ZipFile(jar, 'w') as archive:
+                archive.writestr('other.class', b'')
+            self.assertFalse(enabled())
+            with ZipFile(jar, 'a') as archive:
+                archive.writestr(run.FRAME_RUNTIME, b'')
+            self.assertTrue(enabled())
+            self.assertFalse(enabled(name='base'))
+            self.assertFalse(enabled(type='vanilla'))
+            self.assertFalse(enabled(addons=[dict(id='sodium')]))
+            args.competing_frame = True
+            self.assertFalse(enabled())
+
+    def test_native_replay_missing_layers_and_changed_pixels_fail(self):
+        with TemporaryDirectory() as folder:
+            reference, host = Path(folder) / 'reference', Path(folder) / 'host'
+            for case in (reference, host):
+                case.mkdir()
+                (case / 'frame-owner.txt').write_text('native')
+                (case / 'frame-order.txt').write_text('\n'.join(semantic.FRAME_CASES))
+                for name in semantic.FRAME_CASES:
+                    (case / f'frame-{name}.png').write_bytes(b'\x89PNG\r\n\x1a\n' + name.encode())
+            with self.assertRaisesRegex(ValueError, 'owner'):
+                semantic.check_frame(reference, host, 'host')
+            (host / 'frame-owner.txt').write_text('host')
+            with redirect_stdout(io.StringIO()):
+                semantic.check_frame(reference, host, 'host')
+            (host / 'frame-screen.png').write_bytes(b'changed')
+            with self.assertRaisesRegex(ValueError, 'screen'):
+                semantic.check_frame(reference, host, 'host')
+            (host / 'frame-order.txt').write_text('play')
+            with self.assertRaisesRegex(ValueError, 'order'):
+                semantic.check_frame(reference, host, 'host')
+
+
 class PairedEvidence(unittest.TestCase):
     def test_swap_and_poll_spans_belong_to_the_longest_whole_frame(self):
         old = dict(frame='10', interval_ns='100', render_wall_ns='40', level_wall_ns='30',
@@ -36,6 +83,14 @@ class PairedEvidence(unittest.TestCase):
         report = compare_frames.breakdown([compare_frames.frame_components(f) for f in (row,second)], [100,90])
         self.assertEqual(44/1e6,report['worst_swap_ms'])
         self.assertEqual(3/1e6,report['worst_first_poll_ms'])
+        split = dict(row, before_level_ns='7', after_level_ns='3')
+        report = compare_frames.breakdown([compare_frames.frame_components(split)], [100])
+        self.assertEqual(7/1e6, report['before_level_p50'])
+        self.assertEqual(3/1e6, report['worst_after_level_ms'])
+        for invalid in (dict(split, before_level_ns='8'), dict(split, before_level_ns='-1', after_level_ns='11'),
+                        dict(row, after_level_ns='10'), dict(old, before_level_ns='7', after_level_ns='3')):
+            with self.assertRaises(ValueError):
+                compare_frames.frame_components(invalid)
         for invalid in (dict(row, swap_ns='45'),dict(row, replay_ns='-1', after_swap_ns='11'),dict(old,swap_ns='60')):
             with self.assertRaises(ValueError):
                 run.outside_times(invalid)

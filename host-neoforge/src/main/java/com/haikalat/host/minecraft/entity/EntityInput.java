@@ -27,7 +27,6 @@ import net.minecraft.client.renderer.MultiBufferSource;
 import net.minecraft.client.renderer.RenderBuffers;
 import net.minecraft.client.renderer.culling.Frustum;
 import net.minecraft.client.renderer.entity.*;
-import net.minecraft.client.renderer.texture.TextureAtlas;
 import net.minecraft.client.renderer.texture.OverlayTexture;
 import net.minecraft.client.resources.model.BakedModel;
 import net.minecraft.client.resources.model.ModelBakery;
@@ -49,6 +48,7 @@ import net.minecraft.world.entity.projectile.ItemSupplier;
 import net.minecraft.world.entity.vehicle.AbstractMinecart;
 import net.minecraft.world.entity.vehicle.Boat;
 import net.minecraft.world.entity.vehicle.MinecartTNT;
+import net.minecraft.world.inventory.InventoryMenu;
 import net.minecraft.world.item.ItemStack;
 import net.minecraft.world.item.MapItem;
 import net.minecraft.world.item.ItemDisplayContext;
@@ -433,7 +433,7 @@ public final class EntityInput implements EntityBatch {
         s.flames=entity.displayFireAnimation();
         if (s.flames) {
             if (fire0==null) {
-                int atlas=texture(TextureAtlas.LOCATION_BLOCKS);
+                int atlas=texture(InventoryMenu.BLOCK_ATLAS);
                 fire0=Assets.sprite(ModelBakery.FIRE_0.sprite(),atlas);
                 fire1=Assets.sprite(ModelBakery.FIRE_1.sprite(),atlas);
             }

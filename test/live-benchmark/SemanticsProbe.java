@@ -42,7 +42,7 @@ import static org.lwjgl.opengl.GL46C.GL_VERTICES_SUBMITTED;
 
 /** A third-party mod's view of the render loop, driven only for four fully built fixed views. */
 final class SemanticsProbe {
-    private static final List<RenderLevelStageEvent.Stage> STAGES = List.of(AFTER_SKY, AFTER_SOLID_BLOCKS,
+    static final List<RenderLevelStageEvent.Stage> STAGES = List.of(AFTER_SKY, AFTER_SOLID_BLOCKS,
             AFTER_CUTOUT_MIPPED_BLOCKS_BLOCKS, AFTER_CUTOUT_BLOCKS, AFTER_ENTITIES, AFTER_BLOCK_ENTITIES,
             AFTER_TRANSLUCENT_BLOCKS, AFTER_TRIPWIRE_BLOCKS, AFTER_PARTICLES, AFTER_WEATHER, AFTER_LEVEL);
     private static final String[] LABELS = {"initial", "resized", "reloaded", "second-world"};

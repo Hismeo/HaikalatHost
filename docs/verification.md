@@ -1,6 +1,26 @@
 # 验证记录
 
-## 当前主包 · 2026-12-18
+## 同线程整帧
+
+NeoForge 21.1.267、RTX 3050 Laptop、GL 4.6，极佳画质，8 区块视距，初始分辨率 960×540。独立启动原版对照和三个 Host 进程。对照包含相同测试探针。方法和适用边界见[整帧流程](client-frame.md)。
+
+| 同一主包 `ae952653…` | 整帧入口 | 世界颜色与深度一致 | 换帧 RGB 和事件一致 |
+| --- | --- | ---: | ---: |
+| 启用优化 | Host | 36 / 36 | 13 / 13 |
+| 额外启用世界延迟提交、双缓冲、GPU 面筛选和模型 | Host | 36 / 36 | 13 / 13 |
+| 关闭整帧接管 | 游戏 | 36 / 36 | 13 / 13 |
+
+三个进程均由 Host 绘制世界。探针在加载页检查调用栈，进入世界后依次检查首次渲染、窗口变化、资源重载和第二个世界，再逐帧读取主目标和换帧前的后缓冲。常规游玩包含 11 个世界事件和 25 个 HUD 层。取消一个 HUD 层时收到 25 次 Pre 和 24 次 Post。取消整个 HUD 后没有层事件，`noRender` 帧只换帧一次。
+
+[事件顺序与 PNG 摘要](measurements/reremake/client-frame/presentation.csv) 记录各场景的换帧画面。[附件摘要](measurements/reremake/client-frame/targets.csv) 对解压后的 36 份世界读回和 2 份模糊后处理读回计算 SHA-256。表中每项都已在四个进程间核对。整帧测试还在取消主手、取消 HUD 层和开启后处理时故意改动主目标绑定、视口及投影，检查后续绘制能否恢复。
+
+另在 FANCY 画质下用 `--wrapped-frame` 给 `GameRenderer.render` 安装测试包装。加载页和游玩帧均让出整帧调度，Host 仍负责世界。13 组事件与换帧画面、36 份世界读回一致，外部钩子在绘制帧执行一次，`noRender` 时没有执行。
+
+整理后的主包 `ba34469a…` 沿用 `ae952653…` 的区段调度，独立复测了上表三种配置。13 组事件与换帧画面、38 份附件读回均与原版及整理前一致。178 项 Java 测试、29 项 Python 测试和 GPU 检查通过。[移动性能数据](client-frame.md#移动对照)仍对应 `ae952653…`。
+
+以下记录对应整帧接管前的构建。
+
+## 世界渲染主包 · 2026-12-18
 
 `7daeaf10…` 是最终主包，`67ab9bbf…` 是可选的 ASM 库。[指纹](../test/reference/README.md) · [逐组参数与读回摘要](measurements/reremake/release/current-checks.csv) · [绘制和围栏计数](measurements/reremake/release/current-graphics.csv) · [往返实测](performance.md)
 

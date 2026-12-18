@@ -1,6 +1,6 @@
 # reremake 架构
 
-Minecraft 1.21.1 的世界视图由 Host 定义。Core 的输入是通用资源、命令和 Pass。逐阶段顺序、画质分支和提交点见[流程图](world-passes.md)，逐文件去向见[迁移清单](migration.md)。
+Host 定义 Minecraft 1.21.1 的[客户端整帧](client-frame.md)和[世界视图](world-passes.md)。Core 接收通用资源、命令和 Pass。逐文件去向见[迁移清单](migration.md)。
 
 ## 依赖方向
 
@@ -9,7 +9,13 @@ flowchart LR
   MC[游戏对象及 NeoForge 事件] --> M[host-neoforge / minecraft]
   X[Mixin] --> M
   M --> I[renderer.api]
-  I --> W[host-renderer / world]
+  I --> F[FrameLayout]
+  F --> W[host-renderer / world]
+  F --> D[FrameDrawer]
+  D --> L[单手模型 / GUI 层 / Screen / 模组回调]
+  D --> Q[ScreenQuad]
+  D --> P[窗口换帧]
+  Q --> C
   W --> T[terrain]
   W --> V[天空 / 天气 / 对象 / 叠加]
   W --> G[WorldGraph]
@@ -17,6 +23,7 @@ flowchart LR
   V --> G
   G --> C[Haikalat Core]
   C --> GPU[OpenGL]
+  L --> GPU
   A[可选 ASM 服务] -.加载期改写.-> S[指定监听器]
   S --> B[GlDispatch]
   B --> I
@@ -29,9 +36,9 @@ flowchart LR
 
 ## 视图与图执行
 
-1. `HostMixinPlugin` 和 `WorldRendererGuard` 在接管前检查开关、冲突模组和关键方法。已接管的世界没有原版 ViewArea、SectionRenderDispatcher 或渲染区段镜像。入口让权后，区段、查询和绘制均留给游戏。
+1. `HostMixinPlugin` 检查开关。`FrameGuard` 和 `WorldRendererGuard` 共用 [MethodFingerprint](../host-neoforge/src/main/java/com/haikalat/host/bootstrap/MethodFingerprint.java) 校验方法，分别决定整帧和世界入口的归属。整帧让权时仍可接管世界。已接管的世界没有原版 ViewArea、SectionRenderDispatcher 或渲染区段镜像。世界入口让权后，区段、查询和绘制均留给游戏。
 2. `WorldRuntime` 绑定世界、相机和目标。每个活动世界有一个 `HostRenderer`。重载和关闭若在回调中请求，等当前视图结束再处理。没有有效主目标的帧会跳过。
-3. `FrameCoordinator` 检查所有者线程、视图和当前提交阶段。`WorldLayout` 用 `PassDependencyCompiler` 预编译共用前段和两种后段。执行共用前段后，读回实际透明链来选分支。
+3. `FrameCoordinator` 检查所有者线程、视图和当前提交阶段。`FrameLayout` 和 `WorldLayout` 通过 [PassOrder](../host-renderer/src/main/java/com/haikalat/host/renderer/graph/PassOrder.java) 调用 Core 的 `PassDependencyCompiler`，在初始化时编译阶段顺序。世界绘制执行完共用前段后，根据实际透明链选择后段。
 4. `WorldGraph` 把当前可控区间内同阶段、同目标的命令合并。每段声明写入的借用目标并显式依赖前一段。拓扑封存后，后续帧按阶段、目标、大小匹配缓存。资源变化需先消耗旧的命令，再为后续命令绑定有效目标。透明合成和描边使用单独的 `CompositePlan`，显式导入颜色与深度附件。
 5. 外部调用通过 `ExternalGateway` 协调。未知阶段监听器进入前提交已有工作。已验证的空回调可以继续积累命令。真实对象绘制、维度绘制、共享批次结束、读取前序结果等仍可能形成边界。渲染器只从尚未执行的阶段继续。异常会清掉未提交的记录，已执行的命令和事件不重播。
 
@@ -39,7 +46,7 @@ flowchart LR
 
 | 能力 | Host 的选择与开销 |
 | --- | --- |
-| `PassDependencyCompiler` | 只在初始化编译 CPU 阶段顺序，两种画质各保留一个后段。 |
+| `PassDependencyCompiler` | 初始化时编译游玩、菜单和世界的 CPU 阶段顺序，两种世界画质各保留一个后段。 |
 | `RenderGraph`、`HostPassPipeline`、`CommandBuffer` | 新拓扑调用 `stage`、`publish` 并封存。每次执行用 `recordInto` 追加到图的命令缓冲。跨外部边界要额外执行和恢复 GL 状态。 |
 | `PresentationTarget`、`ExternalAttachment` | 主颜色与深度等由游戏拥有。普通 Pass 显式排序，深度复制使用 blit。合成图管理临时输出，回写借用目标。 |
 | `BufferArena`、`GlBuffer`、`UploadBudget` | 分页分配地形范围，相邻区段合并上传。Host 控制每帧允许的请求数、字节和时间。固定层共享四边形索引，水面有独立可更新索引。 |
@@ -98,6 +105,7 @@ flowchart LR
 | 实体 | 常见生物与玩家的模型部件、物品、部分载具和投射物，装备、名称、阴影、火焰与发光 | 玩家、僵尸、骷髅、盔甲架、牛、猪、羊、鸡、苦力怕、蜘蛛、洞穴蜘蛛、村民、流浪商人、史莱姆、岩浆怪、鱿鱼、恶魂、烈焰人、鳕鱼、鲑鱼、铁傀儡、末影人和已支持的船、竹筏与矿车由 Host 计算姿态。画、TNT、简单载荷和非地图展示框可直接绘制。适配器核对模型及层的实际类型。其余骨骼仍可调用 `prepareMobModel`、`setupAnim`。未支持的对象、物品或渲染层在原位置交给对应绘制器 |
 | 方块实体 | 箱子、告示牌、信标、床、钟、潜影盒、旗帜、附魔台、讲台、头颅、潮涌核心、饰纹陶罐和营火物品 | 特殊绘制器仍可单对象接手。详情用 `coverage` 日志按类型核对 |
 | 粒子与叠加 | 标准四边形、烟花、音波、振动等特殊动画、破坏纹理、命中选框和部分调试线框 | 游戏维护粒子队列及 tick，未知粒子使用原材质及单粒子绘制。额外调试扩展保留其监听器 |
-| 后处理 | 世界描边与独立透明目标合成 | 通用 PostChain 和外层 GameRenderer 仍归游戏。自定义资源包替换的世界着色器与任意嵌套视图尚未覆盖 |
+| 后处理 | 世界描边与独立透明目标合成，按当前状态调度整帧后处理 | 游戏提供通用 PostChain。自定义资源包替换的世界着色器与任意嵌套视图尚未覆盖 |
+| 客户端整帧 | 清屏、相机与投影、世界调度、双手选择、HUD 层顺序、界面选择、主目标输出和换帧 | 游戏提供拾取与相机数据、单手模型、已注册的 GUI 层、Screen、Overlay、通知和窗口实现。模组事件同步运行 |
 
-NeoForge 十个世界内部阶段按原时机派发一次。外层 `AFTER_LEVEL` 由 GameRenderer 派发。未逐个验证所有原版模型变体、第三方渲染器与资源包。测试边界见[验证记录](verification.md)。
+NeoForge 十个世界内部阶段按原时机派发一次。外层 `AFTER_LEVEL` 由持有整帧的 Host 或 GameRenderer 派发一次。未逐个验证所有原版模型变体、第三方渲染器与资源包。测试边界见[验证记录](verification.md)。

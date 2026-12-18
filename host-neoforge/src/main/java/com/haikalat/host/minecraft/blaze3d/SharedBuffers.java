@@ -6,7 +6,7 @@ import net.minecraft.client.renderer.OutlineBufferSource;
 import net.minecraft.client.renderer.RenderBuffers;
 import net.minecraft.client.renderer.RenderType;
 import net.minecraft.client.renderer.Sheets;
-import net.minecraft.client.renderer.texture.TextureAtlas;
+import net.minecraft.world.inventory.InventoryMenu;
 
 /** An extension may append to a shared material many stages before its actual draw. */
 public final class SharedBuffers {
@@ -17,10 +17,10 @@ public final class SharedBuffers {
      * Resolve them only when an object or listener actually has data. */
     private static final class Types {
         private static final RenderType[] ENTITY={
-                RenderType.entitySolid(TextureAtlas.LOCATION_BLOCKS),
-                RenderType.entityCutout(TextureAtlas.LOCATION_BLOCKS),
-                RenderType.entityCutoutNoCull(TextureAtlas.LOCATION_BLOCKS),
-                RenderType.entitySmoothCutout(TextureAtlas.LOCATION_BLOCKS)};
+                RenderType.entitySolid(InventoryMenu.BLOCK_ATLAS),
+                RenderType.entityCutout(InventoryMenu.BLOCK_ATLAS),
+                RenderType.entityCutoutNoCull(InventoryMenu.BLOCK_ATLAS),
+                RenderType.entitySmoothCutout(InventoryMenu.BLOCK_ATLAS)};
         private static final RenderType[] BLOCK={
                 RenderType.solid(),RenderType.endPortal(),RenderType.endGateway(),Sheets.solidBlockSheet(),
                 Sheets.cutoutBlockSheet(),Sheets.bedSheet(),Sheets.shulkerBoxSheet(),Sheets.signSheet(),

@@ -1,12 +1,14 @@
 # 回归基线
 
+下表保留世界渲染阶段的对照输入。整帧构建见[验证记录](../../docs/verification.md#同线程整帧)，本次构建的校验值见发行包中的 `SHA256SUMS`。
+
 | 输入 | 版本或 SHA-256 |
 | --- | --- |
 | `remake` | Git `1625481d22898204dc7f430f9d9a36ec154edf59` |
 | 本机基线模组 | `0d197dc819e78c44f31e25f31bad9a59b7c8bd08c0d51e525cff90fe2183d67b` |
-| `reremake` 当前主包 | `7daeaf10e98663c46f4fe91c4133b9d4a652804556abddb70da7fd7121043c44` |
+| `reremake` 世界渲染主包（`0b4837a`） | `7daeaf10e98663c46f4fe91c4133b9d4a652804556abddb70da7fd7121043c44` |
 | 调整网格数组池前的主包 | `1fbb08e70e7c3c98def8fff94e85e3d75f0c06b6923f6271a026d040ff01c506` |
-| 当前可选 ASM 库 | `67ab9bbfc02bae688bcfdb22be7b76eb657e9d2b7402c03e9b092f05d2e37247` |
+| 世界渲染主包配套 ASM 库 | `67ab9bbfc02bae688bcfdb22be7b76eb657e9d2b7402c03e9b092f05d2e37247` |
 | 前轮 39 组对照主包 | `ca4c31df83fed97d59ef1b51a05b6b5986fb820ab78d26c7ea90a82a48fb5b80` |
 | 前轮可选 ASM 库 | `939aa1c7629e698e63053bcbc3bf24554c7174cb07af847d98325a57dc0f40e4` |
 | 仅测试用的 `hostfixture` | `a2ade373c24c133c169e248e8ea38d6464fdc2b2ce3ae7aacc1de07bf34d120c` |

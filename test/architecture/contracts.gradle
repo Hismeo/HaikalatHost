@@ -24,9 +24,12 @@ tasks.register('verifyRendererContracts') {
                 if (code =~ /import (?:org\.lwjgl\.opengl|com\.kaleblangley|com\.haikalat\.host\.renderer\.(?!api\.))/)
                     fail("Rendering logic in mixin: $path")
             }
-            if (code =~ /\.(?:renderLevel|renderSectionLayer|compileSections|renderEntity|renderSnowAndRainInternal|renderCloudsInternal)\s*\(/
-                    || code =~ /\.particleEngine\.render\s*\(/)
+            if (code =~ /\.(?:renderLevel|renderSectionLayer|compileSections|renderEntity|renderSnowAndRainInternal|renderCloudsInternal|renderItemInHand|renderHandsWithItems|blitToScreen)\s*\(/
+                    || code =~ /\.(?:particleEngine|gameRenderer|gui|layerManager)\.render\s*\(/)
                 fail("Stock rendering phase called in $path")
+            if (path == 'minecraft/frame/ClientCollector.java'
+                    && code =~ /(?:RenderSystem|GlStateManager|org\.lwjgl|\.render\s*\(|\.draw\s*\(|\.updateDisplay\s*\()/)
+                fail("Frame collection emitted a draw in $path")
             if (path != 'minecraft/neoforge/stage/WorldHooks.java' && code =~ /\.(?:renderSky|renderClouds|renderSnowAndRain)\s*\(/)
                 fail("Unscoped dimension rendering in $path")
         }

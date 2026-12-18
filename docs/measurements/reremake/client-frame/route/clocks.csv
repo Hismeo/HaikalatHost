@@ -1,0 +1,5 @@
+case,samples,pstates,graphics_mhz_min,graphics_mhz_median,graphics_mhz_max,memory_mhz_min,memory_mhz_median,memory_mhz_max,power_w_min,power_w_median,power_w_max,temperature_c_min,temperature_c_median,temperature_c_max,gpu_pct_min,gpu_pct_median,gpu_pct_max
+01-base,40,P0,780.0,780.0,780.0,6000.0,6000.0,6000.0,16.78,18.495,20.43,58.0,58.0,58.0,60.0,84.0,92.0
+01-full,40,P0,780.0,780.0,780.0,6000.0,6000.0,6000.0,16.96,18.635,22.69,58.0,58.0,59.0,73.0,88.0,93.0
+02-base,43,P0,780.0,780.0,780.0,6000.0,6000.0,6000.0,15.04,18.53,19.63,58.0,59.0,59.0,75.0,87.0,92.0
+02-full,39,P0,780.0,780.0,780.0,6000.0,6000.0,6000.0,17.56,18.65,19.9,58.0,58.0,59.0,71.0,87.0,91.0

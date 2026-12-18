@@ -1,6 +1,6 @@
 package com.haikalat.check.performance.mixin;
 
-import net.minecraft.Util;
+import com.haikalat.check.performance.VisualClock;
 import net.minecraft.client.Camera;
 import net.minecraft.client.DeltaTracker;
 import net.minecraft.client.renderer.GameRenderer;
@@ -23,26 +23,8 @@ abstract class VisualClockMixin {
     private void hostperf$fixedPhase(LevelRenderer renderer, DeltaTracker ignored, boolean outline,
                                     Camera camera, GameRenderer game, LightTexture light,
                                     Matrix4f view, Matrix4f projection) {
-        int previous = renderer.getTicks();
-        var access = (VisibleSectionsAccessor)renderer;
-        var clock = Util.timeSource;
-        Thread owner = Thread.currentThread();
-        long fixed = Math.floorDiv(clock.getAsLong(), 3_000_000_000L) * 3_000_000_000L + 750_000_000L;
-        boolean border = "border".equals(System.getProperty("hostperf.scene"));
-        var level = net.minecraft.client.Minecraft.getInstance().level;
-        String scene = System.getProperty("hostperf.scene");
-        boolean objects = "objects".equals(scene) || "poses".equals(scene) || "actors".equals(scene) || "creatures".equals(scene)
-                || "displays".equals(scene) || "figures".equals(scene);
-        long time = level.getGameTime();
-        try {
-            access.hostperf$ticks(100);
-            if (objects) level.setGameTime(100);
-            if (border) Util.timeSource = () -> Thread.currentThread() == owner ? fixed : clock.getAsLong();
+        try (var clock=new VisualClock(renderer)) {
             renderer.renderLevel(DeltaTracker.ZERO, outline, camera, game, light, view, projection);
-        } finally {
-            if (objects) level.setGameTime(time);
-            if (border) Util.timeSource = clock;
-            access.hostperf$ticks(previous);
         }
     }
 }

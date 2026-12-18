@@ -20,6 +20,7 @@ import net.minecraft.client.particle.VibrationSignalParticle;
 import net.minecraft.client.renderer.GameRenderer;
 import net.minecraft.client.renderer.LightTexture;
 import net.minecraft.client.renderer.texture.TextureAtlas;
+import net.minecraft.world.inventory.InventoryMenu;
 import java.util.ArrayList;
 import static net.minecraft.client.particle.ParticleRenderType.*;
 
@@ -59,7 +60,7 @@ public final class ParticleInput implements ParticleBatch {
             }
             samples.invalidate();
             quad.texture = game.getTextureManager().getTexture(type == TERRAIN_SHEET
-                    ? TextureAtlas.LOCATION_BLOCKS : TextureAtlas.LOCATION_PARTICLES).getId();
+                    ? InventoryMenu.BLOCK_ATLAS : TextureAtlas.LOCATION_PARTICLES).getId();
             quad.blend = type == TERRAIN_SHEET || type == PARTICLE_SHEET_TRANSLUCENT;
             for (var particle : particles) {
                 ParticleRules rules;

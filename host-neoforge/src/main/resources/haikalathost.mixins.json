@@ -5,6 +5,12 @@
   "compatibilityLevel": "JAVA_21",
   "plugin": "com.haikalat.host.bootstrap.HostMixinPlugin",
   "client": [
+    "frame.ClientFrameMixin",
+    "frame.GameAccessMixin",
+    "frame.HandAccessMixin",
+    "frame.HudAccessMixin",
+    "frame.LayerAccessMixin",
+    "frame.BlitGuardMixin",
     "level.LevelRendererMixin",
     "access.EntityAccessMixin",
     "access.LivingAccessMixin",

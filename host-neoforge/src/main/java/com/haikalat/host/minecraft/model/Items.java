@@ -6,10 +6,10 @@ import net.minecraft.client.Minecraft;
 import net.minecraft.client.renderer.Sheets;
 import net.minecraft.client.renderer.block.model.ItemTransform;
 import net.minecraft.client.renderer.entity.ItemRenderer;
-import net.minecraft.client.renderer.texture.TextureAtlas;
 import net.minecraft.core.Direction;
 import net.minecraft.world.entity.LivingEntity;
 import net.minecraft.world.entity.item.ItemEntity;
+import net.minecraft.world.inventory.InventoryMenu;
 import net.minecraft.world.item.BlockItem;
 import net.minecraft.world.item.Item;
 import net.minecraft.world.item.ItemDisplayContext;
@@ -88,7 +88,7 @@ public final class Items {
         if (model.isCustomRenderer()) return false;
         boolean direct = !(stack.getItem() instanceof BlockItem bi)
                 || !(bi.getBlock() instanceof HalfTransparentBlock || bi.getBlock() instanceof StainedGlassPaneBlock);
-        dest.texture=game.getTextureManager().getTexture(TextureAtlas.LOCATION_BLOCKS).getId();
+        dest.texture=game.getTextureManager().getTexture(InventoryMenu.BLOCK_ATLAS).getId();
         if (stack.hasFoil()) dest.glint=game.getTextureManager().getTexture(ItemRenderer.ENCHANTED_GLINT_ITEM).getId();
         var passes=model.getRenderPasses(stack,direct);
         ItemMesh.Material selected=null;

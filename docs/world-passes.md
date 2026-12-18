@@ -1,12 +1,14 @@
 # 一帧世界绘制如何执行
 
-入口见 [LevelRendererMixin](../host-neoforge/src/main/java/com/haikalat/host/mixin/level/LevelRendererMixin.java)。[WorldLayout](../host-renderer/src/main/java/com/haikalat/host/renderer/world/WorldLayout.java) 用 Core 的 `PassDependencyCompiler` 编译一次前段和两条后段。[WorldRenderer](../host-renderer/src/main/java/com/haikalat/host/renderer/world/WorldRenderer.java) 按这个顺序取数据、派发事件、记录命令。19 个阶段标识中，极佳画质跳过单独的不透明粒子阶段。
+[整帧调度](client-frame.md)直接使用 `WorldRuntime.collect → draw`。[LevelRendererMixin](../host-neoforge/src/main/java/com/haikalat/host/mixin/level/LevelRendererMixin.java) 保留给原帧入口和外部世界调用。[WorldLayout](../host-renderer/src/main/java/com/haikalat/host/renderer/world/WorldLayout.java) 用 Core 的 `PassDependencyCompiler` 编译一次前段和两条后段。[WorldRenderer](../host-renderer/src/main/java/com/haikalat/host/renderer/world/WorldRenderer.java) 按这个顺序取数据、派发事件、记录命令。19 个阶段标识中，极佳画质跳过单独的不透明粒子阶段。
 
 ```mermaid
 flowchart TD
-    A[GameRenderer 调用 renderLevel] --> B{当前世界由 Host 接管}
+    H[FrameLayout 世界阶段] --> R[WorldRuntime.collect → draw]
+    A[外部调用 renderLevel] --> B{当前世界由 Host 接管}
     B -- 否 --> V[保持已有渲染器]
-    B -- 是 --> P[输入准备与光照 PREPARE]
+    B -- 是 --> R
+    R --> P[输入准备与光照 PREPARE]
     P --> K[天空与雾 SKY]
     K --> C[可见区段 VISIBILITY]
     C --> D[构建与上传 BUILD]
@@ -31,7 +33,7 @@ flowchart TD
     M -- 是 --> CO[按深度合成各层并写回主颜色]
     M -- 否 --> DB[区段调试和尾批 DEBUG]
     CO --> DB
-    DB --> G[返回 GameRenderer → AFTER_LEVEL]
+    DB --> G[返回调用方 · 整帧调度派发 AFTER_LEVEL]
 ```
 
 ## 实际事件位置

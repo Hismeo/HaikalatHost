@@ -39,7 +39,7 @@
 
 同一条森林路线的[单轮移动对照](docs/measurements/route-20261216.csv)中，去程旧 Host 为 27.10 FPS，修改前为 90.13，交付包为 115.29，独立 Sodium 为 261.44。交付包的去程 P99 仍有 60.80 ms，东端停留帧率还低于旧 Host。新路径保留原版烘焙与 VBO，全程发生 84,783 次原版绘制回退，其中 73,430 次来自 Cutout Mipped。单独加快区段连通性和选层只能消除一部分 CPU 工作。
 
-另开的[逐帧诊断](docs/measurements/stages-20261216.csv)显示，在 160 MiB、异步重建配额 12 的去程，33 个超出 60 Hz 预算的帧中有 30 个耗时最长的环节是显示。将配额降到 6，去程 P99 从 28.23 降到 15.01 ms，返程到达后等待完整视距的时间从 1.78 增至 4.40 秒。保留限流为可选项。以上两组均是固定配置的单轮观测，诊断另有计时开销，详见[长帧分析](docs/performance.md#长帧时间花在哪里)。
+另开的[逐帧诊断](docs/measurements/stages-20261216.csv)显示，在 160 MiB、异步重建配额 12 的去程，33 个超出 60 Hz 预算的帧中有 30 个耗时最长的环节是显示。将配额降到 6，去程 P99 从 28.23 降到 15.01 ms，返程到达后等待完整视距的时间从 1.78 增至 4.40 秒。保留限流为可选项。以上两组均是固定配置的单轮观测，诊断另有计时开销，详见[长帧分析](docs/remake-performance.md#长帧时间花在哪里)。
 
 ## 二、此前一直在做什么
 
@@ -51,7 +51,7 @@
 | M4 透明和后处理 | 保留透明重排与反向遍历，核查真实附件、动态 uniform、白名单 PostPass 和延迟批次 | 未识别的 shader、PostPass 和外部 GL 仍由原路径执行 |
 | M5 实体和粒子 | 复用模型叶子姿态和相同角点，整块准备物品顶点，批量写入四种原版粒子，复用即时批次的稳定顺序 | 这些路径需要单独开启。通用 GUI、第三方动画、光影和 VFX 接管尚未完成 |
 
-实现位置可从 [HostOptions](src/main/java/com/haikalat/host/integration/HostOptions.java)、[NativeTerrainRenderer](src/main/java/com/haikalat/host/renderer/terrain/NativeTerrainRenderer.java) 和 [独立测试工具](test/live-benchmark/README.md) 开始阅读。
+旧实现可在 Git 提交 `90260d4` 的 `src/main/java/com/haikalat/host` 下查看，入口为 `integration/HostOptions.java` 和 `renderer/terrain/NativeTerrainRenderer.java`。另见[独立测试工具](test/live-benchmark/README.md)。
 
 ## 三、最初为什么没有明显快过旧版
 

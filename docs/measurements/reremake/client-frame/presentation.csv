@@ -1,0 +1,14 @@
+scene,events,stages,layer_pre,layer_post,png_sha256
+PLAY,pre world main off hud afterHud post swap,11,25,25,3e3af7e29b44c83b7942f568d72a14621c5b706c6ab081bb94bb1c5473307527
+ITEMS,pre world main off hud afterHud post swap,11,25,25,edb2c6ce5516b3e5c293da26b674f39c18117bdb59aded1d33f3c0045a326f45
+SWAP_ITEMS,pre world main off hud afterHud post swap,11,25,25,8f735fb51724152b6a023d94a7a03212093cce567c76a9dc8c6592bde48b70d8
+CROSSBOW,pre world main hud afterHud post swap,11,25,25,a1da10bfea9d60e8598e22bdef19a4ad37a3e1a4c21e17cc10248351be0fc165
+PANORAMA,pre world hud afterHud post swap,11,25,25,693c6adc101527b4cc19d8fb8f1bde741ce5354414efbcc7c6ffa8f07e3187e5
+CANCEL_HAND,pre world main off hud afterHud post swap,11,25,25,693c6adc101527b4cc19d8fb8f1bde741ce5354414efbcc7c6ffa8f07e3187e5
+CANCEL_LAYER,pre world main off hud afterHud post swap,11,25,24,5793a428416b9ea813044cff1c9b57a375cfe63451ab3d42bb31e2818c7f23e3
+CANCEL_HUD,pre world main off hud post swap,11,0,0,a236818b5958d953d2d09efaa5829ebe8bad7ebd2c9bb1bba7f83dc4c0f20ef1
+HIDE_AFTER_LEVEL,pre world hud afterHud post swap,11,25,25,7c38c3d59467ea7a537af9a8fea2b9a2061b322321f99329663c3408eb68994a
+POST_EFFECT,pre world main off hud afterHud post swap,11,25,25,6b6955c710e9dc4ac3d29301e2c880d1322897ab43b1f6ecc5d2404e684db3db
+SCREEN,pre world main off hud afterHud beforeScreen screen afterScreen post swap,11,25,25,6e93dc73531c0523213af715bb0538afb45abcfa5deb71a965f6c04192491c18
+OVERLAY,pre world main off hud afterHud overlay post swap,11,25,25,ad98052417d442116ca2e524bdfb8800758be86d91d7702ef0e6b354a22e88db
+SKIP,swap,0,0,0,ad98052417d442116ca2e524bdfb8800758be86d91d7702ef0e6b354a22e88db

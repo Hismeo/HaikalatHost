@@ -55,6 +55,7 @@ public final class LiveProbe {
     private static final boolean KEEP_WINDOW = Boolean.getBoolean("hostperf.keepWindow");
     private static final boolean HIDDEN = Boolean.getBoolean("hostperf.hidden");
     private static final boolean TRAVERSE = Boolean.getBoolean("hostperf.traverse");
+    private static final boolean VERIFY_FRAME = Boolean.getBoolean("hostperf.verifyFrame");
     private static final int LIMIT = 1 << (TRAVERSE && (Integer.getInteger("hostperf.travelLegs", 1) > 4
             || Integer.getInteger("hostperf.travelSteps", 64) > 64) ? 20 : 18);
     private static final String[] PHASES = System.getProperty("hostperf.phases", TRAVERSE ? "traverse" : "fixed,turn").split(",");
@@ -69,6 +70,7 @@ public final class LiveProbe {
     private final FrameSeries gpu = new FrameSeries(SOURCE, 0, LIMIT);
     // Five boundaries split the time outside RenderFrameEvent. Defer formatting until exit.
     private final long[] outside = semantics == null ? new long[5 * LIMIT] : null;
+    private final long[] beforeLevel = semantics == null ? new long[LIMIT] : null;
     private long flipStart, queueStart, swapStart, swapEnd;
     private long levelStart, levelNs;
     private final int[] ends = new int[PHASES.length];
@@ -97,6 +99,7 @@ public final class LiveProbe {
     private boolean configured, done, requestedSemanticRefresh;
     private Vec3 station;
     private Timers timers;
+    private FrameProbe frameProbe;
 
     public LiveProbe() {
         instance = this;
@@ -154,6 +157,7 @@ public final class LiveProbe {
     }
 
     private void endRender(RenderFrameEvent.Post event) {
+        if (VERIFY_FRAME) FrameProbe.loading();
         if (phaseStart == 0 || done) return;
         renderNs = System.nanoTime() - renderStart;
         if (timers != null) timers.end();
@@ -161,7 +165,11 @@ public final class LiveProbe {
 
     public static void levelStart() {
         LiveProbe probe = instance;
-        if (probe != null && probe.phaseStart != 0 && !probe.done) probe.levelStart = System.nanoTime();
+        if (probe != null && probe.phaseStart != 0 && !probe.done) {
+            probe.levelStart = System.nanoTime();
+            if (probe.levelNs == 0 && probe.count < LIMIT)
+                probe.beforeLevel[probe.count] = probe.levelStart - probe.renderStart;
+        }
         else if (probe != null && probe.semantics != null) probe.semantics.beforeWorld();
     }
 
@@ -343,6 +351,10 @@ public final class LiveProbe {
     }
 
     private void checkSemantics(Minecraft game, Window window, long now) throws IOException {
+        if (frameProbe!=null) {
+            if (frameProbe.swapped()) completeSemantics(game);
+            return;
+        }
         if (now >= nextCheck) {
             System.out.println("HOSTPERF WAIT " + semanticStatus(game, now));
             nextCheck = now + 5 * SECOND;
@@ -383,10 +395,8 @@ public final class LiveProbe {
         stableSince = now;
         requestedSemanticRefresh = false;
         if (semantics.advance(game)) {
-            done = true;
-            System.out.println("HOSTPERF terrain reference excluded mobs=" + excludedMobs);
-            Files.writeString(Path.of("semantics.ok"), "all four checkpoints passed\n");
-            game.stop();
+            if (VERIFY_FRAME) frameProbe=new FrameProbe(game);
+            else completeSemantics(game);
         } else if (semantics.switchingWorld()) {
             configured = prepared = false;
             warmChunks = -1;
@@ -411,7 +421,15 @@ public final class LiveProbe {
         return game.level != null && game.player != null && game.screen == null && game.getOverlay() == null && !game.isPaused();
     }
 
+    private void completeSemantics(Minecraft game) throws IOException {
+        done = true;
+        System.out.println("HOSTPERF terrain reference excluded mobs=" + excludedMobs);
+        Files.writeString(Path.of("semantics.ok"), "all four checkpoints passed\n");
+        game.stop();
+    }
+
     private void configure(Minecraft game, Window window) {
+        info.setProperty("frame.owner",FrameProbe.checkOwnership());
         configured = true;
         if (semantics != null) {
             int flags = GL46C.glGetInteger(GL46C.GL_CONTEXT_FLAGS);
@@ -566,7 +584,8 @@ public final class LiveProbe {
         for (FrameSeries series : new FrameSeries[] {intervals, renders, levels, gpu}) series.finish(count);
         try (var file = Files.newBufferedWriter(Path.of("frames.csv"))) {
             file.write("phase,frame,interval_ns,render_wall_ns,level_wall_ns,gpu_timestamp_ns,gpu_status,"
-                    + "before_render_ns,after_render_ns,first_poll_ns,replay_ns,swap_ns,after_swap_ns\n");
+                    + "before_render_ns,after_render_ns,first_poll_ns,replay_ns,swap_ns,after_swap_ns,"
+                    + "before_level_ns,after_level_ns\n");
             int segment = 0;
             for (int i = 0; i < count; i++) {
                 if (i == ends[segment]) segment++;
@@ -580,7 +599,8 @@ public final class LiveProbe {
                     file.write("," + ns);
                     remainder -= ns;
                 }
-                file.write("," + remainder + "\n");
+                long afterLevel = renders.nanosAt(i) - levels.nanosAt(i) - beforeLevel[i];
+                file.write("," + remainder + "," + beforeLevel[i] + "," + afterLevel + "\n");
             }
         }
         Files.writeString(Path.of("checks.csv"), checkpoints);

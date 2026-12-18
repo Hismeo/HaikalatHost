@@ -8,7 +8,7 @@ from pathlib import Path
 from statistics import fmean, median
 
 from display_state import during
-from run import OUTSIDE, outside_times, percentile, route_steps, verify_installed
+from run import INSIDE, OUTSIDE, inside_times, outside_times, percentile, route_steps, verify_installed
 from section_timing import timing_rows
 
 
@@ -29,12 +29,15 @@ def frame_components(frame):
     if (min(render, level) < 0 or status not in ('AVAILABLE', 'SKIPPED', 'NOT_REQUESTED')
             or (status == 'AVAILABLE') != (gpu is not None) or gpu is not None and gpu < 0):
         raise ValueError('Invalid frame timing sample at ' + frame['frame'])
-    return render, level, gpu, status != 'NOT_REQUESTED', *outside_times(frame)
+    return render, level, gpu, status != 'NOT_REQUESTED', *outside_times(frame), *inside_times(frame)
 
 
 def breakdown(samples, intervals=None):
     values = {}
-    for i, prefix in enumerate(('render', 'level', 'gpu')):
+    metrics = [(0, 'render'), (1, 'level'), (2, 'gpu')]
+    if samples and all(len(row) == 4 + len(OUTSIDE) + len(INSIDE) for row in samples):
+        metrics.extend(enumerate(INSIDE, 4 + len(OUTSIDE)))
+    for i, prefix in metrics:
         measured = [sample[i] / 1e6 for sample in samples if sample[i] is not None]
         if measured:
             for p in (50, 95, 99):
@@ -57,7 +60,7 @@ def breakdown(samples, intervals=None):
         values['worst_lvl_ms'] = samples[worst][1] / 1e6
         values['worst_out_ms'] = (intervals[worst]-samples[worst][0]) / 1e6
         if len(samples[worst]) > 4:
-            for name, ns in zip(OUTSIDE, samples[worst][4:]):
+            for name, ns in zip(OUTSIDE + INSIDE, samples[worst][4:]):
                 values['worst_' + name + '_ms'] = ns / 1e6
     return values
 
@@ -316,7 +319,7 @@ def compare(folder, pair, noise, details=False, check_revisits=False):
     if noise:
         print(f'A/A {noise[0]} vs {noise[1]} | noise = P75 absolute log ratio, shown as upper %')
     if details:
-        print('Extra timings in ms: render wall time, nested LevelRenderer, sampled GPU spans. Do not add them.')
+        print('Render wall time includes preparation, the world interval and subsequent draws. GPU timestamps overlap CPU work.')
         print('1% low uses the mean duration of the slowest 1% of whole frames. '
               'tail_lvl and tail_out measure renderLevel and time outside rendering on those frames.')
     regression = False
@@ -382,10 +385,10 @@ def report(cycles, scene, pair, noise, eligible):
             values = [median(c[name][scene][key] for c in cycles) for name in pair]
             print(f'{key:12} {values[0]:10.2f} {values[1]:10.2f}')
     if 'render_p50' in cycles[0][pair[0]][scene]:
-        fields = [f'{prefix}_p{p}' for prefix in ('render', 'level', 'gpu') for p in (50, 95, 99)]
+        fields = [f'{prefix}_p{p}' for prefix in ('render', 'level', 'gpu', *INSIDE) for p in (50, 95, 99)]
         fields.extend(['gpu_count', 'gpu_pct', 'low1_fps', 'tail_lvl_ms', 'tail_out_ms',
                        'worst_ms', 'worst_lvl_ms', 'worst_out_ms'])
-        for key in fields + ['worst_' + name + '_ms' for name in OUTSIDE]:
+        for key in fields + ['worst_' + name + '_ms' for name in OUTSIDE + INSIDE]:
             if all(key in c[name][scene] for c in cycles for name in pair):
                 values = [median(c[name][scene][key] for c in cycles) for name in pair]
                 print(f'{key:12} {values[0]:10.4f} {values[1]:10.4f}')

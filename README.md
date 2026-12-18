@@ -2,20 +2,21 @@
 
 Minecraft 1.21.1 客户端 · Java 21 · NeoForge 21.1.x · OpenGL 4.6 · Haikalat Core 0.29.2
 
-Host 定义世界渲染流程。独立的 `host-renderer` 负责区段、地形、天空、天气、标准对象和合成。游戏数据、模组事件和第三方绘制集中在 `host-neoforge`。Core 提供渲染图、命令、分配器与 GPU 同步。
+Host 在客户端渲染线程调度清屏、世界、双手、后处理、界面到换帧。独立的 `host-renderer` 定义顺序和绘制策略。`host-neoforge` 分开收集游戏数据、执行外部绘制与派发事件。Core 提供渲染图、命令、分配器与 GPU 同步。
 
-[架构与边界](docs/architecture.md) · [世界流程图](docs/world-passes.md) · [延迟提交与 GPU 绘制](docs/streaming.md) · [迁移清单](docs/migration.md) · [性能](docs/performance.md) · [画面验证](docs/verification.md) · [可选 ASM](docs/asm-adapter.md)
+[架构与边界](docs/architecture.md) · [整帧流程图](docs/client-frame.md) · [世界流程图](docs/world-passes.md) · [延迟提交与 GPU 绘制](docs/streaming.md) · [迁移清单](docs/migration.md) · [性能](docs/performance.md) · [画面验证](docs/verification.md) · [可选 ASM](docs/asm-adapter.md)
 
 ## 启动
 
 1. 建议先用独立实例。编译版本为 NeoForge 21.1.215，实机使用 21.1.267。其他版本要通过入口指纹检查才能接管。
 2. 从 `build/libs/` 或发行包的 `mods/` 取 `haikalathost-1.0-alpha-mc1.21.1-neoforge.jar`，放到客户端 `mods/`。移除同实例的旧版 Host。主包已含 renderer 和 Core。请勿把 `vendor/`、测试夹具或单独的 renderer JAR 放进游戏。
-3. 在启动器的 JVM 参数中加入 `-Dhaikalathost.optimized=true`，重启后进入世界。日志中的 `HaikalatHost owns renderLevel` 表示已接管。去掉参数并重启即可恢复原版渲染入口。
+3. 在启动器的 JVM 参数中加入 `-Dhaikalathost.optimized=true`，重启后进入世界。日志中的 `HaikalatHost owns the client frame` 表示整帧接管，`HaikalatHost owns renderLevel` 表示世界接管。去掉参数并重启即可恢复原版渲染入口。
 
 默认关闭接管。与 Sodium 同装时，Host 让 Sodium 继续绘制。关键入口被改写或缺少所需 GL 能力时也会跳过接管。当前只支持单个活动世界视图，递归视图会被跳过。请先查看[扩展与限制](docs/architecture.md#扩展与限制)。
 
 | 可选 JVM 参数 | 作用 |
 | --- | --- |
+| `-Dhaikalathost.fullFrame=false` | 保留原版整帧调度，单独使用 Host 世界渲染 |
 | `-Dhaikalathost.diagnostics=true` | 在世界释放时输出阶段与区段统计 |
 | `-Dhaikalathost.coverage=true` | 分类型统计 Host 与外部对象绘制次数 |
 | `-Dhaikalathost.terrainStats=true` | 采集地形存储、提交、交权和围栏计数 |

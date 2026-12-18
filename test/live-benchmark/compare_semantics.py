@@ -53,7 +53,8 @@ def check_reference(baseline, candidate):
         state = {k: manifest.get(k) for k in ('minecraft', 'neoforge', 'compile_mc_sha256', 'world_sha256',
                                               'options', 'fixture', 'hidden', 'resort', 'shared_vbo', 'camera_step',
                                               'step_distance', 'yaw', 'pitch', 'tripwire', 'relink', 'post_boundary',
-                                              'rejected_close', 'competing_hook', 'switch_graphics', 'quiet_frame')}
+                                              'rejected_close', 'competing_hook', 'switch_graphics', 'quiet_frame',
+                                              'verify_frame', 'competing_frame', 'wrapped_frame')}
         # Independent probe builds have different ZIP timestamps. Compare the actual
         # installed bytecode and configuration, not just the requested command line.
         verify_installed(case, manifest, run)
@@ -419,8 +420,35 @@ def check_quiet(baseline, candidate, expected):
     print('All four unobserved color and depth attachments match the reference')
 
 
+FRAME_CASES = ('play', 'items', 'swap_items', 'crossbow', 'panorama', 'cancel_hand', 'cancel_layer', 'cancel_hud', 'hide_after_level',
+               'post_effect', 'screen', 'overlay', 'skip')
+
+
+def check_frame(baseline, candidate, owner):
+    for case, expected in ((baseline, 'native'), (candidate, owner)):
+        actual = (case / 'frame-owner.txt').read_text(encoding='utf8').strip()
+        if actual != expected:
+            raise ValueError(f'Expected {expected} frame owner in {case}, observed {actual}')
+    rows = (baseline / 'frame-order.txt').read_text(encoding='utf8').splitlines()
+    if (tuple(row.split(' ', 1)[0].lower() for row in rows) != FRAME_CASES
+            or (candidate / 'frame-order.txt').read_text(encoding='utf8').splitlines() != rows):
+        raise ValueError('Incomplete or mismatched frame event order')
+    # Both back buffers are written by the same verified probe and Java PNG encoder.
+    images = {}
+    for name in FRAME_CASES:
+        filename = f'frame-{name}.png'
+        image = (baseline / filename).read_bytes()
+        if not image.startswith(b'\x89PNG\r\n\x1a\n') or image != (candidate / filename).read_bytes():
+            raise ValueError(f'Back buffer differs in {name}')
+        images[name] = hashlib.sha256(image).digest()
+    if (any(images['play'] == images[name] for name in ('items', 'cancel_hand', 'cancel_hud', 'post_effect'))
+            or images['items'] == images['swap_items'] or images['screen'] == images['overlay']):
+        raise ValueError('Missing visible item, hand, HUD, effect or screen coverage')
+    print(f'{len(rows)} frame event sequences and back buffers match, candidate owner={owner}')
+
+
 def check_world_stages(baseline, candidate, fallback=False):
-    # 1 = world active, 2 = world terrain call. AFTER_LEVEL belongs to GameRenderer.
+    # 1 = world active, 2 = world terrain call. AFTER_LEVEL follows the completed world view.
     expected = (1, 3, 3, 3, 1, 1, 3, 3, 1, 1, 0)
     stock = (0,) * len(expected)
     for case, masks in ((baseline, stock), (candidate, stock if fallback else expected)):
@@ -750,6 +778,7 @@ def main():
     parser.add_argument('--post-external', action='append', default=[])
     parser.add_argument('--terrain-mode', choices=['direct', 'mdi', 'mdi-cull', 'external'])
     parser.add_argument('--world-renderer', action='store_true', help='Require an owned world and all five terrain stages at each checkpoint')
+    parser.add_argument('--client-frame', choices=('host', 'native'), help='Check the frame owner, callbacks and exact back buffers')
     parser.add_argument('--edits', choices=['updates','partial'], help='Check visible terrain replacements')
     parser.add_argument('--packed', action='store_true', help='Require real compact uploads in every world')
     parser.add_argument('--object-rgb', type=int, choices=[0,1],
@@ -777,6 +806,10 @@ def main():
     if args.exact_all and args.object_rgb:
         parser.error('--exact-all does not allow a nonzero RGB tolerance')
     require_stock_inputs = args.require_reference and check_reference(args.baseline, args.candidate)
+    if args.client_frame:
+        if not (args.require_reference and args.exact_all):
+            parser.error('--client-frame requires --require-reference --exact-all')
+        check_frame(args.baseline, args.candidate, args.client_frame)
     compare(args.baseline, args.candidate, READBACKS if args.exact_all else args.exact,
             args.fewer_solid_vertices or args.ordered_faces,
             require_stock_inputs=require_stock_inputs, object_rgb=args.object_rgb)

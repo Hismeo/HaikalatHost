@@ -54,14 +54,17 @@ $gpu = @('--variant',"gpu=$hostJar",
   '--variant-property','gpu:experimental.gpuModels=true')
 $gpuChecks = @('--fewer-solid-vertices','--double-buffer','--gpu-faces')
 python -B $run @common --out run/check --variant vanilla --variant "direct=$hostJar" @gpu `
-  --graphics FABULOUS --resort --tripwire --camera-step --post-boundary
+  --graphics FABULOUS --resort --tripwire --camera-step --post-boundary --verify-frame
 if ($LASTEXITCODE) { throw 'Client regression failed' }
-python -B $compare run/check/01-vanilla run/check/01-direct @exact --resort --tripwire --post-boundary
+python -B $compare run/check/01-vanilla run/check/01-direct @exact --resort --tripwire --post-boundary --client-frame host
 if ($LASTEXITCODE) { throw 'Direct regression failed' }
-python -B $compare run/check/01-vanilla run/check/01-gpu @exact @gpuChecks --resort --tripwire --post-boundary
+python -B $compare run/check/01-vanilla run/check/01-gpu @exact @gpuChecks --resort --tripwire --post-boundary --client-frame host
 if ($LASTEXITCODE) { throw 'GPU regression failed' }
 ```
 
+- `--verify-frame` 在世界检查点后开启整帧探针，核对渲染线程、回调顺序和换帧前的 RGB。使用默认存档场景，固定观察点和非零暗角亮度。测试中的取消、改绑目标、切换界面和后处理只影响私有副本。
+- `--client-frame host` 要求加载页和游戏中的调用栈包含 Host 整帧调度，13 组事件与最终画面和独立参考一致。包括在主手事件中更换双手物品、蓄力弩和全景模式。
+- 加 `--variant-property direct:fullFrame=false` 并用 `--client-frame native` 检查单独接管世界。另起一组使用 `--competing-frame` 或 `--wrapped-frame`，分别检查普通注入和晚生效的 MixinExtras 方法包装能否触发让权。探针同时核对外部钩子的执行次数。后者从 NeoForge 构建提取内嵌的 MixinExtras 供编译使用。
 - `--drained` 要求换世界和关闭时均有地形围栏完成记录。`--double-buffer` 还检查两个动态槽确实有过写入且围栏全部收回。
 - `--fewer-solid-vertices` 要求 Solid 向 GPU 提交的顶点数确实减少。`--gpu-faces` 同时检查过滤与复用计数。带计算节点计数的版本还需满足计算节点数不超过间接绘制节点数，每帧间接地形绘制节点不超过五个。`--gpu-models` 检查有实际模型的场景中几何上传、实例、绘制组和字节数。
 - `--resort` 要求移动导致水面索引更新。`--tripwire` 比较空层和非空层。`--post-boundary` 同时核对事件内和事件外的后处理。`--camera-step` 在启动器里驱动视点变化。对比器旧的同名选项只适用于 remake。
@@ -191,6 +194,8 @@ python -B $compare run/owner/01-sodium run/owner/01-host --require-reference --r
 
 每个客户端的原始 `frames.csv` 把游戏渲染外的时间分成六段，按纳秒记录。六项加 `render_wall_ns` 必须等于 `interval_ns`。`level_wall_ns` 已包含在游戏渲染里。GPU 时间戳独立计时，可能与 CPU 的交换等待重叠。
 
+整帧探针同时记录 `before_level_ns + level_wall_ns + after_level_ns = render_wall_ns`。世界区间从着色器时间与光照设置开始，包含采集和提交，到 `AFTER_LEVEL` 前结束。新入口计时直接注入 Host，旧入口仍测世界调用的两端。驱动等待可能跨区间移动，比较时同时看整帧分位数。导出表的 `frame_owner` 和 `owner` 分别标识整帧调度和世界绘制。
+
 | 字段 | 计时范围 |
 | --- | --- |
 | `before_render_ns` | 上次换帧采样到 RenderFrameEvent.Pre，包含探针收尾、任务和 tick |
@@ -242,6 +247,24 @@ python -B -m unittest discover -s test/live-benchmark -p "test_*.py"
 ```
 
 `--matched-orders 1` 在相同显示条件下收齐一次正序及一次逆序后提前结束，`--repeats` 是上限。两轮用于发现趋势，正式比较应增加重复次数，检查波动并保留原始数据。隐藏窗口的结果只代表对应的运行条件。其他参数见 `python -B $run --help`。
+
+### 隔离整帧调度的成本
+
+两个进程使用同一主包和同一组世界选项，只切换 `fullFrame`。保留 `frame.owner`、世界阶段计数、区段分段计时和每帧 GPU 时间。查阅正反两轮的原始结果时，先核对两边的图形负载和硬件频率。
+
+```powershell
+python -B $run --world $world --out run/client-frame --compact --hidden --no-vram --allow-unfocused --require-gl46 `
+  --variant "base=$hostJar" --variant "full=$hostJar" --variant-property base:fullFrame=false `
+  --host-property optimized=true --host-property experimental.deferredWorld=true `
+  --host-property experimental.doubleBuffer=true --host-property experimental.gpuFaces=true `
+  --host-property experimental.gpuModels=true --graphics FANCY --width 1280 --height 720 --distance 16 `
+  --traverse --travel-steps 24 --travel-legs 2 --travel-interval-ticks 6 --travel-step-blocks 16 `
+  --travel-altitude 190 --yaw -90 --warmup 30 --warmup-frames 2000 --seconds 10 --timeout 360 `
+  --section-timing --repeats 2 --matched-orders 1
+if ($LASTEXITCODE) { throw 'Frame measurement failed' }
+python -B test/live-benchmark/compare_frames.py run/client-frame base full --breakdown
+python -B test/live-benchmark/export_results.py run/client-frame --out run/client-frame-report --require-owners
+```
 
 ### 保存配对证据
 
