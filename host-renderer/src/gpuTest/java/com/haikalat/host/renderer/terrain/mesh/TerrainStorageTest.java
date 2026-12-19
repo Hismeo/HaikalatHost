@@ -86,6 +86,7 @@ public final class TerrainStorageTest {
             verifySparse(arena,stats,output,origins);
             arena.retire(b);
             arena.retire(c);
+            verifyBoundary(arena,stats,output,origins);
         } finally {
             glDisable(GL_RASTERIZER_DISCARD);
             glBindBufferBase(GL_SHADER_STORAGE_BUFFER,1,0);
@@ -127,6 +128,65 @@ public final class TerrainStorageTest {
         verify(output,origins,s,solid,raw);
         verify(output,origins,s,cut,raw(13,cut));
         arena.retire(s);
+    }
+
+    private static SectionMesh split(SectionMesh stable,SectionMesh edge) {
+        return new SectionMesh(edge.layers(),edge.connectivity(),edge.local(),edge.global(),
+                edge.bytes()+(stable==null ? 0 : stable.bytes()),edge.compactMask(),null,null,
+                new SectionMesh.Partition(stable,new int[]{0,1}));
+    }
+
+    private static void verifyBoundary(TerrainArena arena,Counters stats,int output,int origins) {
+        var initial=arena.upload(split(mesh(1),mesh(9)),null,-20,0,0);
+        arena.flush();
+        long before=stats.vertexUploads;
+        var stable=initial.secondary(0);
+        var edge=mesh(13);
+        var replacement=arena.upload(split(null,edge),initial,-20,0,0);
+        arena.flush();
+        if (initial.secondary(0)!=replacement.secondary(0) || stats.vertexUploads-before!=edge.bytes())
+            throw new AssertionError("Re-uploaded a resident interior");
+        arena.retire(initial);
+        arena.collect();
+        glFinish();
+        arena.collect();
+        for (int i=0;i<Layer.COUNT;i++) {
+            if (i==Layer.TRANSLUCENT.ordinal()) {
+                if (replacement.secondary(i)!=null || replacement.totalIndices(i)!=24)
+                    throw new AssertionError("Water was split into independent draws");
+                verifySorted(output,origins,replacement,new int[]{13,13,1,1},new int[]{1,0,1,0});
+                if (!arena.sort(replacement,50,0,0)) throw new AssertionError("Stale water order");
+                verifySorted(output,origins,replacement,new int[]{1,1,13,13},new int[]{0,1,0,1});
+            } else {
+                verify(output,origins,stable,i,raw(1,i));
+                verify(output,origins,replacement,i,raw(13,i));
+            }
+        }
+        before=stats.vertexUploads;
+        var empty=arena.upload(split(null,SectionMesh.EMPTY),replacement,0,0,0);
+        arena.flush();
+        if (empty.primary(0)!=stable || empty.secondary(0)!=null || stats.vertexUploads!=before)
+            throw new AssertionError("An empty border must preserve the interior without uploading vertices");
+        arena.retire(replacement);
+        arena.retire(empty);
+        arena.collect();
+        glFinish();
+        arena.collect();
+        if (arena.storage().vertexLive()!=0) throw new AssertionError("Interior allocation leak");
+    }
+
+    private static void verifySorted(int output,int origins,TerrainArena.Slice s,int[] offsets,int[] quads) {
+        int i=Layer.TRANSLUCENT.ordinal();
+        glBindBufferBase(GL_SHADER_STORAGE_BUFFER,1,s.page(i).positionBuffer().id());
+        glBindVertexArray(s.page(i).array(i,origins,null));
+        int[] actual=new int[28];
+        for (int q=0;q<offsets.length;q++) {
+            glDrawElementsBaseVertex(GL_POINTS,6,GL_UNSIGNED_INT,(s.first(i)+6L*q)*4,s.base[i]);
+            glMemoryBarrier(GL_BUFFER_UPDATE_BARRIER_BIT|GL_SHADER_STORAGE_BARRIER_BIT);
+            glGetNamedBufferSubData(output,0,actual);
+            if (!Arrays.equals(actual,0,28,raw(offsets[q],i),quads[q]*28,quads[q]*28+28))
+                throw new AssertionError("Merged water index mismatch at quad "+q);
+        }
     }
 
     private static void verify(int output,int origins,TerrainArena.Slice slice,int layer,int[] expected) {

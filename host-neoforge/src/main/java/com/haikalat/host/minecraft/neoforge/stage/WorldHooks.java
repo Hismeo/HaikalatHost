@@ -145,8 +145,8 @@ public final class WorldHooks implements StageHooks {
     }
 
     private void layerState(Stage stage, boolean observed) {
-        RenderSystem.setShaderTexture(0,frame.blockAtlas());
-        if (observed) RenderSystem.setShaderTexture(2,frame.lightmap());
+        RenderSystem.setShaderTexture(0,targets.texture(frame.blockAtlas()));
+        if (observed) RenderSystem.setShaderTexture(2,targets.texture(frame.lightmap()));
         RenderSystem.enableDepthTest();
         RenderSystem.depthFunc(org.lwjgl.opengl.GL11.GL_LEQUAL);
         RenderSystem.setShader(switch (stage) {
@@ -208,4 +208,16 @@ public final class WorldHooks implements StageHooks {
     @Override public void particleTarget(boolean enable) { targets.bind(enable?Slot.PARTICLES:Slot.MAIN); }
     @Override public boolean consumeOutlineRequest() { return ((HostLevel)renderer).host$consumeOutline(); }
     @Override public void endView() { state.finish(); }
+
+    public void release() {
+        camera = null;
+        light = null;
+        pose = null;
+        frustum = null;
+        view = projection = null;
+        frame = null;
+        sky = null;
+        color = null;
+        skyRange = null;
+    }
 }

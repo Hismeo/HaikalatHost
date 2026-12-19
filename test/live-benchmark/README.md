@@ -64,6 +64,7 @@ if ($LASTEXITCODE) { throw 'GPU regression failed' }
 
 - `--verify-frame` 在世界检查点后开启整帧探针，核对渲染线程、回调顺序和换帧前的 RGB。使用默认存档场景，固定观察点和非零暗角亮度。测试中的取消、改绑目标、切换界面和后处理只影响私有副本。
 - `--client-frame host` 要求加载页和游戏中的调用栈包含 Host 整帧调度，13 组事件与最终画面和独立参考一致。包括在主手事件中更换双手物品、蓄力弩和全景模式。
+- 含 `ClientWindow` 的整帧构建通过 Host 换帧点计时。加 `--native-window-probe` 可刻意改写原生入口，验证换帧让权。整帧仍归 Host，继续用 `--client-frame host`。无附加模组时，含 `LightmapSampler` 的整帧构建还必须实际上传过一张 CPU 光照贴图。
 - 加 `--variant-property direct:fullFrame=false` 并用 `--client-frame native` 检查单独接管世界。另起一组使用 `--competing-frame` 或 `--wrapped-frame`，分别检查普通注入和晚生效的 MixinExtras 方法包装能否触发让权。探针同时核对外部钩子的执行次数。后者从 NeoForge 构建提取内嵌的 MixinExtras 供编译使用。
 - `--drained` 要求换世界和关闭时均有地形围栏完成记录。`--double-buffer` 还检查两个动态槽确实有过写入且围栏全部收回。
 - `--fewer-solid-vertices` 要求 Solid 向 GPU 提交的顶点数确实减少。`--gpu-faces` 同时检查过滤与复用计数。带计算节点计数的版本还需满足计算节点数不超过间接绘制节点数，每帧间接地形绘制节点不超过五个。`--gpu-models` 检查有实际模型的场景中几何上传、实例、绘制组和字节数。
@@ -212,6 +213,21 @@ python -B $compare run/owner/01-sodium run/owner/01-host --require-reference --r
 - 每个性能阶段在计时前后各采集一次 Host 的回调、交权和图提交计数。导出时 `--require-owners` 核对实际接管证据。当前 Host 同时需要启动日志和阶段增量，`work.csv` 中每个测量帧应有十个阶段回调。旧版按世界启动日志识别，Sodium 要有正数可见区段。
 - `--section-timing` 还在出发和每程终点读取 JVM 对 `Host-mesh-*` 构建线程的分配与 CPU 计数。`export_results.py` 在 `workers.csv` 输出同一批线程的单程增量，包含终点停稳期间的任务。缺少计数器或线程池改变时留空。这里统计堆分配量，不能推算驻留内存。
 - `terrain-storage.csv` 与 `terrain-leg-storage.csv` 按时间和单程记录地形容量、有效字节、上传、提交与交权。`reported_ready` 仅是渲染器的报告值，仍要独立核对可见区段、在途任务和装卸计数。
+
+### 查一次移动中的慢帧
+
+对同一次 `--traverse` 启动的输出使用[离线工具](diagnostics/frame.py)。它不启动游戏。把目录换成包含 `frames.csv`、`result.properties` 和 `route-steps.csv` 的那一组。
+
+```powershell
+python -B test/live-benchmark/diagnostics/frame.py run/route/01-host
+python -B test/live-benchmark/diagnostics/frame.py run/route/01-host --frame 743
+```
+
+默认选最长帧，帧号从 0 开始。单帧要有完整的世界内外和换帧分项。若有 `section-trace.csv`，工具会列出该帧两侧最近的区段快照。
+
+- 有 `profile.jfr` 时用 JDK 21 读取渲染线程的执行样本、原生栈和 GC 暂停。样本数不能直接换算为耗时。
+- 有 `gl.sqlite` 或指定 `--sqlite 文件` 时读取 Nsight Systems 的 OpenGL 导出。按同线程换帧序列对齐。若起点与进程时间相差超过 20 毫秒，或换帧偏差的 P99 或所选帧偏差超过 250 微秒，工具会停止归因。分析器开销、GPU 工作和安全点可能互相重叠。
+- 只使用同一进程的录制。缺少录制时仅能确认逐帧分项。诊断轮和计分轮分开运行。
 
 ### 复现本轮往返
 

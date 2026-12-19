@@ -10,16 +10,18 @@ import com.haikalat.host.renderer.terrain.section.Section;
 import com.haikalat.host.renderer.terrain.section.SectionStore;
 import it.unimi.dsi.fastutil.objects.ObjectArrayList;
 import org.joml.Matrix4f;
+import java.util.Arrays;
 import java.util.BitSet;
 import java.util.Comparator;
-import java.util.function.Consumer;
 import java.util.function.LongConsumer;
 
 /** One ordered traversal for all consumers. Mesh publication updates one row of the layer index. */
-public final class VisibleSections {
-    private byte[] horizontal = new byte[0];
-    private int width;
-    private final ObjectArrayList<Section> reachable = new ObjectArrayList<>();
+public final class VisibleSections implements SectionStore.Traversal {
+    private final TraversalBounds bounds = new TraversalBounds();
+    // Each stored section enters the queue at most once. Retain its prefix in place,
+    // overwrite the old suffix during traversal and clear only what actually fell out.
+    private Section[] reachable = new Section[0];
+    private int reached;
     private final ObjectArrayList<Section> firstDraw = new ObjectArrayList<>();
     private final ObjectArrayList<Section> visible = new ObjectArrayList<>();
     private final BitSet[] layers = new BitSet[Layer.COUNT];
@@ -27,7 +29,6 @@ public final class VisibleSections {
     private final BitSet dirty = new BitSet();
     private final LayerChanges[] revisions = new LayerChanges[Layer.COUNT];
     private final Matrix4f view = new Matrix4f(), projection = new Matrix4f();
-    private final Consumer<Section> publication = this::published;
     private final Counters counts;
     private final SightLines lines = new SightLines();
     private final Frustum.Window window = new Frustum.Window();
@@ -35,8 +36,9 @@ public final class VisibleSections {
     private int[] edge = new int[512];
     private int edgeCount, changedLayers;
     private int changedFrom = Integer.MAX_VALUE;
+    private int pendingFrom = Integer.MAX_VALUE, pendingLayers;
     private boolean anchored;
-    private int epoch, changes = -1, radius, cx, cy, cz;
+    private int epoch, frustumStamp, changes = -1, radius, cx, cy, cz;
     private double x, y, z;
     private boolean smart;
 
@@ -59,56 +61,86 @@ public final class VisibleSections {
         changedFrom = Integer.MAX_VALUE;
         return from;
     }
-    public void invalidated(Section section) {
-        if (section.row >= 0) dirty.set(section.row);
+    public void dirtyChanged(Section section) {
+        if (section.row >= 0) dirty.set(section.row,section.dirty);
     }
     public BitSet layer(Layer layer) { return layers[layer.ordinal()]; }
     public LayerChanges changes(Layer layer) { return revisions[layer.ordinal()]; }
     public void invalidate() { changes = -1; }
     public boolean current(SectionStore store) {
-        return changes == store.changes() && !store.pendingArrivals();
+        return pendingFrom == Integer.MAX_VALUE && changes == store.changes() && !store.pendingArrivals();
     }
 
-    public boolean update(SectionStore store, FrameInput f, Frustum frustum) {
-        boolean recompute = changes != store.changes() || cx != f.sectionX() || cy != f.sectionY()
-                || cz != f.sectionZ() || radius != f.radius() || smart != f.smartCulling()
-                || smart && !lines.sameRegion(f);
-        int retained = 0;
+    /** Prepare only reachability and frustum bits. Sky callbacks still see the published rows.
+     * Keep the earliest changed prefix across camera edits, new meshes and interrupted views. */
+    public void prepare(SectionStore store, FrameInput f, Frustum frustum) {
         boolean sameView = x == f.x() && y == f.y() && z == f.z()
                 && view.equals(f.view()) && projection.equals(f.projection());
+        boolean moved = cx != f.sectionX() || cy != f.sectionY()
+                || cz != f.sectionZ() || radius != f.radius() || smart != f.smartCulling()
+                || smart && !lines.sameRegion(f);
+        boolean reveal = !moved && !sameView && !bounds.covers(f,frustum);
+        if (!moved && !reveal && changes != -1 && changes != store.changes() && store.restartDepth(changes) == Integer.MAX_VALUE) {
+            // The store advanced, but no reachable exit or column changed. Retain all rows.
+            counts.retainedRows += reached;
+            store.traversed(cy, this);
+            changes = store.changes();
+        }
+        boolean recompute = moved || reveal || changes != store.changes();
+        int retained = 0;
+        if (!sameView || frustumStamp == 0) frustumStamp = store.nextFrustumStamp();
         if (recompute) {
             // Smart culling from an existing eye cell follows only monotone paths.
             // Any change to sample positions, root, or traversal mode requires a fresh flood.
-            int restart = changes != -1 && smart && f.smartCulling() && lines.at(f)
+            int restart = !reveal && changes != -1 && smart && f.smartCulling() && lines.at(f)
                     ? store.restartDepth(changes) : 0;
             cx = f.sectionX(); cy = f.sectionY(); cz = f.sectionZ();
             smart = f.smartCulling();
-            if (radius != f.radius()) resize(f.radius());
-            retained = traverse(store,f,restart);
-            store.traversed(cy,publication);
+            radius = f.radius();
+            Section eye = store.find(cx,cy,cz);
+            // On a turn that reveals a skipped region, restore the full circle once.
+            // Only narrow it again on a new camera region, never as the user turns.
+            if (moved || reveal || eye == null) bounds.reset(f,frustum,moved && smart && eye != null);
+            retained = traverse(store,f,restart,frustum,sameView,eye);
+            store.traversed(cy, this);
             changes = store.changes();
             counts.traversals++;
-        } else if (sameView) {
-            return false;
-        }
+        } else if (sameView) return;
         x=f.x(); y=f.y(); z=f.z();
         view.set(f.view()); projection.set(f.projection());
         int unchanged = sameView ? retained : 0;
-        if (!select(frustum, recompute, unchanged)) return false;
+        if (recompute || select(frustum)) {
+            pendingFrom = Math.min(pendingFrom, unchanged);
+            pendingLayers |= changedLayers;
+        }
+    }
+
+    public boolean update(SectionStore store, FrameInput f, Frustum frustum) {
+        prepare(store, f, frustum);
+        int unchanged = pendingFrom;
+        if (unchanged == Integer.MAX_VALUE) return false;
+        int affectedLayers = pendingLayers;
+        pendingFrom = Integer.MAX_VALUE;
+        pendingLayers = 0;
 
         // The retained traversal prefix has identical identities and selection bits. Its last
         // selected cell tells us exactly where its rows end, without recounting any earlier bit.
         int last = selected.previousSetBit(unchanged-1);
-        int kept = last < 0 ? 0 : reachable.get(last).row + 1;
+        int kept = last < 0 ? 0 : reachable[last].row + 1;
         int old = visible.size();
         int bit = selected.nextSetBit(unchanged);
-        while (bit >= 0 && kept < old && visible.get(kept) == reachable.get(bit)) {
+        while (bit >= 0 && kept < old && visible.get(kept) == reachable[bit]) {
             kept++;
             bit = selected.nextSetBit(bit+1);
         }
         if (bit < 0 && kept == old) return false;
         changedFrom = Math.min(changedFrom, kept);
-        for (int i = kept; i < old; i++) visible.get(i).row = -1;
+        // A step can reorder thousands of rows without changing their membership. Only
+        // invalidate departing cells. Survivors receive their new index directly below.
+        for (int i = kept; i < old; i++) {
+            var previous = visible.get(i);
+            if (previous.visit != epoch || !previous.inFrustum) previous.select(-1);
+        }
         visible.size(kept);
         localEntities.clear(kept,old);
         rendered.clear(kept,old);
@@ -119,51 +151,48 @@ public final class VisibleSections {
             layers[i].clear(kept,old);
         }
         for (; bit >= 0; bit = selected.nextSetBit(bit+1)) {
-            Section section = reachable.get(bit);
-            section.row = visible.size();
+            Section section = reachable[bit];
+            section.select(visible.size());
             visible.add(section);
             if (section.dirty) dirty.set(section.row);
             if (section.mesh != null || section.local.length != 0) index(section,false);
         }
         for (int i = 0; i < layers.length; i++) {
             if (layers[i].length() > kept || (affected & 1 << i) != 0)
-                revisions[i].reordered((changedLayers & 1 << i) != 0);
+                revisions[i].reordered((affectedLayers & 1 << i) != 0);
         }
         counts.visibleUpdates++;
         return true;
     }
 
-    private boolean select(Frustum frustum, boolean recompute, int retained) {
-        if (recompute) {
-            // Moving or newly built cells have invalidated the traversal. Only prepare the
-            // incremental window once the order survives beyond a single frame.
-            anchored = false;
-            changedLayers = -1;
-            if (retained < selected.length()) selected.clear(retained,selected.length());
-            for (int i = retained; i < reachable.size(); i++) {
-                var s = reachable.get(i);
-                if (frustum.section(s.x,s.y,s.z)) selected.set(i);
-            }
-            return true;
+    private void test(Frustum frustum, Section s, int index) {
+        // A resumed traversal can revisit the same cells under an unchanged projection.
+        if (s.frustumStamp != frustumStamp) {
+            s.inFrustum = frustum.section(s.x,s.y,s.z);
+            s.frustumStamp = frustumStamp;
         }
+        if (s.inFrustum) selected.set(index);
+    }
+
+    private boolean select(Frustum frustum) {
         boolean changed = false;
         changedLayers = 0;
         if (!anchored || !window.covers(frustum)) {
             anchored = true;
             window.anchor(frustum);
             edgeCount = 0;
-            for (int i = 0; i < reachable.size(); i++) {
-                var s = reachable.get(i);
+            for (int i = 0; i < reached; i++) {
+                var s = reachable[i];
                 changed |= selectOne(frustum, i, s);
                 if (window.nearEdge(s.x,s.y,s.z)) {
-                    if (edgeCount == edge.length) edge = java.util.Arrays.copyOf(edge, edge.length * 2);
+                    if (edgeCount == edge.length) edge = Arrays.copyOf(edge, edge.length * 2);
                     edge[edgeCount++] = i;
                 }
             }
         } else {
             for (int j = 0; j < edgeCount; j++) {
                 int i = edge[j];
-                changed |= selectOne(frustum, i, reachable.get(i));
+                changed |= selectOne(frustum, i, reachable[i]);
             }
         }
         return changed;
@@ -171,21 +200,23 @@ public final class VisibleSections {
 
     private boolean selectOne(Frustum frustum, int row, Section s) {
         boolean inside = frustum.section(s.x, s.y, s.z);
-        if (inside == selected.get(row)) return false;
+        s.frustumStamp = frustumStamp;
+        if (inside == s.inFrustum) return false;
+        s.inFrustum = inside;
         selected.set(row, inside);
         if (s.mesh != null) {
             for (int layer = 0; layer < layers.length; layer++) {
-                if (s.mesh.count[layer] != 0) changedLayers |= 1 << layer;
+                if (s.mesh.present(layer)) changedLayers |= 1 << layer;
             }
         }
         return true;
     }
 
     private int firstAtDepth(int depth) {
-        int lo = 0, hi = reachable.size();
+        int lo = 0, hi = reached;
         while (lo < hi) {
             int mid = (lo+hi) >>> 1;
-            Section s = reachable.get(mid);
+            Section s = reachable[mid];
             int d = Math.abs(s.x-cx)+Math.abs(s.y-cy)+Math.abs(s.z-cz);
             if (d < depth) lo = mid+1;
             else hi = mid;
@@ -195,20 +226,19 @@ public final class VisibleSections {
 
     /** A changed exit at depth D cannot affect entrances at depth D or earlier.
      * Replay that frontier, preserving its exact order, then discover all later rows anew. */
-    private int traverse(SectionStore store, FrameInput f, int restart) {
+    private int traverse(SectionStore store, FrameInput f, int restart, Frustum frustum, boolean sameView, Section eye) {
         int start = 0, retained = 0;
-        Section eye = store.find(cx,cy,cz);
-        boolean resume = restart > 0 && eye != null && !reachable.isEmpty() && reachable.get(0) == eye;
+        boolean resume = restart > 0 && eye != null && reached > 0 && reachable[0] == eye;
         int stamp = epoch;
         if (resume) {
             start = firstAtDepth(restart);
-            retained = start == reachable.size() ? start : firstAtDepth(restart+1);
+            retained = start == reached ? start : firstAtDepth(restart+1);
         }
-        if (resume && retained > reachable.size()/2) {
+        if (resume && retained > reached/2) {
             // Same camera, root, depth ordering and sample locations. Clear the shorter
             // suffix in both visit tables, including cells removed from the column store.
-            for (int i = retained; i < reachable.size(); i++) {
-                Section s = reachable.get(i);
+            for (int i = retained; i < reached; i++) {
+                Section s = reachable[i];
                 s.visit = stamp-1;
                 lines.forget(s);
             }
@@ -216,12 +246,16 @@ public final class VisibleSections {
             if (smart) lines.begin(f);
             stamp = ++epoch;
             for (int i = 0; i < retained; i++) {
-                Section s = reachable.get(i);
+                Section s = reachable[i];
                 s.visit = stamp;
                 lines.visit(s);
             }
         }
-        reachable.size(retained);
+        int previous = reached;
+        if (store.size() > reachable.length) {
+            reachable = Arrays.copyOf(reachable, Math.max(store.size(), reachable.length + (reachable.length >> 1)));
+        }
+        reached = retained;
         if (resume) {
             counts.resumedTraversals++;
             counts.retainedRows += start;
@@ -231,7 +265,7 @@ public final class VisibleSections {
             int y = Math.clamp(cy, f.minSection(), f.maxSection()-1);
             for (int z = cz-radius; z <= cz+radius; z++) {
                 for (int x = cx-radius; x <= cx+radius; x++) {
-                    if (!within(x-cx,z-cz,radius)) continue;
+                    if (!bounds.within(x-cx,z-cz)) continue;
                     Section s = store.find(x,y,z);
                     if (s != null) {
                         int entry = cy < y ? Face.DOWN.bit : cy > y ? Face.UP.bit : 63;
@@ -242,16 +276,24 @@ public final class VisibleSections {
                     }
                 }
             }
-            reachable.sort(Comparator.comparingDouble(s -> s.distance(f.x(),f.y(),f.z())));
+            Arrays.sort(reachable, 0, reached, Comparator.comparingDouble(s -> s.distance(f.x(),f.y(),f.z())));
         }
-        expand(store,eye,stamp,start);
-        counts.expandedRows += reachable.size()-start;
+        anchored = false;
+        changedLayers = -1;
+        int unchanged = sameView ? retained : 0;
+        if (unchanged < selected.length()) selected.clear(unchanged,selected.length());
+        // A new projection invalidates even the BFS prefix. Only expand the suffix.
+        for (int i=unchanged; i<start; i++) test(frustum,reachable[i],i);
+        expand(eye,stamp,start,frustum,unchanged);
+        if (previous > reached) Arrays.fill(reachable, reached, previous, null);
+        counts.expandedRows += reached - start;
         return retained;
     }
 
-    private void expand(SectionStore store, Section eye, int stamp, int start) {
-        for (int i=start; i<reachable.size(); i++) {
-            Section from = reachable.get(i);
+    private void expand(Section eye, int stamp, int start, Frustum frustum, int unchanged) {
+        for (int i=start; i<reached; i++) {
+            Section from = reachable[i];
+            if (i>=unchanged) test(frustum,from,i);
             // Monotone paths cannot turn back behind the viewer. Every possible source of a cell
             // is one BFS depth earlier, so coalesce entrances before expanding that cell once.
             int available = !smart || from==eye ? 63 : open(from.connectivity, from.entrances) & ~from.blockedDirections;
@@ -263,14 +305,14 @@ public final class VisibleSections {
             int x=from.x, y=from.y, z=from.z, blocked=from.blockedDirections;
             // Preserve discovery order. A root outside the world uses the full height.
             if ((available & Face.DOWN.bit)!=0 && (eye==null || y>cy-radius))
-                enter(store.find(x,y-1,z),stamp,Face.UP.bit,blocked);
+                enter(from.adjacent(Face.DOWN),stamp,Face.UP.bit,blocked);
             if ((available & Face.UP.bit)!=0 && (eye==null || y<cy+radius))
-                enter(store.find(x,y+1,z),stamp,Face.DOWN.bit,blocked);
-            available &= horizontal[(z-cz+radius)*width+x-cx+radius];
-            if ((available & Face.NORTH.bit)!=0) enter(store.find(x,y,z-1),stamp,Face.SOUTH.bit,blocked);
-            if ((available & Face.SOUTH.bit)!=0) enter(store.find(x,y,z+1),stamp,Face.NORTH.bit,blocked);
-            if ((available & Face.WEST.bit)!=0) enter(store.find(x-1,y,z),stamp,Face.EAST.bit,blocked);
-            if ((available & Face.EAST.bit)!=0) enter(store.find(x+1,y,z),stamp,Face.WEST.bit,blocked);
+                enter(from.adjacent(Face.UP),stamp,Face.DOWN.bit,blocked);
+            available &= bounds.horizontal(x-cx,z-cz);
+            if ((available & Face.NORTH.bit)!=0) enter(from.adjacent(Face.NORTH),stamp,Face.SOUTH.bit,blocked);
+            if ((available & Face.SOUTH.bit)!=0) enter(from.adjacent(Face.SOUTH),stamp,Face.NORTH.bit,blocked);
+            if ((available & Face.WEST.bit)!=0) enter(from.adjacent(Face.WEST),stamp,Face.EAST.bit,blocked);
+            if ((available & Face.EAST.bit)!=0) enter(from.adjacent(Face.EAST),stamp,Face.WEST.bit,blocked);
         }
     }
 
@@ -280,31 +322,12 @@ public final class VisibleSections {
         else to.entrances |= entry;
     }
 
-    // The circular cutoff depends on relative X/Z only. Share it across heights and camera moves.
-    private void resize(int r) {
-        radius = r;
-        width = 2*r+1;
-        horizontal = new byte[Math.multiplyExact(width,width)];
-        for (int z=-r; z<=r; z++) {
-            for (int x=-r; x<=r; x++) {
-                horizontal[(z+r)*width+x+r] = (byte)((within(x-1,z,r) ? Face.WEST.bit : 0)
-                        | (within(x+1,z,r) ? Face.EAST.bit : 0) | (within(x,z-1,r) ? Face.NORTH.bit : 0)
-                        | (within(x,z+1,r) ? Face.SOUTH.bit : 0));
-            }
-        }
-    }
-
-    private static boolean within(int x, int z, int r) {
-        int a = Math.max(0, Math.abs(x)-1), b = Math.max(0,Math.abs(z)-1);
-        return a*a+b*b < r*r;
-    }
-
     private void discover(Section s, int stamp, int entries, int blocked) {
         if (smart) lines.visit(s);
         s.visit = stamp;
         s.entrances = entries;
         s.blockedDirections = blocked;
-        reachable.add(s);
+        reachable[reached++] = s;
     }
 
     static int open(long connectivity, int sources) {
@@ -317,7 +340,15 @@ public final class VisibleSections {
         return result & 63;
     }
 
-    private void published(Section s) {
+    @Override public boolean exitsChanged(Section s, long nextMask) {
+        // A newly reachable cell, or an extra entrance, already requires replaying
+        // an earlier depth. That replay reads the latest mask even for skipped edits.
+        if (!smart || s.visit != epoch || s.x == cx && s.y == cy && s.z == cz) return false;
+        int changed = open(s.connectivity, s.entrances) ^ open(nextMask, s.entrances);
+        return (changed & ~s.blockedDirections) != 0;
+    }
+
+    @Override public void published(Section s) {
         dirty.clear(s.row);
         if (s.mesh != null || rendered.get(s.row)) index(s,true);
         else localEntities.set(s.row,s.local.length > 0);
@@ -326,7 +357,7 @@ public final class VisibleSections {
     private void index(Section s, boolean replacement) {
         rendered.set(s.row,s.mesh != null);
         for (int layer = 0; layer < layers.length; layer++) {
-            boolean present = s.mesh != null && s.mesh.count[layer] > 0;
+            boolean present = s.mesh != null && s.mesh.present(layer);
             if (replacement) revisions[layer].replace(s.row,layers[layer].get(s.row),present);
             layers[layer].set(s.row, present);
         }

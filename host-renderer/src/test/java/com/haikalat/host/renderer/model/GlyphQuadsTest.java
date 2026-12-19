@@ -2,6 +2,8 @@ package com.haikalat.host.renderer.model;
 
 import com.haikalat.host.renderer.api.asset.GlyphRun;
 import com.haikalat.host.renderer.api.asset.Sprite;
+import com.haikalat.host.renderer.api.interop.Target;
+import com.haikalat.host.renderer.api.interop.Targets;
 import org.joml.Matrix4f;
 import org.junit.jupiter.api.Test;
 import static org.junit.jupiter.api.Assertions.*;
@@ -11,6 +13,42 @@ class GlyphQuadsTest {
     private static final int BACKGROUND=0x44000000;
     private static GlyphRun.Glyph glyph(int atlas,boolean intensity) {
         return new GlyphRun.Glyph(new Sprite(atlas,0,0,1,1),0,0,4,8,intensity);
+    }
+
+    @Test void glyphResolutionUsesOwnedKeysAndPreservesSpacingForEmptyGlyphs() {
+        var source = new GlyphRun();
+        source.backgroundKey = 9;
+        source.width = 14;
+        source.addKey(1, 0, 0, -1, 0, false);
+        source.addKey(2, 4, 0, -1, 0, false);
+        source.addKey(-1, 10, 0, 123, 1, true);
+        var captured = new GlyphRun();
+        captured.set(source);
+        source.clear();
+        source.addKey(4, 20, 0, -1, 0, false);
+        var targets = new Targets() {
+            public Target find(Target.Slot slot) { throw new AssertionError(); }
+            public boolean separateTransparency() { throw new AssertionError(); }
+            public boolean outlines() { throw new AssertionError(); }
+            public GlyphRun.Glyph glyph(int key) {
+                return switch (key) {
+                    case 9 -> WHITE;
+                    case 1 -> A;
+                    case 2 -> null;
+                    case -1 -> B;
+                    default -> throw new AssertionError("Late lookup from the wrong page");
+                };
+            }
+        };
+        var line = new GlyphPlayback().resolve(captured, targets);
+        assertEquals(14, line.width);
+        assertSame(WHITE, line.background);
+        assertEquals(2, line.size());
+        assertSame(A, line.get(0).glyph);
+        assertSame(B, line.get(1).glyph);
+        assertEquals(10, line.get(1).x);
+        assertTrue(line.get(1).italic);
+        assertEquals(-1, captured.get(2).key);
     }
 
     @Test void cameraDistanceCanSortAnEffectBetweenLettersOnEitherSide() {

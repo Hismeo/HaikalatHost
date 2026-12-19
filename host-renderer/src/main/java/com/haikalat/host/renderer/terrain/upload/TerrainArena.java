@@ -26,9 +26,13 @@ public final class TerrainArena implements SectionUploader, AutoCloseable {
         public final long generation;
         private final TranslucentOrder order;
         private boolean retired;
+        // One interior can outlive several replacement borders, including failed publications.
+        private final Slice interior;
+        private int references=1;
 
         private Slice(SectionMesh mesh, Allocation fixed, Allocation packed, Allocation sorted,
-                      TranslucentOrder order, long generation) {
+                      TranslucentOrder order, long generation, Slice interior) {
+            this.interior=interior;
             this.generation = generation;
             this.packed = packed;
             this.packedLayers = mesh.compactMask();
@@ -38,10 +42,37 @@ public final class TerrainArena implements SectionUploader, AutoCloseable {
             }
             this.positionTails = tails;
             this.bounds = mesh.bounds();
+            if (bounds!=null && order!=null && interior!=null && interior.order!=null) {
+                var other=interior.bounds;
+                bounds.minX=Math.min(bounds.minX,other.minX);
+                bounds.minY=Math.min(bounds.minY,other.minY);
+                bounds.minZ=Math.min(bounds.minZ,other.minZ);
+                bounds.maxX=Math.max(bounds.maxX,other.maxX);
+                bounds.maxY=Math.max(bounds.maxY,other.maxY);
+                bounds.maxZ=Math.max(bounds.maxZ,other.maxZ);
+            }
             this.fixed = fixed;
             this.sorted = sorted;
             this.order = order;
             firstIndex = sorted == null ? 0 : sorted.firstIndex();
+        }
+
+        public boolean present(int layer) {
+            return count[layer]!=0 || interior!=null && interior.count[layer]!=0;
+        }
+
+        public int totalIndices(int layer) {
+            if (interior==null || layer==SORTED && count[layer]!=0) return count[layer];
+            return count[layer]+interior.count[layer];
+        }
+
+        public Slice primary(int layer) {
+            return count[layer]!=0 ? this : interior;
+        }
+
+        /** Transparent indices already address both allocations in one ordered draw. */
+        public Slice secondary(int layer) {
+            return layer!=SORTED && count[layer]!=0 && interior!=null && interior.count[layer]!=0 ? interior : null;
         }
 
         public TerrainPage page(int layer) {
@@ -52,6 +83,9 @@ public final class TerrainArena implements SectionUploader, AutoCloseable {
         public int first(int layer) { return layer == SORTED ? firstIndex : 0; }
 
         private void release() {
+            if (--references>0) return;
+            if (references<0) throw new IllegalStateException("Double retirement of terrain allocation");
+            if (interior!=null) interior.release();
             if (packed != null) packed.release();
             if (fixed != null) fixed.release();
             if (sorted != null) sorted.release();
@@ -94,7 +128,28 @@ public final class TerrainArena implements SectionUploader, AutoCloseable {
     }
 
     @Override public Slice upload(SectionMesh mesh, Slice previous, float dx, float dy, float dz) {
-        if (mesh.bytes() == 0) return null;
+        if (previous!=null && previous.retired) throw new IllegalStateException("Cannot replace a retired mesh");
+        var split=mesh.partition();
+        Slice interior=null;
+        if (split!=null) {
+            if (split.interior()!=null) {
+                if (split.interior().bytes()!=0)
+                    interior=allocate(split.interior(),null,null,dx,dy,dz);
+            } else if (previous!=null && previous.interior!=null) {
+                interior=previous.interior;
+                interior.references++;
+            }
+        }
+        if (mesh.bytes()==0 && interior==null) return null;
+        try {
+            return allocate(mesh,previous,interior,dx,dy,dz);
+        } catch (RuntimeException | Error failure) {
+            if (interior!=null) interior.release();
+            throw failure;
+        }
+    }
+
+    private Slice allocate(SectionMesh mesh, Slice previous, Slice interior, float dx, float dy, float dz) {
         int[] water = mesh.layers()[SORTED];
         int transparent = mesh.quads(SORTED);
         int ordinary = 0, compact = 0, packedDraws = 0;
@@ -106,15 +161,29 @@ public final class TerrainArena implements SectionUploader, AutoCloseable {
             } else ordinary += mesh.quads(i);
         }
         if (compact != 0 && packed == null) throw new IllegalStateException("Packed terrain stream is disabled");
-        var order = transparent == 0 ? null : new TranslucentOrder(water);
-        if (order != null) order.update(dx, dy, dz);
-        if (previous!=null && previous.retired) throw new IllegalStateException("Cannot replace a retired mesh");
+        Allocation stable = transparent==0 || interior==null ? null : interior.sorted;
+        int sortedCount = transparent + (stable==null ? 0 : stable.quads());
+        if (transparent==0 && interior!=null && interior.order!=null) sort(interior,dx,dy,dz);
         Allocation a = fixed.reserve(ordinary, previous == null ? null : previous.fixed);
         Allocation b = null, p = null;
         try {
-            b = sorted.reserve(transparent, previous == null ? null : previous.sorted);
+            b = sorted.reserve(sortedCount, stable!=null ? stable : previous==null ? null : previous.sorted);
             if (compact != 0) p = packed.reserve(compact, previous == null ? null : previous.packed);
-            var slice = new Slice(mesh, a, p, b, order, ++generation);
+            TranslucentOrder order = null;
+            if (stable!=null) {
+                // Reserve all indices but normally write only the border vertices. If page
+                // pressure separates them, keep the draw local with a GPU-side copy.
+                int first = stable.firstVertex();
+                if (stable.page()!=b.page()) {
+                    int stride=VertexFormat.BYTES;
+                    first=b.firstVertex()+transparent*4;
+                    TerrainTransfer.copy(stable.page().vertices,(long)stable.firstVertex()*stride,
+                            b.page().vertices,(long)first*stride,4L*stable.quads()*stride);
+                }
+                order=new TranslucentOrder(interior.order,first,water,b.firstVertex(),mesh.partition().waterBefore());
+            } else if (transparent!=0) order=new TranslucentOrder(water);
+            if (order != null) order.update(dx, dy, dz);
+            var slice = new Slice(mesh, a, p, b, order, ++generation, interior);
             int shortVertex = p == null ? 0 : p.firstVertex();
             int vertex = a == null ? 0 : a.firstVertex();
             for (int i = 0; i < Layer.COUNT; i++) {
@@ -123,7 +192,8 @@ public final class TerrainArena implements SectionUploader, AutoCloseable {
                 int quads = mesh.quads(i);
                 slice.count[i] = quads * 6;
                 if (i == SORTED) {
-                    slice.base[i] = b.firstVertex();
+                    slice.count[i] = sortedCount*6;
+                    slice.base[i] = stable==null ? b.firstVertex() : 0;
                     sorted.append(data);
                     sorted.order(order);
                 } else {
@@ -170,13 +240,14 @@ public final class TerrainArena implements SectionUploader, AutoCloseable {
             fixed.flush();
             if (packed!=null) packed.flush();
         } finally {
-            if (transfer!=null) transfer.finish();
+            if (transfer!=null) transfer.endBatch();
         }
         sorted.flush();
     }
 
     public boolean sort(Slice slice, float x, float y, float z) {
-        if (slice.order == null || !slice.order.moved(x,y,z) || !slice.order.update(x, y, z)) return false;
+        slice=slice.primary(SORTED);
+        if (slice == null || slice.order == null || !slice.order.moved(x,y,z) || !slice.order.update(x, y, z)) return false;
         sorted.resort(slice.sorted, slice.order, slice.count[SORTED]);
         return true;
     }

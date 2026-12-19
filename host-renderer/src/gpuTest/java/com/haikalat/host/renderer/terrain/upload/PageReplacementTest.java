@@ -35,9 +35,43 @@ public final class PageReplacementTest {
             throw new AssertionError("Undrained terrain copy");
     }
 
+    private static void checkTransferBatches() {
+        var counters = new Counters();
+        int bytes = 3 << 20;
+        try (var target = com.kaleblangley.haikalat.backend.buffer.GlBuffer.staticVertexBuffer();
+             var transfer = new TerrainTransfer(counters)) {
+            target.allocateDynamicStorage(bytes + 16);
+            for (int i = 0; i < 2; i++) {
+                var range = transfer.acquire(2);
+                if (range.position() != 2*i) throw new AssertionError("Rewound an active upload slot");
+                range.put(i + 5).put(~i);
+                transfer.submit(target,8L*i);
+                transfer.endBatch();
+            }
+            if (counters.transferIssued != 0) throw new AssertionError("Fenced two small batches");
+            var large = transfer.acquire(bytes / 4);
+            for (int i = 0; i < bytes / 4; i++) large.put(i);
+            transfer.submit(target,16);
+            transfer.endBatch();
+            if (counters.transferIssued != 1) throw new AssertionError("Unfenced full slot");
+            var next = transfer.acquire(1);
+            if (next == null || next.position() != 0) throw new AssertionError("Did not switch slots");
+            next.put(42);
+            transfer.submit(target,16);
+            transfer.endBatch();
+            int[] result = new int[6];
+            glGetNamedBufferSubData(target.id(),0L,result);
+            if (!java.util.Arrays.equals(result,new int[]{5,-1,6,-2,42,1}))
+                throw new AssertionError("Batched copies changed order or overlapped");
+        }
+        if (counters.transferIssued != 2 || counters.transferComplete != 2)
+            throw new AssertionError("Last partial slot was not drained");
+    }
+
     /** Simulate a full first page without allocating or uploading a giant CPU mesh. */
     public static void run() {
         checkCopies();
+        checkTransferBatches();
         var stats = new Counters();
         try (var indices=new QuadIndices(); var stream=new PageStream(stats,indices,false)) {
             int[] data=new int[4*7];

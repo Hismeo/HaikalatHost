@@ -4,6 +4,7 @@ import com.haikalat.host.minecraft.access.HostLevel;
 import com.haikalat.host.minecraft.lifecycle.WorldRuntime;
 import com.haikalat.host.minecraft.lifecycle.WorldSource;
 import com.haikalat.host.renderer.api.HostRenderer;
+import com.haikalat.host.renderer.api.input.SectionInput.Change;
 import com.llamalad7.mixinextras.injector.wrapmethod.WrapMethod;
 import com.llamalad7.mixinextras.injector.wrapoperation.Operation;
 import it.unimi.dsi.fastutil.longs.Long2ObjectMap;
@@ -87,22 +88,22 @@ abstract class LevelRendererMixin implements HostLevel, WorldSource {
 
     @Inject(method = "setSectionDirtyWithNeighbors", at = @At("HEAD"), cancellable = true)
     private void host$light(int x, int y, int z, CallbackInfo ci) {
-        if (host$runtime.lightChanged(x, y, z)) ci.cancel();
+        if (host$runtime.changed(Change.LIGHT, x, y, z)) ci.cancel();
     }
 
     @Inject(method = "setSectionDirty(IIIZ)V", at = @At("HEAD"), cancellable = true)
     private void host$dirty(int x, int y, int z, boolean player, CallbackInfo ci) {
-        if (host$engine() != null) { host$runtime.dirty(x, y, z, player); ci.cancel(); }
+        if (host$runtime.changed(player ? Change.URGENT : Change.DIRTY, x, y, z)) ci.cancel();
     }
 
     @Inject(method = "onChunkLoaded", at = @At("HEAD"), cancellable = true)
     private void host$loaded(ChunkPos pos, CallbackInfo ci) {
-        if (host$engine() != null) { host$engine().loaded(pos.x, pos.z); ci.cancel(); }
+        if (host$runtime.changed(Change.LOAD, pos.x, 0, pos.z)) ci.cancel();
     }
 
     @Inject(method = "needsUpdate", at = @At("HEAD"), cancellable = true)
     private void host$invalidate(CallbackInfo ci) {
-        if (host$engine() != null) { host$engine().invalidateVisibility(); ci.cancel(); }
+        if (host$runtime.changed(Change.VISIBILITY, 0, 0, 0)) ci.cancel();
     }
 
     @Inject(method = "isSectionCompiled", at = @At("HEAD"), cancellable = true)

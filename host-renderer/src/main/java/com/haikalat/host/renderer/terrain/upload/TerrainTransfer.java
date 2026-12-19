@@ -10,7 +10,7 @@ import static org.lwjgl.opengl.GL46C.glCopyNamedBufferSubData;
 
 /** A small coherent upload ring, separate from the much larger GPU-resident
  * terrain pages. Workers' arrays copy straight into the next available slot.
- * One fence covers this batch's transfers, not the subsequent world draws. */
+ * Batches append to disjoint ranges. Fence a slot before rewinding it. */
 final class TerrainTransfer implements AutoCloseable {
     private static final int BYTES=4<<20;
     private static final int WORDS=BYTES/Integer.BYTES;
@@ -77,16 +77,25 @@ final class TerrainTransfer implements AutoCloseable {
      * source buffer, never a live terrain page. GL keeps the old source alive for the copy. */
     void spill(IntBuffer source, GlBuffer destination, long offset) {
         if (closed || failed) throw new IllegalStateException("Unavailable terrain upload slots");
+        // The current range did not fit. Let the next reservation try the other slot.
+        if (slot >= 0) finish();
         if (overflow==null) overflow=GlBuffer.dynamicVertexBuffer();
         overflow.upload(source);
         copy(overflow,0,destination,offset,overflow.sizeBytes());
         counters.transferFallbackBytes+=overflow.sizeBytes();
     }
 
-    private static void copy(GlBuffer source,long from,GlBuffer destination,long offset,long bytes) {
+    static void copy(GlBuffer source,long from,GlBuffer destination,long offset,long bytes) {
         if (bytes<=0 || offset<0 || offset>destination.sizeBytes()-bytes)
             throw new IllegalArgumentException("Invalid terrain transfer range");
         glCopyNamedBufferSubData(source.id(),destination.id(),from,offset,bytes);
+    }
+
+    /** The smallest upload budget is 1 MiB. Keep that much room for another batch.
+     * All writes before cursor have already been submitted and remain untouchable. */
+    void endBatch() {
+        busy = false;
+        if (WORDS - cursor < (1 << 20) / Integer.BYTES) finish();
     }
 
     void finish() {

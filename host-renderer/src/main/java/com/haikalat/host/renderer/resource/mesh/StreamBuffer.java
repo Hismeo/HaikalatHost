@@ -4,7 +4,6 @@ import com.haikalat.host.renderer.api.input.RenderOptions;
 import com.haikalat.host.renderer.diagnostics.Counters;
 import com.kaleblangley.haikalat.backend.buffer.GlBuffer;
 import org.lwjgl.system.MemoryUtil;
-import java.nio.ByteBuffer;
 import java.nio.IntBuffer;
 import static org.lwjgl.opengl.GL46C.*;
 
@@ -17,11 +16,19 @@ public final class StreamBuffer implements AutoCloseable {
     private final GlBuffer ordered = GlBuffer.elementArrayBuffer(GL_STREAM_DRAW);
     private final int orderedVao = VertexFormat.array(vertices.id(), ordered.id());
     private IntBuffer order = MemoryUtil.memAllocInt(4096);
-    private ByteBuffer bytes = MemoryUtil.memAlloc(64 * 1024);
-    private long address = MemoryUtil.memAddress(bytes);
-    private int cursor, indexBase;
+    private final PackedData owned;
+    private PackedData source;
+    private int indexBase;
     private MappedStream mapped;
     private boolean mappedBindings;
+
+    /** Static sky meshes own their bytes. Dynamic meshes borrow one published frame page. */
+    public StreamBuffer() { this(false); }
+
+    private StreamBuffer(boolean dynamic) { owned = dynamic ? null : new PackedData(VertexFormat.BYTES, 2048); source = owned; }
+    public static StreamBuffer dynamic() { return new StreamBuffer(true); }
+
+    public void using(GeometryBuffer geometry) { source = geometry.vertices(); }
 
     public void begin(Counters counters, RenderOptions.Stream mode) {
         if (mode == RenderOptions.Stream.ORPHAN) return;
@@ -48,7 +55,7 @@ public final class StreamBuffer implements AutoCloseable {
     }
 
     public void includeSorted(int first, int length) {
-        translucent.append(bytes,orderFor(first,length),first,length);
+        translucent.append(source.data(),orderFor(first,length),first,length);
     }
 
     private IntBuffer orderFor(int first, int length) {
@@ -61,39 +68,26 @@ public final class StreamBuffer implements AutoCloseable {
         }
         return order;
     }
-    public int size() { return cursor / VertexFormat.BYTES; }
+    public int size() { return source.size(); }
 
     public void vertex(float x, float y, float z, int rgba, float u, float v, int light) {
-        if (bytes.capacity() - cursor < VertexFormat.BYTES) {
-            bytes = MemoryUtil.memRealloc(bytes, Math.multiplyExact(bytes.capacity(), 2));
-            address = MemoryUtil.memAddress(bytes);
-        }
-        // The one capacity check covers this complete 28-byte vertex. No view can escape a resize.
-        long p = address + cursor;
-        MemoryUtil.memPutFloat(p, x);
-        MemoryUtil.memPutFloat(p + 4, y);
-        MemoryUtil.memPutFloat(p + 8, z);
-        MemoryUtil.memPutInt(p + 12, rgba);
-        MemoryUtil.memPutFloat(p + 16, u);
-        MemoryUtil.memPutFloat(p + 20, v);
-        MemoryUtil.memPutInt(p + 24, light);
-        cursor += VertexFormat.BYTES;
+        source.vertex(x, y, z, rgba, u, v, light);
     }
 
     public void upload() {
         int count = size();
         if (count == 0) return;
         indices.ensure(count / 4);
-        long offset = mapped == null ? -1 : mapped.upload(address, cursor, order);
+        long offset = mapped == null ? -1 : mapped.upload(source.address(), source.length(), order);
         if (offset >= 0) {
             bind(mapped.id(), mapped.id(), offset);
-            indexBase = Math.toIntExact((offset + cursor) / Integer.BYTES);
+            indexBase = Math.toIntExact((offset + source.length()) / Integer.BYTES);
             mappedBindings = true;
         } else {
             if (mappedBindings) bind(vertices.id(), ordered.id(), 0);
             mappedBindings = false;
             indexBase = 0;
-            vertices.upload(bytes.limit(cursor));
+            vertices.upload(source.upload());
             if (order.position() > 0) ordered.upload(order.flip());
         }
     }
@@ -105,9 +99,8 @@ public final class StreamBuffer implements AutoCloseable {
     }
 
     public void clear() {
-        bytes.clear();
+        if (owned != null) owned.clear();
         order.clear();
-        cursor = 0;
     }
 
     @Override public void close() {
@@ -117,7 +110,7 @@ public final class StreamBuffer implements AutoCloseable {
         MemoryUtil.memFree(order);
         vertices.close();
         indices.close();
-        MemoryUtil.memFree(bytes);
+        if (owned != null) owned.close();
         if (mapped != null) mapped.close();
     }
 }

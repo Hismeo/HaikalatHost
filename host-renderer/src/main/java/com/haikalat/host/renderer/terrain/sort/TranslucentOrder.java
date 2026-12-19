@@ -10,6 +10,7 @@ import static java.lang.Float.intBitsToFloat;
 public final class TranslucentOrder {
     private final float[] centers;
     private final int[] order;
+    private final int[] vertex;
     private static final ThreadLocal<Scratch> SCRATCH = ThreadLocal.withInitial(Scratch::new);
     private static final class Scratch {
         final QuadPermutation sorter = new QuadPermutation();
@@ -21,12 +22,33 @@ public final class TranslucentOrder {
     public TranslucentOrder(int[] words) {
         int count = words.length / (4 * SectionMesh.WORDS);
         order = new int[count];
+        vertex = null;
         centers = new float[count*3];
-        for (int i = 0; i < count; i++) {
-            int p = 4 * SectionMesh.WORDS * i;
-            for (int j = 0; j < 3; j++) centers[i*3+j] =
-                    (intBitsToFloat(words[p+j])+intBitsToFloat(words[p+2*SectionMesh.WORDS+j]))*.5f;
+        for (int i = 0; i < count; i++) center(words,i,i);
+    }
+
+    /** One transparent draw sorts both ranges together. Preserve the original
+     * logical order for equal distances, independent of physical page addresses. */
+    public TranslucentOrder(TranslucentOrder interior, int first, int[] edge, int edgeFirst, int[] before) {
+        int stable=interior.order.length, mutable=edge.length/(4*SectionMesh.WORDS);
+        order=new int[stable+mutable];
+        vertex=new int[order.length];
+        centers=new float[order.length*3];
+        for (int i=0,a=0,b=0; i<order.length; i++) {
+            if (b<mutable && (a==stable || b<before.length && before[b]==a)) {
+                vertex[i]=edgeFirst+4*b;
+                center(edge,b++,i);
+            } else {
+                vertex[i]=first+4*a;
+                System.arraycopy(interior.centers,3*a++,centers,3*i,3);
+            }
         }
+    }
+
+    private void center(int[] words, int source, int dest) {
+        int p=4*SectionMesh.WORDS*source;
+        for (int j=0;j<3;j++) centers[3*dest+j]=
+                (intBitsToFloat(words[p+j])+intBitsToFloat(words[p+2*SectionMesh.WORDS+j]))*.5f;
     }
 
     /**
@@ -62,7 +84,7 @@ public final class TranslucentOrder {
 
     public void write(IntBuffer dest) {
         if (!valid) throw new IllegalStateException("Order has not been computed");
-        for (int index : order) quad(dest,index*4);
+        for (int index : order) quad(dest,vertex==null ? index*4 : vertex[index]);
     }
 
     public static void quad(IntBuffer dest, int v) {

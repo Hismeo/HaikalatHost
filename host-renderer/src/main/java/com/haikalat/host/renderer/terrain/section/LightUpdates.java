@@ -9,11 +9,23 @@ import java.util.function.Consumer;
  * the range already visited for this column is retained, never a world copy. */
 public final class LightUpdates {
     private final SectionStore store;
-    private final Consumer<Section> invalidate;
+    @FunctionalInterface public interface Invalidation {
+        void changed(Section section, int sourceX, int sourceZ);
+    }
+
+    private final Invalidation invalidate;
+    private int sourceX, sourceZ;
+    private final Consumer<Section> visit = this::visit;
+
+    private void visit(Section section) { invalidate.changed(section,sourceX,sourceZ); }
     private final Counters counters;
     private int columnX, columnZ, first=1, last;
 
     public LightUpdates(SectionStore store, Consumer<Section> invalidate, Counters counters) {
+        this(store,(section,x,z) -> invalidate.accept(section),counters);
+    }
+
+    public LightUpdates(SectionStore store, Invalidation invalidate, Counters counters) {
         this.store=store;
         this.invalidate=invalidate;
         this.counters=counters;
@@ -46,9 +58,11 @@ public final class LightUpdates {
             last=to;
         }
         counters.lightRows+=to-from+1;
+        sourceX=x;
+        sourceZ=z;
         for (int dz=-1; dz<=1; dz++) for (int dx=-1; dx<=1; dx++) {
             if (capture!=null) capture.invalidateColumn(x+dx,z+dz);
-            store.visitColumn(x+dx,z+dz,from,to,invalidate);
+            store.visitColumn(x+dx,z+dz,from,to,visit);
         }
     }
 }

@@ -9,18 +9,38 @@ import net.minecraft.world.entity.decoration.ArmorStand;
 import net.minecraft.world.entity.projectile.AbstractArrow;
 import net.minecraft.world.entity.projectile.ThrowableProjectile;
 
+import java.lang.invoke.MethodHandles;
+import java.lang.invoke.MethodType;
+
 /** Resolve public overrides once per concrete class. No reflective invocation, field
  * access or instance retention. Any unrecognized owner keeps its visibility predicate. */
 enum VisibilityRules {
     STANDARD, CUSTOM_CULL, EXTERNAL;
 
+    private static final MethodHandles.Lookup LOOKUP = MethodHandles.publicLookup();
+    private static final MethodType POSITION = MethodType.methodType(boolean.class, double.class, double.class, double.class);
+    private static final MethodType CULL = POSITION.insertParameterTypes(0, Entity.class, Frustum.class);
+    private static final MethodType DISTANCE = MethodType.methodType(boolean.class, double.class);
+
+    // Class.getMethod can resolve every declared method's parameter types on
+    // first access, triggering unrelated class loads on the render thread.
+    // Resolve just the virtual slot, including compiler-generated bridges.
+    static Class<?> owner(Class<?> type, String name, MethodType signature) throws ReflectiveOperationException {
+        try {
+            var method = LOOKUP.findVirtual(type, name, signature);
+            return LOOKUP.revealDirect(method).getDeclaringClass();
+        } catch (IllegalAccessException | IllegalArgumentException inaccessible) {
+            // Non-public subclasses and qualified module exports can still
+            // expose public overrides to reflection.
+            return type.getMethod(name, signature.parameterArray()).getDeclaringClass();
+        }
+    }
+
     private static final ClassValue<VisibilityRules> RENDERERS = new ClassValue<>() {
         @Override protected VisibilityRules computeValue(Class<?> type) {
             if (!type.getName().startsWith("net.minecraft.client.renderer.entity.")) return EXTERNAL;
             try {
-                var method = type.getMethod("shouldRender", Entity.class, Frustum.class,
-                        double.class, double.class, double.class);
-                return method.getDeclaringClass() == EntityRenderer.class ? STANDARD : CUSTOM_CULL;
+                return owner(type, "shouldRender", CULL) == EntityRenderer.class ? STANDARD : CUSTOM_CULL;
             } catch (ReflectiveOperationException | SecurityException | LinkageError unavailable) {
                 return CUSTOM_CULL;
             }
@@ -31,9 +51,8 @@ enum VisibilityRules {
         @Override protected Range computeValue(Class<?> type) {
             if (!type.getName().startsWith("net.minecraft.")) return Range.EXTERNAL;
             try {
-                if (type.getMethod("shouldRender",double.class,double.class,double.class).getDeclaringClass()
-                        != Entity.class) return Range.EXTERNAL;
-                var owner=type.getMethod("shouldRenderAtSqrDistance",double.class).getDeclaringClass();
+                if (owner(type, "shouldRender", POSITION) != Entity.class) return Range.EXTERNAL;
+                var owner = owner(type, "shouldRenderAtSqrDistance", DISTANCE);
                 if (owner==Entity.class) return Range.DEFAULT;
                 if (owner==ArmorStand.class) return Range.STAND;
                 if (owner==ThrowableProjectile.class) return Range.THROWN;

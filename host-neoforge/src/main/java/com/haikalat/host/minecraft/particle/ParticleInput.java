@@ -1,12 +1,10 @@
 package com.haikalat.host.minecraft.particle;
 
+import com.haikalat.host.minecraft.model.TextureKeys;
 import com.haikalat.host.minecraft.access.ParticleQueues;
 import com.haikalat.host.minecraft.access.QuadAccess;
 import com.haikalat.host.renderer.api.input.ParticleBatch;
 import com.haikalat.host.diagnostics.DrawCoverage;
-import com.mojang.blaze3d.systems.RenderSystem;
-import com.mojang.blaze3d.vertex.BufferUploader;
-import com.mojang.blaze3d.vertex.Tesselator;
 import net.minecraft.client.Camera;
 import net.minecraft.client.Minecraft;
 import net.minecraft.client.particle.DustColorTransitionParticle;
@@ -17,7 +15,6 @@ import net.minecraft.client.particle.ParticleRenderType;
 import net.minecraft.client.particle.SingleQuadParticle;
 import net.minecraft.client.particle.ShriekParticle;
 import net.minecraft.client.particle.VibrationSignalParticle;
-import net.minecraft.client.renderer.GameRenderer;
 import net.minecraft.client.renderer.LightTexture;
 import net.minecraft.client.renderer.texture.TextureAtlas;
 import net.minecraft.world.inventory.InventoryMenu;
@@ -26,6 +23,7 @@ import static net.minecraft.client.particle.ParticleRenderType.*;
 
 public final class ParticleInput implements ParticleBatch {
     private final Minecraft game;
+    private final TextureKeys textures;
     private final Quad quad = new Quad();
     private final ParticleLight samples = new ParticleLight();
     private final ArrayList<Particle> extensions = new ArrayList<>();
@@ -35,8 +33,9 @@ public final class ParticleInput implements ParticleBatch {
 
     private final DrawCoverage.Category coverage;
 
-    public ParticleInput(Minecraft game, DrawCoverage.Category coverage) {
-        this.game=game;
+    public ParticleInput(Minecraft game, TextureKeys textures, DrawCoverage.Category coverage) {
+        this.game = game;
+        this.textures = textures;
         this.coverage=coverage;
     }
 
@@ -44,6 +43,13 @@ public final class ParticleInput implements ParticleBatch {
         this.camera=camera;
         this.light=light;
         this.tick=tick;
+    }
+
+    public void release() {
+        camera = null;
+        light = null;
+        extensions.clear();
+        samples.invalidate();
     }
 
     @Override public void visit(Pass pass, Sink sink) {
@@ -55,12 +61,13 @@ public final class ParticleInput implements ParticleBatch {
                     || (pass != Pass.ALL && type.isTranslucent() != (pass == Pass.TRANSPARENT))) continue;
             if (type != TERRAIN_SHEET && type != PARTICLE_SHEET_OPAQUE && type != PARTICLE_SHEET_TRANSLUCENT
                     && type != PARTICLE_SHEET_LIT) {
-                sink.external(() -> extension(sink,type,particles,true));
+                for (var p : particles) if (visible(sink, p)) extensions.add(p);
+                flushExtensions(sink, type);
                 continue;
             }
             samples.invalidate();
-            quad.texture = game.getTextureManager().getTexture(type == TERRAIN_SHEET
-                    ? InventoryMenu.BLOCK_ATLAS : TextureAtlas.LOCATION_PARTICLES).getId();
+            quad.texture = textures.key(type == TERRAIN_SHEET
+                    ? InventoryMenu.BLOCK_ATLAS : TextureAtlas.LOCATION_PARTICLES);
             quad.blend = type == TERRAIN_SHEET || type == PARTICLE_SHEET_TRANSLUCENT;
             for (var particle : particles) {
                 ParticleRules rules;
@@ -130,7 +137,12 @@ public final class ParticleInput implements ParticleBatch {
     /** Preserve the position of unknown particles. One batch per contiguous run, never per sprite. */
     private void flushExtensions(Sink sink, ParticleRenderType type) {
         try {
-            sink.external(() -> extension(sink,type,extensions,false));
+            sink.beforeExtension();
+            try {
+                ParticleExtension.draw(game, camera, light, tick, coverage, type, extensions);
+            } finally {
+                sink.afterExtension();
+            }
         } finally {
             extensions.clear();
             samples.invalidate();
@@ -140,25 +152,5 @@ public final class ParticleInput implements ParticleBatch {
     private boolean visible(Sink sink, Particle particle) {
         var box = particle.getRenderBoundingBox(tick);
         return sink.visible(box.minX,box.minY,box.minZ,box.maxX,box.maxY,box.maxZ);
-    }
-
-    private void extension(Sink sink, ParticleRenderType type, Iterable<Particle> particles, boolean cull) {
-        light.turnOnLightLayer();
-        try {
-            RenderSystem.enableDepthTest();
-            RenderSystem.setShader(GameRenderer::getParticleShader);
-            var buffer = type.begin(Tesselator.getInstance(),game.getTextureManager());
-            if (buffer == null) return;
-            for (var p : particles) if (!cull || visible(sink,p)) {
-                coverage.route(p.getClass(),false);
-                p.render(buffer,camera,tick);
-            }
-            var mesh = buffer.build();
-            if (mesh != null) BufferUploader.drawWithShader(mesh);
-        } finally {
-            RenderSystem.depthMask(true);
-            RenderSystem.disableBlend();
-            light.turnOffLightLayer();
-        }
     }
 }

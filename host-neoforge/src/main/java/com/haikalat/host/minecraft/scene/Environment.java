@@ -1,5 +1,6 @@
 package com.haikalat.host.minecraft.scene;
 
+import com.haikalat.host.minecraft.model.TextureKeys;
 import com.haikalat.host.renderer.api.input.SkyState;
 import com.haikalat.host.renderer.api.input.WeatherInput;
 import net.minecraft.Util;
@@ -16,28 +17,44 @@ import net.minecraft.world.effect.MobEffects;
 import net.minecraft.world.entity.LivingEntity;
 import net.minecraft.world.level.levelgen.Heightmap;
 import org.joml.Vector3f;
+import org.joml.Vector4f;
+import org.joml.Vector4fc;
 
 public final class Environment implements WeatherInput {
     private static final ResourceLocation SUN=id("sun"), MOON=id("moon_phases"), END=id("end_sky"),
             CLOUDS=id("clouds"), RAIN=id("rain"), SNOW=id("snow");
     private static final ResourceLocation BORDER=ResourceLocation.withDefaultNamespace("textures/misc/forcefield.png");
     private final Minecraft game;
+    private final TextureKeys textures;
     private final ClientLevel level;
     private final BiomeColors colors=new BiomeColors();
-    private final Vector3f sky=new Vector3f(),horizon=new Vector3f(),water=new Vector3f(),clouds=new Vector3f();
+    public static final class Colors {
+        private final Vector3f sky = new Vector3f(), horizon = new Vector3f();
+        private final Vector3f water = new Vector3f(), clouds = new Vector3f();
+        private final Vector4f sunrise = new Vector4f();
+
+        Vector4fc sunrise(float[] rgba) {
+            return rgba == null ? null : sunrise.set(rgba[0], rgba[1], rgba[2], rgba[3]);
+        }
+    }
     private final BlockPos.MutableBlockPos cell=new BlockPos.MutableBlockPos();
     private int radius;
     private double cameraX,cameraZ;
 
-    public Environment(Minecraft game,ClientLevel level) { this.game=game; this.level=level; }
+    public Environment(Minecraft game, TextureKeys textures, ClientLevel level) {
+        this.game = game;
+        this.textures = textures;
+        this.level = level;
+    }
     private static ResourceLocation id(String name) { return ResourceLocation.withDefaultNamespace("textures/environment/"+name+".png"); }
-    private int texture(ResourceLocation id) { return game.getTextureManager().getTexture(id).getId(); }
+    private int texture(ResourceLocation id) { return textures.key(id); }
 
-    public SkyState sample(Camera camera, GameRenderer renderer,float tick) {
+    public SkyState sample(Camera camera, GameRenderer renderer, float tick, Colors page) {
+        var sky = page.sky;
+        var horizon = page.horizon;
+        var water = page.water.zero();
+        var clouds = page.clouds.zero();
         var eye=camera.getPosition();
-        cameraX=eye.x;
-        cameraZ=eye.z;
-        radius=game.options.getEffectiveRenderDistance();
         var effects=level.effects();
         var entity=camera.getEntity();
         var medium=switch(camera.getFluidInCamera()) {
@@ -55,8 +72,8 @@ public final class Environment implements WeatherInput {
         float brightness=Math.clamp(Mth.cos(day*Mth.TWO_PI)*2+.5f,0,1);
         float rain=level.getRainLevel(tick), thunder=level.getThunderLevel(tick);
         colors.sample(level,eye,brightness,sky,horizon);
-        dim(rain,.6f);
-        dim(thunder,.2f);
+        dim(sky,rain,.6f);
+        dim(sky,thunder,.2f);
         if (level.getSkyFlashTime()>0) {
             float flash=.45f*Math.min(1,level.getSkyFlashTime()-tick);
             sky.mul(1-flash).add(.8f*flash,.8f*flash,flash);
@@ -91,7 +108,7 @@ public final class Environment implements WeatherInput {
         boolean foggy=effects.isFoggyAt(Mth.floor(eye.x),Mth.floor(eye.y)) || game.gui.getBossOverlay().shouldCreateWorldFog();
         return new SkyState(kind,medium,foggy,hide,Util.getMillis(),sky,horizon,water,clouds,effects.getCloudHeight(),quality,
                 (float)(game.player.getEyePosition(tick).y-level.getLevelData().getHorizonHeight(level)),
-                day,level.getSunAngle(tick),level.getStarBrightness(tick),effects.getSunriseColor(day,tick),level.getMoonPhase(),
+                day,level.getSunAngle(tick),level.getStarBrightness(tick),page.sunrise(effects.getSunriseColor(day,tick)),level.getMoonPhase(),
                 rain,thunder,renderer.getDarkenWorldAmount(tick),
                 (float)(eye.y-level.getMinBuildHeight())*level.getLevelData().getClearColorScale(),vision,
                 entity instanceof LocalPlayer local ? local.getWaterVision():1,entity.isSpectator(),resistant,near,
@@ -100,7 +117,13 @@ public final class Environment implements WeatherInput {
                 quality!=SkyState.CloudQuality.OFF && Float.isFinite(effects.getCloudHeight())?texture(CLOUDS):0);
     }
 
-    private void dim(float value,float scale) {
+    public void position(double x, double z, int radius) {
+        cameraX = x;
+        cameraZ = z;
+        this.radius = radius;
+    }
+
+    private static void dim(Vector3f sky,float value,float scale) {
         if (value<=0) return;
         float gray=(sky.x*.3f+sky.y*.59f+sky.z*.11f)*scale;
         float keep=1-value*.75f;

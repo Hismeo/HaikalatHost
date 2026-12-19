@@ -1,0 +1,3 @@
+frame,position,step,elapsed_ns,chunks,loads,unloads,rendered,reported_ready,queued,uploads,free,dirty,uncompiled,added,removed,replaced,observer_ns
+743,before,14,214427700,1021,490,490,915,1,0,0,8,0,0,0,0,0,132200
+743,after,14,633104400,1021,490,490,915,1,0,0,8,0,0,0,0,0,217700

@@ -12,21 +12,31 @@ import java.util.function.LongConsumer;
 
 /** Columns are keyed by world coordinates. Reloaded coordinates never reuse an old ticket. */
 public final class SectionStore {
+    /** Only the last traversal knows which entrances reached a cell. */
+    public interface Traversal {
+        boolean exitsChanged(Section section, long nextMask);
+        void published(Section section);
+    }
+
     // Two flat tables exchange roles when the camera crosses a column. Only references move.
     private Section[][] columns = new Section[0][], spare = new Section[0][];
     private int originX, originZ, side, used;
     private final LongOpenHashSet arrivals = new LongOpenHashSet();
+    private final SectionPublication queries = new SectionPublication();
     private final ObjectLinkedOpenHashSet<Section> globals = new ObjectLinkedOpenHashSet<>();
     private final Consumer<Slice> retire;
-    private Consumer<Section> visibleRow;
+    private Traversal traversal;
     private int min, top, cx, cz, radius, changes;
     private boolean update = true;
     private int traversalVersion, traversalY, firstChangedDepth;
+    private int frustumStamp;
     private long publication;
 
     public SectionStore(Consumer<Slice> retire) { this.retire = retire; }
+    public SectionPublication queries() { return queries; }
     public void loaded(int x, int z) { arrivals.add(Cell.column(x,z)); }
     public int changes() { return changes; }
+    public int nextFrustumStamp() { return ++frustumStamp; }
     /** Conservative lower bound for the first BFS layer whose outgoing edges may have
      * changed. Valid only for the consumer of the last traversal at the same camera. */
     public int restartDepth(int version) {
@@ -34,8 +44,8 @@ public final class SectionStore {
     }
 
     /** The same consumer that owns row numbers also maintains their material and entity indices. */
-    public void traversed(int eyeY, Consumer<Section> visibleRow) {
-        this.visibleRow = visibleRow;
+    public void traversed(int eyeY, Traversal traversal) {
+        this.traversal = traversal;
         traversalVersion = changes;
         traversalY = eyeY;
         firstChangedDepth = Integer.MAX_VALUE;
@@ -130,9 +140,18 @@ public final class SectionStore {
         int slot = (z - originZ) * side + x - originX;
         if (columns[slot] != null || !source.loaded(x,z)) return;
         var column=new Section[top-min];
+        var flags = queries.new Column(x, z, min, column.length);
         long open=source.knownAir(x,z,min,column.length);
+        // New columns are always inside the two-column padding.
+        var west = columns[slot-1];
+        var east = columns[slot+1];
+        var north = columns[slot-side];
+        var south = columns[slot+side];
         for (int i=0;i<column.length;i++) {
-            var section=column[i]=new Section(x,min+i,z);
+            var section=column[i]=new Section(x,min+i,z,flags);
+            section.link(i == 0 ? null : column[i-1], west == null ? null : west[i],
+                    east == null ? null : east[i], north == null ? null : north[i],
+                    south == null ? null : south[i]);
             if (i<64 && (open & 1L<<i)!=0) section.connectivity=SectionMesh.OPEN;
         }
         columnChanged(x,z);
@@ -157,7 +176,9 @@ public final class SectionStore {
     }
 
     private void remove(Section[] entries) {
+        entries[0].flags.remove();
         for (Section s : entries) {
+            if (s.local.length != 0 || s.global.length != 0) queries.entitiesChanged();
             if (s.global.length != 0) globals.remove(s);
             if (s.mesh != null) retire.accept(s.mesh);
             s.invalidate();
@@ -168,13 +189,19 @@ public final class SectionStore {
      * It never implies that a section can be drawn or queried as compiled. */
     public void connectivity(Section section,long mask) {
         if (section.connectivity==mask) return;
+        boolean affected = traversal == null || traversal.exitsChanged(section, mask);
         section.connectivity=mask;
-        int depth = Math.abs(section.x-cx)+Math.abs(section.y-traversalY)+Math.abs(section.z-cz);
-        firstChangedDepth = Math.min(firstChangedDepth,depth);
+        // Readiness still requires the next view to acknowledge each connectivity change.
+        if (affected) {
+            int depth = Math.abs(section.x-cx)+Math.abs(section.y-traversalY)+Math.abs(section.z-cz);
+            firstChangedDepth = Math.min(firstChangedDepth,depth);
+        }
         changes++;
     }
 
     public void publish(Section section, SectionMesh result, Slice slice) {
+        if (section.local.length != 0 || section.global.length != 0
+                || result.local().length != 0 || result.global().length != 0) queries.entitiesChanged();
         if (section.mesh != null) retire.accept(section.mesh);
         connectivity(section,result.connectivity());
         section.mesh = slice;
@@ -183,13 +210,11 @@ public final class SectionStore {
         if (section.global.length != 0) globals.add(section);
         else globals.remove(section);
         section.compiled = true;
-        section.dirty = false;
-        section.urgent = false;
-        section.inFlight = 0;
-        section.blockedAt = 0;
+        if (section.flags != null) section.flags.set(section.y, section.row >= 0);
+        section.finishBuild();
         section.publication = ++publication;
         section.readyAt = slice == null ? 0 : section.markedAt;
-        if (section.row >= 0 && visibleRow != null) visibleRow.accept(section);
+        if (section.row >= 0 && traversal != null) traversal.published(section);
     }
 
     public void globalEntities(LongConsumer consumer) {
@@ -197,7 +222,7 @@ public final class SectionStore {
     }
 
     public void clear() {
-        visibleRow = null;
+        traversal = null;
         for (int i = 0; i < columns.length; i++) {
             if (columns[i] != null) remove(columns[i]);
             columns[i] = null;

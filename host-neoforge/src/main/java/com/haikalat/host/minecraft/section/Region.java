@@ -1,5 +1,6 @@
 package com.haikalat.host.minecraft.section;
 
+import com.haikalat.host.renderer.api.input.BorderInput;
 import it.unimi.dsi.fastutil.longs.Long2ObjectFunction;
 import it.unimi.dsi.fastutil.longs.Long2ObjectMap;
 import it.unimi.dsi.fastutil.longs.Long2IntOpenHashMap;
@@ -35,6 +36,8 @@ final class Region implements BlockAndTintGetter, LightChunkGetter, AuxiliaryLig
                 Long2ObjectMap<ModelData> models) {}
 
     private final Part[] parts;
+    final int missing;
+    private int dependencies;
     private BlockState[] cells;
     private final int x0, y0, z0, minY, height, radius, defaultSky;
     private final BiomeManager biomes;
@@ -67,6 +70,9 @@ final class Region implements BlockAndTintGetter, LightChunkGetter, AuxiliaryLig
            BiomeManager source, float[] shade, Long2ObjectFunction<ModelData> models) {
         x0=x-1; y0=y-1; z0=z-1;
         this.parts=parts;
+        int mask=0;
+        for (int i=0;i<9;i++) if (i!=4 && parts[9+i]==null) mask |= 1<<i;
+        missing=mask;
         this.minY=minY;
         this.height=height;
         this.radius=radius;
@@ -82,7 +88,22 @@ final class Region implements BlockAndTintGetter, LightChunkGetter, AuxiliaryLig
         return parts[x + z*3 + y*9];
     }
 
-    private Part part(BlockPos pos) { return part(pos.getX()>>4,pos.getY()>>4,pos.getZ()>>4); }
+    int takeDependencies() {
+        int result=dependencies;
+        dependencies=0;
+        return result;
+    }
+
+    // Model callbacks may probe beyond the one-cell geometry halo.
+    private void observe(BlockPos pos) {
+        int dx=(pos.getX()>>4)-x0-1, dz=(pos.getZ()>>4)-z0-1;
+        if (Math.abs(dx)<=1 && Math.abs(dz)<=1) dependencies |= BorderInput.column(dx,dz) & missing;
+    }
+
+    private Part part(BlockPos pos) {
+        if (missing!=0) observe(pos);
+        return part(pos.getX()>>4,pos.getY()>>4,pos.getZ()>>4);
+    }
 
     /** The section, face neighbours and AO diagonal probes share one worker-local decode. */
     BlockState stateAt(int cell) {
@@ -96,7 +117,10 @@ final class Region implements BlockAndTintGetter, LightChunkGetter, AuxiliaryLig
 
     @Override public BlockState getBlockState(BlockPos pos) {
         int cell = CellAddress.cell(pos.getX()-((x0+1)<<4), pos.getY()-((y0+1)<<4), pos.getZ()-((z0+1)<<4));
-        if (cell >= 0 && cells != null) return stateAt(cell);
+        if (cell >= 0 && cells != null) {
+            if (missing!=0) observe(pos);
+            return stateAt(cell);
+        }
         // Mod model callbacks may look beyond the one-block AO halo.
         Part p = part(pos);
         if (p == null || p.states == null) return Blocks.AIR.defaultBlockState();
@@ -105,7 +129,10 @@ final class Region implements BlockAndTintGetter, LightChunkGetter, AuxiliaryLig
 
     @Override public FluidState getFluidState(BlockPos pos) { return getBlockState(pos).getFluidState(); }
     @Override public ModelData getModelData(BlockPos pos) {
-        if (models!=null) return models.get(pos.asLong());
+        if (models!=null) {
+            if (missing!=0) observe(pos);
+            return models.get(pos.asLong());
+        }
         var part=part(pos);
         return part==null || part.models==null ? ModelData.EMPTY : part.models.getOrDefault(pos.asLong(),ModelData.EMPTY);
     }
@@ -165,6 +192,9 @@ final class Region implements BlockAndTintGetter, LightChunkGetter, AuxiliaryLig
     }
 
     @Override public int getBlockTint(BlockPos pos, ColorResolver resolver) {
+        // Biome zoom can sample two blocks beyond the blend square, even on a cache hit.
+        if (missing!=0) dependencies |= missing & BorderInput.footprint(
+                pos.getX()-((x0+1)<<4),pos.getZ()-((z0+1)<<4),radius+2);
         var colors=tints.colors;
         var blend=colors.get(resolver);
         if (blend==null) {

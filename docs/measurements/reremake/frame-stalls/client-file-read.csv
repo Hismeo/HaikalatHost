@@ -1,0 +1,2 @@
+series,case,leg,frame,step,after_step_ms,frame_ms,level_ms,tail,event,target,category,within_ms,duration_ms,stack
+tighter,01-basic,1,257,2,8.5512,41.1167,37.5709,1,FileRead,client-1.21.1-20240808.144430-srg.jar,visibility,8.5512,30.273,Class.getMethod:2395 VisibilityRules$2.computeValue:34 VisibilityRules$2.computeValue:30 ClassValue.getFromHashMap:229 ClassValue.getFromBackup:211

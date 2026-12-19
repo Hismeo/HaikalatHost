@@ -1,8 +1,6 @@
 package com.haikalat.host.renderer.graph;
 
 import com.haikalat.host.renderer.api.event.Fog;
-import com.haikalat.host.renderer.api.asset.Geometry;
-import com.haikalat.host.renderer.api.asset.Sprite;
 import com.haikalat.host.renderer.api.input.FrameInput;
 import com.haikalat.host.renderer.api.input.RenderOptions;
 import com.haikalat.host.renderer.api.interop.Target;
@@ -15,9 +13,11 @@ import com.haikalat.host.renderer.graph.pipeline.IndirectWork;
 import com.haikalat.host.renderer.graph.pipeline.MaterialRuns;
 import com.haikalat.host.renderer.graph.submit.GraphicsState;
 import com.haikalat.host.renderer.graph.target.TargetSet;
+import com.haikalat.host.renderer.model.GlyphPlayback;
 import com.haikalat.host.renderer.resource.material.Programs;
 import com.haikalat.host.renderer.resource.material.Style;
 import com.haikalat.host.renderer.resource.mesh.BillboardStream;
+import com.haikalat.host.renderer.resource.mesh.GeometryBuffer;
 import com.haikalat.host.renderer.resource.mesh.StreamBuffer;
 import com.haikalat.host.renderer.resource.mesh.RigidMeshes;
 import com.haikalat.host.renderer.runtime.FrameCoordinator;
@@ -33,7 +33,6 @@ import com.kaleblangley.haikalat.rendering.geometry.IndexedDraw;
 import com.kaleblangley.haikalat.rendering.geometry.IndexedGeometryStorage.DrawRange;
 import org.joml.Matrix4f;
 import org.joml.Matrix4fc;
-import org.joml.Vector3fc;
 import org.joml.Vector4f;
 
 import java.util.ArrayList;
@@ -52,7 +51,10 @@ public final class WorldGraph implements AutoCloseable {
     private final TargetSet leases = new TargetSet();
     private final RenderOptions.Stream streamMode;
     private final boolean deferred;
-    private final StreamBuffer stream = new StreamBuffer();
+    private final StreamBuffer stream = StreamBuffer.dynamic();
+    private final GeometryBuffer geometry;
+    private final GlyphPlayback glyphs = new GlyphPlayback();
+    private final GlyphPlayback.Sink sheets = this::sheet;
     private final RigidMeshes models;
     private final BillboardStream particles,weather;
     private final Programs programs = new Programs();
@@ -62,20 +64,17 @@ public final class WorldGraph implements AutoCloseable {
     private final CompositePlan outline = new CompositePlan(true,programs,stream.vao());
     private final CompositePlan transparency = new CompositePlan(false,programs,stream.vao());
     private final ArrayList<Plan> plans = new ArrayList<>();
-    private final ArrayList<Pass> spans = new ArrayList<>();
-    private final ArrayList<Recorder> work = new ArrayList<>();
-    private final ArrayList<Dynamic> blocks = new ArrayList<>();
-    private final Matrix4f view = new Matrix4f(), projection = new Matrix4f();
+    private final Segment[] pages = {new Segment(), new Segment()};
+    private Segment segment;
     private final Vector4f fogColor = new Vector4f();
     private Targets targets;
     private String stage;
-    private int light, usedBlocks, usedSpans, units, effects;
-    private Dynamic current;
     private boolean shared, modelsPrepared;
     private final MaterialRuns runs = new MaterialRuns();
 
     public WorldGraph(FrameCoordinator frames, Counters counts, RenderOptions options) {
         this.streamMode = options.stream();
+        geometry = new GeometryBuffer(options, counts);
         this.models = options.gpuModels() ? new RigidMeshes(counts) : null;
         this.particles=options.gpuParticles() ? new BillboardStream(stream,counts,false) : null;
         this.weather=options.gpuWeather() ? new BillboardStream(stream,counts,true) : null;
@@ -84,7 +83,19 @@ public final class WorldGraph implements AutoCloseable {
         this.counts = counts;
     }
 
-    public void begin(FrameInput frame, Targets targets) {
+    public int texture(int key) { return targets.texture(key); }
+
+    public GeometryBuffer geometry() { return geometry; }
+
+    public void begin(FrameInput frame, Targets targets, int slot) {
+        frames.checkThread();
+        if (segment != null) throw new IllegalStateException("World graph already active");
+        segment = pages[slot];
+        geometry.begin(slot);
+        stream.using(geometry);
+        if (models != null) models.using(geometry);
+        if (particles != null) particles.using(geometry);
+        if (weather != null) weather.using(geometry);
         if (models != null && !modelsPrepared) {
             programs.get("entity/rigid");
             models.prepare();
@@ -92,39 +103,44 @@ public final class WorldGraph implements AutoCloseable {
         }
         this.targets = targets;
         stream.begin(counts, streamMode);
-        view.set(frame.view());
-        projection.set(frame.projection());
-        light = frame.lightmap();
+        segment.view.set(frame.view());
+        segment.projection.set(frame.projection());
+        segment.light = texture(frame.lightmap());
         stage = "PREPARE";
     }
 
     public void end() {
+        writable();
         shared = false;
-        reset();
+        clearCommands();
         targets = null;
+        segment = null;
+        geometry.end();
         stream.end();
     }
 
     public void stage(String name) {
+        writable();
         if (shared) throw new IllegalStateException("Shared batch outlived " + stage);
-        endBatch();
+        consume();
         stage = name;
     }
     public Programs programs() { return programs; }
-    public int light() { return light; }
-    public Matrix4fc view() { return view; }
-    public Matrix4fc projection() { return projection; }
+    public int light() { return segment.light; }
+    public Matrix4fc view() { return segment.view; }
+    public Matrix4fc projection() { return segment.projection; }
     public void refresh(FrameInput frame) {
         frames.checkView();
-        if (pending() && (!view.equals(frame.view()) || !projection.equals(frame.projection()) || light!=frame.lightmap()))
+        int nextLight = texture(frame.lightmap());
+        if (pending() && (!segment.view.equals(frame.view()) || !segment.projection.equals(frame.projection()) || segment.light != nextLight))
             submit();
-        view.set(frame.view());
-        projection.set(frame.projection());
-        light = frame.lightmap();
+        segment.view.set(frame.view());
+        segment.projection.set(frame.projection());
+        segment.light = nextLight;
     }
 
-    public boolean pending() { return !work.isEmpty() || current != null || shared && usedBlocks > 0; }
-    public boolean bound() { return !work.isEmpty() || !shared && current != null; }
+    public boolean pending() { return !segment.work.isEmpty() || geometry.pending() || shared && segment.usedBlocks > 0; }
+    public boolean bound() { return !segment.work.isEmpty() || !shared && geometry.pending(); }
     public Target target(Slot slot) { return targets.require(slot); }
 
     /** Like a shared vertex consumer, accumulate CPU geometry until a draw boundary. Attachments
@@ -136,12 +152,13 @@ public final class WorldGraph implements AutoCloseable {
     }
 
     public void endShared() {
+        writable();
         if (!shared) throw new IllegalStateException("No shared batch");
         try {
             if (deferred) {
                 // Seal every range and target at the actual end of the shared batch.
                 // An unverified listener still observes this prefix before its first instruction.
-                endBatch();
+                consume();
                 bindShared();
             } else submit();
         } finally {
@@ -151,8 +168,8 @@ public final class WorldGraph implements AutoCloseable {
 
     private void bindShared() {
         Fog runFog = null;
-        for (int i = 0; i < usedBlocks; i++) {
-            Dynamic batch = blocks.get(i);
+        for (int i = 0; i < segment.usedBlocks; i++) {
+            Dynamic batch = segment.blocks.get(i);
             if (batch.length == 0) continue;
             Slot slot = batch.slot;
             if (runFog != batch.fog) {
@@ -183,22 +200,22 @@ public final class WorldGraph implements AutoCloseable {
         for (int g = 0; g < runs.size(); g++) {
             int i = runs.first(g);
             while (i >= 0) {
-                Dynamic head = blocks.get(i);
+                Dynamic head = segment.blocks.get(i);
                 if (head.resident) {
                     head.indexOffset = models.commandCount();
                     do {
-                        Dynamic b = blocks.get(i);
+                        Dynamic b = segment.blocks.get(i);
                         models.order(b.first, b.length);
                         i = runs.next(i);
-                    } while (i >= 0 && blocks.get(i).resident);
+                    } while (i >= 0 && segment.blocks.get(i).resident);
                     head.indexCount = models.commandCount() - head.indexOffset;
-                } else if (runs.next(i) >= 0 && !blocks.get(runs.next(i)).resident) {
+                } else if (runs.next(i) >= 0 && !segment.blocks.get(runs.next(i)).resident) {
                     head.indexOffset = stream.indexCount();
                     do {
-                        Dynamic b = blocks.get(i);
+                        Dynamic b = segment.blocks.get(i);
                         stream.include(b.first,b.length);
                         i = runs.next(i);
-                    } while (i >= 0 && !blocks.get(i).resident);
+                    } while (i >= 0 && !segment.blocks.get(i).resident);
                     head.indexCount = stream.indexCount() - head.indexOffset;
                 } else i = runs.next(i);
                 append(Slot.MAIN, 2, head);
@@ -208,11 +225,12 @@ public final class WorldGraph implements AutoCloseable {
     }
 
     public void clear(Slot slot, float r, float g, float b, float a) {
-        clearsAttachments = true;
         attachment(slot, cmd -> cmd.depthMask(true).clearColor(r, g, b, a).clear(true, true));
+        segment.clearsAttachments = true;
     }
 
     public void copyDepth(Slot slot) {
+        writable();
         Target from = target(Slot.MAIN), to = target(slot);
         // Core unbinds both framebuffers after a blit. Later draws in this same pass must
         // resume on the destination even when the graph does not need another node.
@@ -223,13 +241,13 @@ public final class WorldGraph implements AutoCloseable {
 
     private void attachment(Slot slot, Recorder operation) {
         if (shared) throw new IllegalStateException("Attachment change in a shared batch");
-        endBatch();
+        consume();
         append(slot, 0, operation, 0);
     }
 
     public void record(Slot slot, int textureUnits, Recorder operation) {
         if (shared) throw new IllegalStateException("Immediate command in a shared batch");
-        endBatch();
+        consume();
         append(slot, textureUnits, operation);
     }
 
@@ -238,16 +256,17 @@ public final class WorldGraph implements AutoCloseable {
     }
 
     private void append(Slot slot, int textureUnits, Recorder operation, int writes) {
+        writable();
         if (textureUnits < 0 || textureUnits > 12) throw new IllegalArgumentException("Invalid sampler count");
-        units = Math.max(units, textureUnits);
-        Pass pass = usedSpans == 0 ? null : spans.get(usedSpans - 1);
+        segment.units = Math.max(segment.units, textureUnits);
+        Pass pass = segment.usedSpans == 0 ? null : segment.spans.get(segment.usedSpans - 1);
         if (pass == null || pass.slot != slot || !stage.equals(pass.name)) {
-            if (usedSpans == spans.size()) spans.add(new Pass());
-            pass = spans.get(usedSpans++);
+            if (segment.usedSpans == segment.spans.size()) segment.spans.add(new Pass());
+            pass = segment.spans.get(segment.usedSpans++);
             pass.name = stage;
             pass.slot = slot;
             pass.target = leases.borrow(targets, slot);
-            pass.start = work.size();
+            pass.start = segment.work.size();
             pass.effects = 0;
         }
         if (operation instanceof Recorder.Indirect indirect) {
@@ -255,132 +274,84 @@ public final class WorldGraph implements AutoCloseable {
             pass.indirect = indirect;
         }
         pass.effects |= writes;
-        effects |= writes;
-        work.add(operation);
-        pass.end = work.size();
+        segment.effects |= writes;
+        segment.work.add(operation);
+        pass.end = segment.work.size();
     }
 
-    public void batch(Slot slot, Style style, int texture, Fog fog) {
-        batch(slot, style, texture, fog, 1.0f);
+    /** Consume only sealed value ranges. The backing bytes stay on this CPU page through upload. */
+    public void consume() {
+        if (!geometry.pending()) return;
+        writable();
+        int count = geometry.seal();
+        try {
+            for (int i = 0; i < count; i++) accept(geometry.run(i));
+        } finally {
+            geometry.consumed();
+        }
     }
 
-    public void batch(Slot slot, Style style, int texture, Fog fog, float opacity) {
-        batch(slot,style,texture,fog,opacity,0);
-    }
-
-    public void batch(Slot slot,Style style,int texture,Fog fog,float opacity,int overlay) {
+    private Dynamic material(Slot slot, Style style, int texture, Fog fog, int first, int length) {
+        if (segment.blocks.size() == segment.usedBlocks) segment.blocks.add(new Dynamic());
+        var batch = segment.blocks.get(segment.usedBlocks++);
         if (!shared && slot == Slot.ITEMS && !targets.separateTransparency()) slot = Slot.MAIN;
-        if (current != null && current.slot == slot && current.style == style && current.texture == texture
-                && current.fog == fog && !style.fan() && current.opacity == opacity && current.overlay == overlay) return;
-        endBatch();
-        if (blocks.size() == usedBlocks) blocks.add(new Dynamic());
-        current = blocks.get(usedBlocks++);
-        current.slot = slot;
-        current.texture = texture;
-        current.style = style;
-        current.fog = fog;
-        current.opacity = opacity;
-        current.overlay = overlay;
-        current.resident = false;
-        current.billboard=switch (style) {
-            case PARTICLE, SMOKE -> particles;
-            case RAIN, RAIN_DEPTH -> weather;
+        batch.slot = slot;
+        batch.texture = texture;
+        batch.gpuTexture = texture(texture);
+        batch.style = style;
+        batch.fog = fog;
+        batch.first = first;
+        batch.length = length;
+        batch.indexCount = 0;
+        return batch;
+    }
+
+    private void sheet(Style style, int key, Fog fog, int first, int length) {
+        var batch = material(Slot.MAIN, style, key, fog, first, length);
+        batch.opacity = 1;
+        batch.overlay = 0;
+        batch.resident = false;
+        batch.billboard = null;
+        if (!shared) append(Slot.MAIN, 2, batch);
+    }
+
+    private void accept(GeometryBuffer.Run range) {
+        if (range.storage() == GeometryBuffer.Storage.TEXT) {
+            glyphs.emit(range.text(), targets, stream, sheets);
+            return;
+        }
+        var batch = material(range.slot(), range.style(), range.texture(), range.fog(), range.first(), range.length());
+        batch.opacity = range.opacity();
+        batch.overlay = range.overlay();
+        batch.resident = range.storage() == GeometryBuffer.Storage.MODEL;
+        batch.billboard = switch (range.storage()) {
+            case PARTICLE -> particles;
+            case WEATHER -> weather;
             default -> null;
         };
-        current.first=current.billboard!=null ? current.billboard.size() : stream.size();
-        current.indexCount = 0;
-    }
-
-    public boolean gpuParticles() { return particles != null; }
-    public boolean gpuWeather() { return weather != null; }
-
-    public void column(float x0,float z0,float x1,float z1,float top,float bottom,
-                       float u0,float v0,float u1,float v1,int tint,int light) {
-        if (shared || current==null || weather==null || current.billboard!=weather)
-            throw new IllegalStateException("No weather material");
-        weather.column(x0,z0,x1,z1,top,bottom,u0,v0,u1,v1,tint,light);
-    }
-
-    public void billboard(float x, float y, float z, float size, Vector3fc a, Vector3fc b, int tint, int light,
-                          float u0, float v0, float u1, float v1) {
-        if (shared || current == null || particles == null || current.billboard != particles) throw new IllegalStateException("No particle material");
-        particles.add(x, y, z, size, a, b, tint, light, u0, v0, u1, v1);
-    }
-
-    public boolean acceptsModel() {
-        if (models==null || current==null) return false;
-        if (current.slot==Slot.OUTLINE) return current.style==Style.OUTLINE;
-        return current.slot==Slot.MAIN && switch(current.style) {
-            case ITEM, SOLID, MODEL, OFFSET_MODEL, EMISSIVE -> true;
-            default -> false;
-        };
-    }
-
-    public boolean model(Geometry shape, Sprite atlas, Matrix4fc pose, Matrix4fc basis,
-                         int tint, int light, boolean dark) {
-        if (!acceptsModel()) return false;
-        int start = models.size();
-        if (!models.add(shape,atlas,pose,current.style.light ? basis : null,tint,light,dark)) return false;
-        if (!current.resident) switchStorage(true,start);
-        return true;
-    }
-
-    private void switchStorage(boolean resident, int start) {
-        Dynamic old = current;
-        if (old.resident || old.first != stream.size()) {
-            endBatch();
-            batch(old.slot,old.style,old.texture,old.fog,old.opacity,old.overlay);
-        }
-        current.resident=resident;
-        current.first=start;
-    }
-
-    public void vertex(float x, float y, float z, int rgba, float u, float v, int packedLight) {
-        if (current == null || current.billboard!=null) throw new IllegalStateException("No vertex material");
-        if (current.resident) switchStorage(false,stream.size());
-        stream.vertex(x, y, z, rgba, u, v, packedLight);
-    }
-
-    public void endBatch() {
-        if (current == null) return;
-        Dynamic batch = current;
-        current = null;
-        if (batch.billboard!=null) {
-            batch.length = batch.billboard.size() - batch.first;
-            if (batch.length > 0) {
-                batch.indexOffset = batch.billboard.order(batch.first, batch.length);
-                append(batch.slot, 2, batch);
+        if (batch.billboard != null) {
+            if (shared) throw new IllegalStateException("Instanced particles in a shared batch");
+            batch.indexOffset = batch.billboard.order(batch.first, batch.length);
+        } else if (batch.resident) {
+            if (!shared) orderResident(batch);
+        } else {
+            if (batch.style.fan() ? batch.length < 3 : batch.length % 4 != 0)
+                throw new IllegalStateException("Incomplete " + batch.style + " at " + stage + ": " + batch.length);
+            if ((batch.style == Style.TRANSPARENT || batch.style == Style.BANNER_PATTERN) && batch.length > 4) {
+                batch.indexOffset = stream.indexCount();
+                stream.includeSorted(batch.first, batch.length);
+                batch.indexCount = stream.indexCount() - batch.indexOffset;
             }
-            return;
-        }
-        if (batch.resident) {
-            batch.length = models.size()-batch.first;
-            if (!shared) {
-                // An immediate atlas or item run is already in physical draw order.
-                orderResident(batch);
-                append(batch.slot,2,batch);
-            }
-            return;
-        }
-        batch.length = stream.size() - batch.first;
-        if (batch.length == 0) return;
-        if (batch.style.fan() ? batch.length < 3 : batch.length % 4 != 0) {
-            throw new IllegalStateException("Incomplete " + batch.style + " at " + stage + ": " + batch.length);
-        }
-        if ((batch.style == Style.TRANSPARENT || batch.style == Style.BANNER_PATTERN) && batch.length > 4) {
-            batch.indexOffset = stream.indexCount();
-            stream.includeSorted(batch.first,batch.length);
-            batch.indexCount = stream.indexCount() - batch.indexOffset;
         }
         if (!shared) append(batch.slot, 2, batch);
     }
 
     public void uniforms(CommandBuffer cmd, ShaderProgram program, Fog fog) {
-        uniforms(cmd, program, fog, view);
+        uniforms(cmd, program, fog, segment.view);
     }
 
     public void uniforms(CommandBuffer cmd, ShaderProgram program, Fog fog, Matrix4f transform) {
-        cmd.setUniformMat4(program, "View", transform).setUniformMat4(program, "Projection", projection);
+        cmd.setUniformMat4(program, "View", transform).setUniformMat4(program, "Projection", segment.projection);
         if (program.hasUniform("FogColor")) {
             cmd.setUniformVec4(program, "FogColor", fogColor.set(fog.red(), fog.green(), fog.blue(), 1f))
                     .setUniformVec2(program, "FogRange", fog.start(), fog.end())
@@ -392,7 +363,7 @@ public final class WorldGraph implements AutoCloseable {
         Slot slot;
         Style style;
         Fog fog;
-        int first, length, texture, indexOffset, indexCount, overlay;
+        int first, length, texture, gpuTexture, indexOffset, indexCount, overlay;
         float opacity;
         boolean resident;
         BillboardStream billboard;
@@ -421,10 +392,10 @@ public final class WorldGraph implements AutoCloseable {
                 style.raster(cmd);
                 boolean offset = style == Style.DECAL || style == Style.OFFSET_MODEL || style == Style.ARMOR_GLINT;
                 if (style.eyeSpaceSky()) uniforms(cmd, program, fog, identity);
-                else uniforms(cmd, program, fog, offset ? offsetView.set(view).scale(.99975586f) : view);
+                else uniforms(cmd, program, fog, offset ? offsetView.set(segment.view).scale(.99975586f) : segment.view);
                 if (point) cmd.bindSampler(0, nearest);
-                if (light > 0 && style.light) cmd.bindTexture(1, light);
-                cmd.trySetUniformInt(program, "Lit", light > 0 && style.light ? 1 : 0);
+                if (segment.light > 0 && style.light) cmd.bindTexture(1, segment.light);
+                cmd.trySetUniformInt(program, "Lit", segment.light > 0 && style.light ? 1 : 0);
             }
             if (previous == null || !resident && (indexCount == 0) != (previous.indexCount == 0)) {
                 cmd.bindVertexArray(resident ? models.vao() : billboard!=null ? billboard.vao() :
@@ -433,7 +404,7 @@ public final class WorldGraph implements AutoCloseable {
             if (style.eyeSpaceSky() && (previous == null || opacity != previous.opacity)) {
                 cmd.setUniformFloat(program, "Opacity", opacity);
             }
-            if (texture != 0 && (previous == null || previous.texture != texture)) cmd.bindTexture(0, texture);
+            if (texture != 0 && (previous == null || previous.gpuTexture != gpuTexture)) cmd.bindTexture(0, gpuTexture);
             if (previous == null || (previous.texture == 0) != (texture == 0)) {
                 cmd.trySetUniformInt(program, "Textured", texture == 0 ? 0 : 1);
             }
@@ -456,13 +427,14 @@ public final class WorldGraph implements AutoCloseable {
         }
     }
 
-    private void recordSpan(Pass span, CommandBuffer cmd) {
+    private void recordSpan(Segment submitted, int index, CommandBuffer cmd) {
+        var span = submitted.spans.get(index);
         if ((span.effects & Recorder.BLEND_PARAMETERS) != 0) cmd.blendEquation(GL_FUNC_ADD);
         Dynamic previous = null;
         for (int j = span.start; j < span.end; j++) {
-            var op = work.get(j);
+            var op = submitted.work.get(j);
             if (op instanceof Dynamic current) {
-                boolean last = j + 1 == span.end || !(work.get(j+1) instanceof Dynamic next && next.follows(current));
+                boolean last = j + 1 == span.end || !(submitted.work.get(j+1) instanceof Dynamic next && next.follows(current));
                 current.record(cmd, previous, last);
                 previous = last ? null : current;
             } else {
@@ -486,14 +458,31 @@ public final class WorldGraph implements AutoCloseable {
         }
     }
 
+    /** A page may be recycled only after Core finishes recording and executing every pass. */
+    private static final class Segment {
+        final ArrayList<Pass> spans = new ArrayList<>();
+        final ArrayList<Recorder> work = new ArrayList<>();
+        final ArrayList<Dynamic> blocks = new ArrayList<>();
+        final ArrayList<IndirectWork> culling = new ArrayList<>(8);
+        final Matrix4f view = new Matrix4f(), projection = new Matrix4f();
+        int light, usedBlocks, usedSpans, units, effects, storageBindings;
+        boolean sealed, clearsAttachments;
+    }
+
+    private void writable() {
+        frames.checkThread();
+        if (segment == null || segment.sealed) throw new IllegalStateException("No writable graph interval");
+    }
+
     private final class Plan implements AutoCloseable {
+        private Segment recording;
         final RenderGraph graph;
-        final HostPassPipeline[] pipelines = new HostPassPipeline[usedSpans];
-        final Slot[] slots = new Slot[usedSpans];
-        final String[] stages = new String[usedSpans];
-        final Access[] accesses = new Access[usedSpans];
+        final HostPassPipeline[] pipelines = new HostPassPipeline[segment.usedSpans];
+        final Slot[] slots = new Slot[segment.usedSpans];
+        final String[] stages = new String[segment.usedSpans];
+        final Access[] accesses = new Access[segment.usedSpans];
         private int draws, updates;
-        final PresentationTarget[] bindings = new PresentationTarget[usedSpans];
+        final PresentationTarget[] bindings = new PresentationTarget[segment.usedSpans];
 
         Plan(PresentationTarget main) {
             graph = new RenderGraph(main.width(), main.height());
@@ -501,7 +490,7 @@ public final class WorldGraph implements AutoCloseable {
             try {
                 for (int i = 0; i < slots.length; i++) {
                     final int index = i;
-                    var pass = spans.get(i);
+                    var pass = segment.spans.get(i);
                     slots[i] = pass.slot;
                     stages[i] = pass.name;
                     String name = pass.name + "_" + pass.slot + "_" + i;
@@ -510,7 +499,7 @@ public final class WorldGraph implements AutoCloseable {
                     graph.importPresentationTarget(targetName, pass.target);
                     var pipe = pipelines[i] = new HostPassPipeline();
                     pipe.stage(List.of(new HostPassPipeline.Pass(name,
-                            (target, cmd) -> recordSpan(spans.get(index),cmd))));
+                            (target, cmd) -> recordSpan(submitted(), index, cmd))));
                     pipe.publish();
                     Access access = accesses[i] = pass.access();
                     String commands = "commands_" + name;
@@ -518,7 +507,7 @@ public final class WorldGraph implements AutoCloseable {
                         String update = "filter_" + name;
                         var producer = graph.addPass(update).computeOnly().readWritesStorageBuffer(commands);
                         if (dependency != null) producer.dependsOn(dependency);
-                        producer.execute((resources, cmd) -> spans.get(index).indirect.update(cmd));
+                        producer.execute((resources, cmd) -> submitted().spans.get(index).indirect.update(cmd));
                         dependency = update;
                         updates++;
                     }
@@ -528,7 +517,7 @@ public final class WorldGraph implements AutoCloseable {
                         draws++;
                     }
                     if (dependency != null) builder.dependsOn(dependency);
-                    builder.execute((resources, cmd) -> pipe.recordInto(spans.get(index).target, cmd));
+                    builder.execute((resources, cmd) -> pipe.recordInto(submitted().spans.get(index).target, cmd));
                     dependency = name;
                 }
                 graph.sealTopology();
@@ -539,23 +528,35 @@ public final class WorldGraph implements AutoCloseable {
         }
 
         boolean matches(PresentationTarget main) {
-            if (slots.length != usedSpans || graph.width() != main.width() || graph.height() != main.height()) return false;
-            for (int i = 0; i < usedSpans; i++) {
-                var pass = spans.get(i);
+            if (slots.length != segment.usedSpans || graph.width() != main.width() || graph.height() != main.height()) return false;
+            for (int i = 0; i < segment.usedSpans; i++) {
+                var pass = segment.spans.get(i);
                 if (pass.slot != slots[i] || !pass.name.equals(stages[i]) || pass.access() != accesses[i]) return false;
             }
             return true;
         }
 
-        void execute(PresentationTarget main) {
-            for (int i = 0; i < usedSpans; i++) {
-                var target = spans.get(i).target;
+        private Segment submitted() {
+            frames.checkThread();
+            if (recording == null || !recording.sealed) throw new IllegalStateException("Expired graph interval");
+            return recording;
+        }
+
+        void execute(PresentationTarget main, Segment submitted) {
+            if (recording != null || !submitted.sealed) throw new IllegalStateException("Invalid graph submission");
+            for (int i = 0; i < submitted.usedSpans; i++) {
+                var target = submitted.spans.get(i).target;
                 if (target != bindings[i]) {
                     graph.importPresentationTarget(slots[i].name(), target);
                     bindings[i] = target;
                 }
             }
-            graph.execute(device, main);
+            recording = submitted;
+            try {
+                graph.execute(device, main);
+            } finally {
+                recording = null;
+            }
             counts.indirectPasses += draws;
             counts.indirectUpdates += updates;
         }
@@ -578,22 +579,24 @@ public final class WorldGraph implements AutoCloseable {
         return p;
     }
 
-    private final ArrayList<IndirectWork> culling = new ArrayList<>(8);
     private final IndirectWork.Clip clip = new IndirectWork.Clip();
-    private boolean clearsAttachments;
-
-    private int storageBindings;
 
     /** Indexed SSBO slots used by graphics commands, including frames with no compute work. */
-    public void useStorageBinding(int slot) { storageBindings = Math.max(storageBindings, slot); }
+    public void useStorageBinding(int slot) {
+        writable();
+        segment.storageBindings = Math.max(segment.storageBindings, slot);
+    }
 
-    public void withCulling(IndirectWork state) { culling.add(state); }
+    public void withCulling(IndirectWork state) {
+        writable();
+        segment.culling.add(state);
+    }
 
     private int prepareCulling() {
         clip.reset();
-        int bindings = storageBindings;
-        for (int i = 0; i < culling.size(); i++) {
-            bindings = Math.max(bindings, culling.get(i).prepare(clip));
+        int bindings = segment.storageBindings;
+        for (int i = 0; i < segment.culling.size(); i++) {
+            bindings = Math.max(bindings, segment.culling.get(i).prepare(clip));
         }
         return bindings;
     }
@@ -621,56 +624,62 @@ public final class WorldGraph implements AutoCloseable {
     }
 
     public void submit() {
+        writable();
         // Consecutive external draws often have no Host geometry between them.
         // A closed, empty batch can still own a block slot that needs recycling.
-        if (usedBlocks == 0 && work.isEmpty()) return;
-        endBatch();
+        consume();
+        if (segment.usedBlocks == 0 && segment.work.isEmpty()) return;
         if (shared) bindShared();
-        if (work.isEmpty()) { reset(); return; }
+        if (segment.work.isEmpty()) {
+            geometry.reset();
+            clearCommands();
+            return;
+        }
         Target confirmed = frames.submitting();
         boolean success = false;
-        try {
+        try (var upload = geometry.lock()) {
+            segment.sealed = true;
             var main = leases.borrow(confirmed, Slot.MAIN);
             int checked = 1 << Slot.MAIN.ordinal();
-            for (int i = 0; i < usedSpans; i++) {
-                var p = spans.get(i);
+            for (int i = 0; i < segment.usedSpans; i++) {
+                var p = segment.spans.get(i);
                 int bit = 1 << p.slot.ordinal();
                 var active = (checked & bit) == 0 ? leases.borrow(targets, p.slot) : leases.current(p.slot);
                 if (p.target != active) throw new IllegalStateException("Stale " + p.slot);
                 checked |= bit;
             }
             int bindings = prepareCulling();
-            state.save(units, clearsAttachments, clearsAttachments, effects, bindings != 0);
+            state.save(segment.units, segment.clearsAttachments, segment.clearsAttachments, segment.effects, bindings != 0);
             try (var boundary = bindings == 0 ? null : HostGlState.captureIndirectDrawBindings(1, bindings)) {
                 stream.upload();
                 if (models!=null) models.upload(stream);
                 if (particles!=null) particles.upload(stream);
                 if (weather!=null) weather.upload(stream);
                 device.invalidateState();
-                plan(main).execute(main);
-                for (int i = 0; i < culling.size(); i++) culling.get(i).submitted();
+                plan(main).execute(main, segment);
+                for (int i = 0; i < segment.culling.size(); i++) segment.culling.get(i).submitted();
                 counts.submitted++;
-                counts.trace.submit(spans.getFirst().name, spans.get(usedSpans-1).name, usedSpans, work.size());
+                counts.trace.submit(segment.spans.getFirst().name, segment.spans.get(segment.usedSpans-1).name, segment.usedSpans, segment.work.size());
             } finally {
-                state.restore(units);
+                state.restore(segment.units);
                 device.invalidateState();
             }
             success = true;
         } finally {
-            reset();
-            frames.completed(success);
+            try { clearCommands(); }
+            finally { frames.completed(success); }
         }
     }
 
-    private void reset() {
+    private void clearCommands() {
+        segment.sealed = false;
         runs.clear();
-        culling.clear();
-        storageBindings = 0;
-        clearsAttachments = false;
-        current = null;
-        work.clear();
-        for (int i = 0; i < usedSpans; i++) spans.get(i).indirect = null;
-        usedSpans = usedBlocks = units = effects = 0;
+        segment.culling.clear();
+        segment.storageBindings = 0;
+        segment.clearsAttachments = false;
+        segment.work.clear();
+        for (int i = 0; i < segment.usedSpans; i++) segment.spans.get(i).indirect = null;
+        segment.usedSpans = segment.usedBlocks = segment.units = segment.effects = 0;
         stream.clear();
         if (models!=null) models.clear();
         if (particles!=null) particles.clear();
@@ -678,6 +687,8 @@ public final class WorldGraph implements AutoCloseable {
     }
 
     @Override public void close() {
+        frames.checkThread();
+        if (segment != null) throw new IllegalStateException("Closing an active graph");
         for (var plan : plans) plan.close();
         plans.clear();
         outline.close();
@@ -688,5 +699,6 @@ public final class WorldGraph implements AutoCloseable {
         if (particles!=null) particles.close();
         if (weather!=null) weather.close();
         stream.close();
+        geometry.close();
     }
 }

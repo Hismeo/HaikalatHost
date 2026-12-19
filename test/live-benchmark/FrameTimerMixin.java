@@ -17,6 +17,16 @@ import org.spongepowered.asm.mixin.injection.callback.CallbackInfoReturnable;
 @Mixin(targets = "com.haikalat.host.minecraft.frame.ClientDrawer", remap = false)
 abstract class FrameTimerMixin {
     @Unique private VisualClock hostperf$clock;
+    @Unique private boolean hostperf$sawLightmap;
+
+    // Older frame implementations do not have a separate light upload.
+    @Inject(method = "uploadLight", at = @At("RETURN"), require = 0)
+    private void hostperf$lightmapUploaded(CallbackInfo ci) {
+        if (!hostperf$sawLightmap) {
+            hostperf$sawLightmap = true;
+            if (Boolean.getBoolean("hostperf.verifySemantics")) System.out.println("HOSTPERF CPU lightmap uploaded");
+        }
+    }
 
     @Inject(method = "lightmap", at = @At("HEAD"))
     private void hostperf$beforeWorld(CallbackInfoReturnable<Integer> ci) {

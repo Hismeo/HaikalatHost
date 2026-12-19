@@ -7,6 +7,25 @@ import org.junit.jupiter.api.Test;
 import static org.junit.jupiter.api.Assertions.*;
 
 class AdmissionWindowTest {
+    @Test void newEdgesWaitOnlyUntilTheirFirstDeadline() {
+        var window = new AdmissionWindow();
+        long first = 100_000_000L;
+        window.frame(first, 5, 2);
+        assertEquals(0, window.edgeDeadline(first)); // initial load
+        long step = first + 1_000_000L;
+        window.frame(step, 6, 3);
+        long until = window.edgeDeadline(step);
+        assertEquals(step + 100_000_000L, until);
+        assertEquals(until, window.edgeDeadline(step + 1));
+        assertEquals(0, window.edgeDeadline(0));
+        window.frame(step + 2, 7, 3);
+        assertEquals(until, window.edgeDeadline(step)); // continuous movement
+        window.frame(until, 7, 3);
+        assertEquals(0, window.edgeDeadline(step));
+        window.frame(until + 1, 40, 31);
+        assertEquals(0, window.edgeDeadline(until + 1)); // teleport
+    }
+
     @Test void dispatchBurstIsIndependentOfBacklogCapacity() {
         var window = new AdmissionWindow();
         var budget = new UploadBudget(64,4L<<20);
@@ -23,6 +42,24 @@ class AdmissionWindowTest {
         assertEquals(24,window.captureLimit(8,budget,128*1024,false));
         assertEquals(16,window.captureLimit(8,budget,512*1024,false));
         assertEquals(16,window.captureLimit(8,budget,64*1024,true));
+    }
+
+    @Test void onlyUnblockedFirstMeshesMayBorrowFromTheNextBatch() {
+        var window = new AdmissionWindow();
+        var budget = new UploadBudget(18, 4L<<20);
+        assertEquals(18,window.captureLimit(8,budget,64*1024,false,0));
+        assertEquals(18,window.captureLimit(8,budget,64*1024,false,10));
+        assertEquals(23,window.captureLimit(8,budget,64*1024,false,23));
+        assertEquals(32,window.captureLimit(8,budget,64*1024,false,80));
+        assertEquals(16,window.captureLimit(8,budget,64*1024,true,80));
+    }
+
+    @Test void lookaheadRespectsBothTheByteEstimateAndTheWorkerLimit() {
+        var window = new AdmissionWindow();
+        var budget = new UploadBudget(32, 3L<<20);
+        assertEquals(24,window.captureLimit(8,budget,256*1024,false,40));
+        assertEquals(16,window.captureLimit(8,budget,512*1024,false,40));
+        assertEquals(8,window.captureLimit(2,budget,64*1024,false,40));
     }
 
     @Test void completedWorkOnlyReleasesTwoMoreTicketsPerWorker() {

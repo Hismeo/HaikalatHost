@@ -1,0 +1,5 @@
+series,variant,leg,processes,steps,completed,idle_by_150,loads,unloads,chunks_min,chunks_max,terminal_load_ms_p50,terminal_load_ms_p95,first_compiled_ms_p50,first_compiled_ms_p95,idle_ms_p50,idle_ms_p95,after_load_ms_p50,after_load_ms_p95,uncompiled_100_p50,uncompiled_100_p95,dirty_100_p50,dirty_100_p95,replace_150_p50,replace_150_p95,max_uploads_p50,max_uploads_p95,max_dirty_p50,max_dirty_p95
+paircheck,beforemap,1,2,48,48,47,1680,1680,1021,1021,69.8636,114.8378,106.8634,140.4081,106.8634,140.4081,37.0846,55.583,0,38,0,67,45,62,23,32,288,315
+paircheck,beforemap,2,2,48,48,48,1680,1680,1021,1021,57.6606,79.5889,0.0,39.5655,58.0876,79.5889,0.0,0.0,0,0,0,0,1,22,5,26,5,75
+paircheck,finishedmap,1,2,48,48,48,1680,1680,1021,1021,68.1542,115.887,102.7009,139.5554,102.7009,139.5554,35.4439,56.1236,0,30,0,69,22,31,32,34,291,312
+paircheck,finishedmap,2,2,48,48,48,1680,1680,1021,1021,63.2052,101.8294,0.0,44.7718,64.0981,101.8294,0.0,0.0,0,0,0,0,2,26,5,31,5,87

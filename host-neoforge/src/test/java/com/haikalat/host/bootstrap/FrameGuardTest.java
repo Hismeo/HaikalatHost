@@ -31,6 +31,42 @@ class FrameGuardTest {
         type.methods.add(new MethodNode(ACC_PUBLIC, "host$renderFrame", "(ZJZ)Z", null, null));
     }
 
+    @Test void aModifiedLightmapKeepsItsOriginalUpdateIncludingTheUpload() throws IOException {
+        var light = read("net/minecraft/client/renderer/LightTexture");
+        FrameGuard.install(light);
+        assertTrue(FrameGuard.splitLightmap());
+        for (var name : List.of("updateLightTexture", "calculateDarknessScale", "getDarknessGamma",
+                "notGamma", "getBrightness", "clampColor")) {
+            var code = light.methods.stream().filter(m -> m.name.equals(name)).findFirst().orElseThrow().instructions;
+            var foreign = new InsnNode(NOP);
+            code.insert(foreign);
+            FrameGuard.install(light);
+            assertFalse(FrameGuard.splitLightmap());
+            code.remove(foreign);
+            FrameGuard.install(light);
+            assertTrue(FrameGuard.splitLightmap());
+        }
+    }
+
+    @Test void modifiedPollOrSwapRetainsTheNativeWindowPath() throws IOException {
+        var window = read("com/mojang/blaze3d/platform/Window");
+        var system = read("com/mojang/blaze3d/systems/RenderSystem");
+        FrameGuard.install(window);
+        FrameGuard.install(system);
+        assertTrue(FrameGuard.splitWindow());
+        for (var name : List.of("updateDisplay", "updateFullscreen", "flipFrame")) {
+            var type = name.equals("flipFrame") ? system : window;
+            var code = type.methods.stream().filter(m -> name.equals(m.name)).findFirst().orElseThrow().instructions;
+            var foreign = new InsnNode(NOP);
+            code.insert(foreign);
+            FrameGuard.install(type);
+            assertFalse(FrameGuard.splitWindow());
+            code.remove(foreign);
+            FrameGuard.install(type);
+            assertTrue(FrameGuard.splitWindow());
+        }
+    }
+
     @Test void onlyAuditedCodeBranchesFromClearToFrameLimit() throws IOException {
         var type = client();
         assertFalse(FrameGuard.splice(type));

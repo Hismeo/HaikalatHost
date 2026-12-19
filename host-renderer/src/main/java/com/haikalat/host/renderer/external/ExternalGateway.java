@@ -9,7 +9,7 @@ import com.kaleblangley.haikalat.core.command.CommandBuffer;
 import com.kaleblangley.haikalat.core.device.GlRenderDevice;
 
 /** A listener may request real GL once, then execute many operations against it. */
-public final class ExternalGateway implements ExternalDraw {
+public final class ExternalGateway implements ExternalDraw, ExternalBarrier {
     private final FrameCoordinator frames;
     private final WorldGraph graph;
     private final Counters counters;
@@ -76,10 +76,10 @@ public final class ExternalGateway implements ExternalDraw {
         if (inEvent) flushTranslated();
     }
 
-    public void beforeObject() {
+    @Override public void beforeObject() {
         graph.submit();
         counters.externalDraws++;
     }
 
-    public void returned() { frames.revalidate(graph.bound()); }
+    @Override public void returned() { frames.revalidate(graph.bound()); }
 }

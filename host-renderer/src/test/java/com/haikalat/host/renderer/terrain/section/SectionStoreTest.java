@@ -40,6 +40,34 @@ class SectionStoreTest {
         for (int i=0;i<Cell.COUNT;i++) assertEquals(i,Cell.index(Cell.x(i),Cell.y(i),Cell.z(i)));
     }
 
+    @Test void queriesSeeOnlyCompletedColumnChangesIncludingSameCoordinateReload() {
+        var report = store.queries();
+        store.publish(first, SectionMesh.EMPTY, null);
+        assertFalse(report.compiled(0, 0, 0));
+        report.publish();
+        assertTrue(report.compiled(0, 0, 0));
+        assertFalse(report.visible(0, 0, 0));
+        first.select(7);
+        assertFalse(report.visible(0, 0, 0));
+        report.publish();
+        assertTrue(report.visible(0, 0, 0));
+        store.unload(0, 0);
+        assertFalse(report.compiled(0, 0, 0));
+        assertFalse(report.visible(0, 0, 0));
+        store.loaded(0, 0);
+        store.synchronize(Inputs.frame(0, 0, 0), source);
+        var replacement = store.find(0, 0, 0);
+        assertNotSame(first, replacement);
+        store.publish(replacement, SectionMesh.EMPTY, null);
+        assertFalse(report.compiled(0, 0, 0));
+        report.publish();
+        assertTrue(report.compiled(0, 0, 0));
+        assertFalse(report.visible(0, 0, 0));
+        store.clear();
+        report.publish();
+        assertFalse(report.compiled(0, 0, 0));
+    }
+
     @Test void sameColumnDoesNotRebuildStoreOrReplaceSection() {
         assertFalse(store.synchronize(Inputs.frame(15,0,12),source));
         assertSame(first,store.find(0,0,0));

@@ -26,6 +26,7 @@ public final class FrameGuard {
 
     private static volatile int verified;
     private static volatile boolean surfaceDelta;
+    private static volatile boolean stockWindow, stockFlip, stockLight;
 
     private FrameGuard() {}
 
@@ -35,6 +36,8 @@ public final class FrameGuard {
 
     /** 21.1.267 passes delta ticks to overlays and screens. 21.1.215 passes partial ticks. */
     public static boolean surfaceDelta() { return surfaceDelta; }
+    public static boolean splitWindow() { return stockWindow && stockFlip; }
+    public static boolean splitLightmap() { return stockLight; }
 
     static synchronized void install(ClassNode node) {
         switch (node.name.substring(node.name.lastIndexOf('/') + 1)) {
@@ -45,8 +48,24 @@ public final class FrameGuard {
                     "712b4da5b132cf2d4ddd62b05f3d514ba1d2881c052fdfeb1cae74699e4133d9"));
             case "GuiLayerManager" -> register(node, LAYERS, stockLayers(node));
             case "RenderTarget" -> register(node, BLIT, stockBlit(node));
+            case "LightTexture" -> stockLight = stockLightmap(node);
+            case "Window" -> stockWindow = matches(node, "updateDisplay",
+                    "12703b7a0673553c32cd0d41344641c9e0aab7cc326d9da7e31675021eb61fe2")
+                    && matches(node, "updateFullscreen",
+                    "a65377ceddeb70230b120ff809f9d4eb925022f941d6182eff01209ce3e987fb");
+            case "RenderSystem" -> stockFlip = matches(node, "flipFrame",
+                    "dcf108c2c4d20afcd564f2282d14ca9f58fa97efcec62ef31709e349d8415c7f");
             default -> throw new IllegalArgumentException(node.name);
         }
+    }
+
+    private static boolean stockLightmap(ClassNode node) {
+        return matches(node, "updateLightTexture", "f74b4549e8dce0624b8940094611676d32a1550b17b8fe2c1dbd6c41706f3af4")
+                && matches(node, "getDarknessGamma", "0dbecf9edea28d9d32261f0cfe1381a290e94820e89da555e8bc38f51b4a840e")
+                && matches(node, "calculateDarknessScale", "f3f375601cb581767414fbd74e1961596abe2d841449f9134dc2c00f1c84cd74")
+                && matches(node, "notGamma", "160f0ab3abb940d7fbea4b18d5b6cb921d32c219994576e053e1bc1625c3adab")
+                && matches(node, "clampColor", "5d0ff24c666cf5ea6619493d267f62d88087eb604a3183972a06b26edf6aef20")
+                && matches(node, "getBrightness", "2ebefa9f2ca928c80d551fb5fb6ba1e244ec49ede0d8a4292599a750de148878");
     }
 
     private static void register(ClassNode node, int bit, boolean accepted) {

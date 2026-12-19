@@ -1,7 +1,7 @@
 package com.haikalat.host.minecraft.section;
 
 import com.haikalat.host.minecraft.neoforge.model.ExtraGeometry;
-import com.haikalat.host.renderer.api.input.SectionInput;
+import com.haikalat.host.renderer.api.input.BorderInput;
 import net.minecraft.client.Minecraft;
 import net.minecraft.client.multiplayer.ClientLevel;
 import net.minecraft.core.Direction;
@@ -17,7 +17,7 @@ import net.neoforged.neoforge.client.model.data.ModelData;
 import it.unimi.dsi.fastutil.longs.Long2ObjectOpenHashMap;
 
 /** Copy just the 3x3x3 neighborhood used by admitted jobs. Overlap is shared within one admission round. */
-public final class SectionCapture implements SectionInput {
+public final class SectionCapture implements BorderInput {
     private static final Direction[] DIRECTIONS = Direction.values();
     private final CaptureColumns columns;
     private final ExtraGeometry.AirDispatch airEvents;
@@ -102,7 +102,7 @@ public final class SectionCapture implements SectionInput {
         capturing = true;
     }
 
-    @Override public Snapshot capture(int x, int y, int z) {
+    @Override public View capture(int x, int y, int z) {
         var extra = ExtraGeometry.capture(level,SectionPos.of(x,y,z));
         var origin = columns.get(x,z);
         LevelChunk center = origin.chunk;

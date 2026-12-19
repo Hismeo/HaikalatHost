@@ -7,51 +7,38 @@ import com.haikalat.host.renderer.api.event.StageHooks.Batch;
 import com.haikalat.host.renderer.api.event.StageHooks.Dimension;
 import com.haikalat.host.renderer.api.event.StageHooks.Stage;
 import com.haikalat.host.renderer.api.event.Fog;
+import com.haikalat.host.renderer.api.frame.CpuFrames;
 import com.haikalat.host.renderer.api.input.FrameInput;
 import com.haikalat.host.renderer.api.input.ParticleBatch;
 import com.haikalat.host.renderer.api.input.SkyState;
 import com.haikalat.host.renderer.api.input.WorldInput;
+import com.haikalat.host.renderer.api.input.WorldSources;
 import com.haikalat.host.renderer.api.interop.Target.Slot;
-import com.haikalat.host.renderer.blockentity.BlockEntities;
+import com.haikalat.host.renderer.api.interop.Targets;
 import com.haikalat.host.renderer.diagnostics.Counters;
-import com.haikalat.host.renderer.entity.Entities;
 import com.haikalat.host.renderer.external.ExternalGateway;
 import com.haikalat.host.renderer.graph.WorldGraph;
-import com.haikalat.host.renderer.model.ModelDraw;
-import com.haikalat.host.renderer.model.WorldText;
-import com.haikalat.host.renderer.overlay.Overlays;
-import com.haikalat.host.renderer.particle.Particles;
 import com.haikalat.host.renderer.runtime.FrameCoordinator;
-import com.haikalat.host.renderer.scene.Frustum;
 import com.haikalat.host.renderer.sky.SkyRenderer;
 import com.haikalat.host.renderer.sky.cloud.CloudRenderer;
 import com.haikalat.host.renderer.sky.fog.FogModel;
 import com.haikalat.host.renderer.terrain.TerrainWorld;
-import com.haikalat.host.renderer.weather.WeatherRenderer;
-import com.haikalat.host.renderer.weather.border.BorderRenderer;
 
 /** The only world scheduler. Synchronous callbacks are interleaved with graph intervals, never replayed. */
 public final class WorldRenderer implements WorldLayout.View, AutoCloseable {
     private final WorldGraph graph;
     private final ExternalGateway gateway;
     private final TerrainWorld terrain;
-    private final Frustum frustum=new Frustum();
     private final FogModel fogModel=new FogModel();
     private final SkyRenderer sky=new SkyRenderer();
     private final CloudRenderer clouds=new CloudRenderer();
-    private final WeatherRenderer weather=new WeatherRenderer();
-    private final BorderRenderer border=new BorderRenderer();
-    private final ModelDraw models;
-    private final Entities entities;
-    private final BlockEntities blocks;
-    private final Particles particles;
-    private final Overlays overlays;
-    private WorldInput input;
+    private final WorldCollector collect;
+    private Targets targets;
     private StageHooks hooks;
     private FrameInput frame;
     private SkyState atmosphere;
     private Fog skyFog, fog;
-    private boolean separate, outline;
+    private boolean separate, outline, reordered;
     private final boolean deferred;
     private final Counters counters;
 
@@ -61,34 +48,31 @@ public final class WorldRenderer implements WorldLayout.View, AutoCloseable {
         graph=new WorldGraph(frames,counters,options);
         gateway=new ExternalGateway(frames,graph,counters);
         terrain=new TerrainWorld(counters,options.terrain());
-        models=new ModelDraw(graph);
-        var text=new WorldText(graph);
-        entities=new Entities(frustum,terrain,graph,gateway,counters,models,text);
-        blocks=new BlockEntities(models,text,frustum,gateway);
-        particles=new Particles(graph,frustum,gateway);
-        overlays=new Overlays(graph,text);
+        collect = new WorldCollector(graph.geometry(), terrain, gateway, counters);
     }
 
     public TerrainWorld terrain() { return terrain; }
 
-    public void render(WorldInput data) {
-        input=data;
-        hooks=data.hooks();
+    public void render(WorldInput data, WorldSources sources, Targets targets, StageHooks hooks) {
+        this.targets = targets;
+        this.hooks = hooks;
+        collect.begin(sources);
         try {
-            frame=input.frame();
-            graph.begin(frame,input.targets());
+            frame=data.frame();
+            atmosphere=data.sky();
+            graph.begin(frame, targets, CpuFrames.index(data.ticket()));
             WorldLayout.render(this);
             graph.submit();
             terrain.submitted();
         } finally {
-            models.discardSheets();
+            collect.end();
             try {
                 try { graph.end(); }
                 finally { hooks.endView(); }
             }
             finally {
-                input=null;
-                hooks=null;
+                this.targets = null;
+                this.hooks = null;
                 frame=null;
                 atmosphere=null;
             }
@@ -96,7 +80,7 @@ public final class WorldRenderer implements WorldLayout.View, AutoCloseable {
     }
 
     @Override public boolean separate() {
-        separate=input.targets().separateTransparency();
+        separate=targets.separateTransparency();
         return separate;
     }
 
@@ -104,7 +88,7 @@ public final class WorldRenderer implements WorldLayout.View, AutoCloseable {
         graph.stage(pass.name());
         switch (pass) {
             case PREPARE -> {
-                atmosphere=input.sky();
+                collect.prepare(frame);
                 fogModel.sample(frame,atmosphere);
                 skyFog=hooks.fog(fogModel.range(atmosphere,true,frame.distance()),true);
                 graph.clear(Slot.MAIN,skyFog.red(),skyFog.green(),skyFog.blue(),0);
@@ -118,52 +102,53 @@ public final class WorldRenderer implements WorldLayout.View, AutoCloseable {
                 fog=hooks.fog(fogModel.range(atmosphere,false,frame.distance()),false);
             }
             case VISIBILITY -> {
-                frustum.update(frame);
-                terrain.update(frame,input.sections(),frustum);
+                // Apply any changes from the sky and fog hooks before accepting worker results.
+                collect.refreshColumns(frame);
+                terrain.beginUpload(frame);
+                reordered = collect.select(frame);
             }
-            case BUILD -> terrain.build(frame,input.sections());
+            case BUILD -> {
+                collect.sections(frame, reordered);
+                terrain.finishUpload(frame, reordered);
+            }
             case SOLID -> layer(Layer.SOLID,Slot.MAIN,Stage.SOLID);
             case MIPPED -> layer(Layer.CUTOUT_MIPPED,Slot.MAIN,Stage.CUTOUT_MIPPED);
             case CUTOUT -> layer(Layer.CUTOUT,Slot.MAIN,Stage.CUTOUT);
             case ENTITIES -> {
                 hooks.prepareEntities();
-                models.frame(fog,hooks.darkLighting());
-                models.time(frame.time());
-                if (input.targets().separateTransparency()) {
+                if (targets.separateTransparency()) {
                     clearDepthCopy(Slot.ITEMS);
                     graph.clear(Slot.WEATHER,0,0,0,0);
                 }
-                if (input.targets().outlines()) graph.clear(Slot.OUTLINE,0,0,0,0);
-                outline=entities.render(frame,input.entities());
+                if (targets.outlines()) graph.clear(Slot.OUTLINE,0,0,0,0);
+                graph.beginShared();
+                outline = collect.entities(frame, fog, hooks.darkLighting());
+                graph.endShared();
                 finish(Batch.ENTITIES);
                 event(Stage.ENTITIES);
             }
             case BLOCK_ENTITIES -> {
-                outline |= blocks.render(frame,terrain,input.blockEntities());
+                outline |= collect.blocks(frame);
                 finish(Batch.BLOCK_ENTITIES);
                 outline |= hooks.consumeOutlineRequest();
-                if (outline && input.targets().outlines()) graph.composite(true);
+                if (outline && targets.outlines()) graph.composite(true);
                 event(Stage.BLOCK_ENTITIES);
             }
-            case DAMAGE -> {
-                overlays.begin(frame,fog);
-                input.overlays().damage(overlays);
-            }
+            case DAMAGE -> collect.damage(frame, fog, graph.target(Slot.MAIN).height());
             case OVERLAYS -> {
-                var source=input.overlays();
-                if (source.hasHighlight()) {
+                if (collect.hasHighlight()) {
                     graph.submit();
-                    source.highlight(overlays);
-                    gateway.returned();
+                    try { collect.highlight(); }
+                    finally { gateway.returned(); }
                 }
-                overlays.debug(source);
-                if (models.hasSheets()) {
+                collect.debug();
+                if (collect.hasSheets()) {
                     if (!hooks.emptyBatch(Batch.TAIL)) finish(Batch.TAIL);
-                    models.flushSheets();
+                    collect.sheets();
                 }
                 finish(Batch.OVERLAYS);
             }
-            case SOLID_PARTICLES -> particles.draw(frame,fog,input.particles(),ParticleBatch.Pass.OPAQUE);
+            case SOLID_PARTICLES -> collect.particles(frame, fog, ParticleBatch.Pass.OPAQUE);
             case TRANSLUCENT -> {
                 if (separate) clearDepthCopy(Slot.TRANSLUCENT);
                 layer(Layer.TRANSLUCENT,separate?Slot.TRANSLUCENT:Slot.MAIN,Stage.TRANSLUCENT);
@@ -176,7 +161,7 @@ public final class WorldRenderer implements WorldLayout.View, AutoCloseable {
                     hooks.particleTarget(true);
                 }
                 try {
-                    particles.draw(frame,fog,input.particles(),separate?ParticleBatch.Pass.ALL:ParticleBatch.Pass.TRANSPARENT);
+                    collect.particles(frame, fog, separate?ParticleBatch.Pass.ALL:ParticleBatch.Pass.TRANSPARENT);
                     event(Stage.PARTICLES);
                 } finally {
                     if (separate) hooks.particleTarget(false);
@@ -191,16 +176,16 @@ public final class WorldRenderer implements WorldLayout.View, AutoCloseable {
                 hooks.prepareWeather(separate);
                 try {
                     if (!dimension(Dimension.WEATHER))
-                        weather.render(graph,frame,input.weather(),atmosphere.rain(),fog,separate);
+                        collect.precipitation(frame, fog, atmosphere.rain(), separate);
                     event(Stage.WEATHER);
-                    border.render(graph,frame,input.weather().border(),separate);
+                    collect.border(frame, separate);
                 } finally {
                     hooks.finishWeather(separate);
                 }
                 if (separate) graph.composite(false);
             }
             case DEBUG -> {
-                overlays.sections(terrain,input.overlays());
+                collect.sectionDebug();
                 finish(Batch.TAIL);
             }
         }
@@ -217,9 +202,9 @@ public final class WorldRenderer implements WorldLayout.View, AutoCloseable {
     }
 
     private void event(Stage stage) {
+        graph.consume();
         gateway.event(hooks,stage);
-        frame=input.frame();
-        graph.refresh(frame);
+        refreshView();
     }
 
     private boolean dimension(Dimension effect) {
@@ -227,12 +212,19 @@ public final class WorldRenderer implements WorldLayout.View, AutoCloseable {
         graph.submit();
         boolean claimed=hooks.dimension(effect);
         gateway.returned();
-        frame=input.frame();
-        graph.refresh(frame);
+        refreshView();
         return claimed;
     }
 
+    private void refreshView() {
+        var next = collect.refresh(frame);
+        if (next == frame) return;
+        graph.refresh(next);
+        frame = next;
+    }
+
     private void finish(Batch batch) {
+        graph.consume();
         if (hooks.emptyBatch(batch)) {
             counters.emptyBatches++;
             if (graph.pending()) {

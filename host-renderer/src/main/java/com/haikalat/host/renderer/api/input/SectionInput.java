@@ -4,8 +4,10 @@ import com.haikalat.host.renderer.api.asset.Layer;
 import com.haikalat.host.renderer.api.asset.Sprite;
 import com.haikalat.host.renderer.api.input.Cell.Face;
 
-/** The render thread owns capture. Each snapshot has a single worker and a bounded lifetime. */
+/** The client owns capture. Each snapshot has a single worker and a bounded lifetime. */
 public interface SectionInput {
+    enum Change { LOAD, UNLOAD, DIRTY, URGENT, LIGHT, VISIBILITY }
+
     boolean loaded(int x, int z);
     /** A set bit means the cells in this section are known to be air. Geometry extensions are still gathered. */
     default long knownAir(int x, int z, int bottom, int count) { return 0; }

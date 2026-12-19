@@ -1,10 +1,14 @@
 package com.haikalat.host.renderer.api;
 
+import com.haikalat.host.renderer.api.event.StageHooks;
 import com.haikalat.host.renderer.api.frame.FrameCollector;
 import com.haikalat.host.renderer.api.frame.FrameData.Tick;
 import com.haikalat.host.renderer.api.frame.FrameDrawer;
 import com.haikalat.host.renderer.api.input.RenderOptions;
+import com.haikalat.host.renderer.api.input.SectionInput;
 import com.haikalat.host.renderer.api.input.WorldInput;
+import com.haikalat.host.renderer.api.input.WorldSources;
+import com.haikalat.host.renderer.api.interop.Targets;
 import com.haikalat.host.renderer.api.output.RenderStats;
 import com.haikalat.host.renderer.api.output.SectionView;
 import com.haikalat.host.renderer.api.output.TerrainStorage;
@@ -50,12 +54,12 @@ public final class HostRenderer implements AutoCloseable {
     public boolean active() { return frames.active(); }
     public long generation() { return frames.generation(); }
 
-    public boolean render(WorldInput input) {
-        if (closed || !frames.begin(input.targets())) return false;
+    public boolean render(WorldInput input, WorldSources sources, Targets targets, StageHooks hooks) {
+        if (closed || input.generation() != generation() || !frames.begin(targets)) return false;
         try {
             stats.begin();
             if (world == null) world = new WorldRenderer(frames, stats, options);
-            world.render(input);
+            world.render(input, sources, targets, hooks);
             return true;
         } finally {
             frames.end();
@@ -64,13 +68,11 @@ public final class HostRenderer implements AutoCloseable {
         }
     }
 
-    public void loaded(int x, int z) { if (world != null) world.terrain().loaded(x, z); }
-    public void unloaded(int x, int z) { if (world != null) world.terrain().unloaded(x, z); }
-    public void dirty(int sx, int sy, int sz, boolean urgent) {
-        if (world != null) world.terrain().dirty(sx, sy, sz, urgent);
+    public void sectionChanged(SectionInput.Change change, int x, int y, int z) {
+        frames.checkThread();
+        if (world != null) world.terrain().collector().change(change, x, y, z);
     }
-    public void lightChanged(int sx, int sy, int sz) { if (world != null) world.terrain().lightChanged(sx, sy, sz); }
-    public void invalidateVisibility() { if (world != null) world.terrain().invalidate(); }
+
     public boolean compiled(int x, int y, int z) { return world != null && world.terrain().compiled(x, y, z); }
     public boolean visible(int x, int y, int z) { return world != null && world.terrain().visible(x, y, z); }
     public boolean ready() { return world != null && world.terrain().drained(); }

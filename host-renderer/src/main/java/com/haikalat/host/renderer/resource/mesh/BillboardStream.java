@@ -2,7 +2,6 @@ package com.haikalat.host.renderer.resource.mesh;
 
 import com.haikalat.host.renderer.diagnostics.Counters;
 import com.kaleblangley.haikalat.core.command.CommandBuffer;
-import org.joml.Vector3fc;
 
 import static org.lwjgl.opengl.GL46C.*;
 
@@ -41,21 +40,8 @@ public final class BillboardStream implements AutoCloseable {
     public int vao() { return vao; }
     public int size() { return batch.instances(); }
 
-    public void add(float x, float y, float z, float size, Vector3fc a, Vector3fc b, int tint, int light,
-                    float u0, float v0, float u1, float v1) {
-        batch.next().putFloat(x).putFloat(y).putFloat(z).putFloat(size)
-                .putFloat(a.x()).putFloat(a.y()).putFloat(a.z())
-                .putFloat(b.x()).putFloat(b.y()).putFloat(b.z())
-                .putInt(tint).putInt(light)
-                .putFloat(u0).putFloat(v0).putFloat(u1).putFloat(v1);
-    }
-
-    /** Coordinates are rounded after camera subtraction, before the GPU selects a corner. */
-    public void column(float x0,float z0,float x1,float z1,float top,float bottom,
-                       float u0,float v0,float u1,float v1,int tint,int light) {
-        batch.next().putFloat(x0).putFloat(z0).putFloat(x1).putFloat(z1)
-                .putFloat(top).putFloat(bottom)
-                .putFloat(u0).putFloat(v0).putFloat(u1).putFloat(v1).putInt(tint).putInt(light);
+    public void using(GeometryBuffer page) {
+        batch.using(column ? page.columns() : page.billboards());
     }
 
     public int order(int first, int count) {

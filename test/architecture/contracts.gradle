@@ -27,15 +27,36 @@ tasks.register('verifyRendererContracts') {
             if (code =~ /\.(?:renderLevel|renderSectionLayer|compileSections|renderEntity|renderSnowAndRainInternal|renderCloudsInternal|renderItemInHand|renderHandsWithItems|blitToScreen)\s*\(/
                     || code =~ /\.(?:particleEngine|gameRenderer|gui|layerManager)\.render\s*\(/)
                 fail("Stock rendering phase called in $path")
-            if (path == 'minecraft/frame/ClientCollector.java'
-                    && code =~ /(?:RenderSystem|GlStateManager|org\.lwjgl|\.render\s*\(|\.draw\s*\(|\.updateDisplay\s*\()/)
+            if (path in ['minecraft/frame/ClientCollector.java', 'minecraft/frame/LightmapSampler.java']
+                    && code =~ /(?:RenderSystem|GlStateManager|org\.lwjgl|\.(?:upload|getId|render|draw|updateDisplay|updateLightTexture)\s*\()/)
                 fail("Frame collection emitted a draw in $path")
+            if (path == 'minecraft/frame/ClientDrawer.java'
+                    && code =~ /(?:handleAccumulatedMovement|pauseGame|prepareCullFrustum|\.pick)\s*\(/)
+                fail("Client input returned to the drawer in $path")
+            if (path != 'minecraft/frame/ClientWindow.java' && code =~ /\.(?:updateDisplay|glfwSwapBuffers)\s*\(/)
+                fail("Presentation must have one owner in $path")
+            if (code =~ /\.(?:flipFrame|updateFullscreen)\s*\(/)
+                fail("Combined window calls can present twice in $path")
+            if (path ==~ /minecraft\/(?:scene\/Environment|lifecycle\/WorldView|entity\/(?:EntityInput|EntityLayers|BlockInput|SkullAssets)|model\/(?:WorldFont|Items|VillageTextures)|overlay\/(?:Cracks|OverlayData)|particle\/ParticleInput)\.java/
+                    && code =~ /(?:RenderSystem|GlStateManager|org\.lwjgl\.opengl|\.getTextureManager\(|\.getGlyph\(|\.getRandomGlyph\(|\.render\s*\()/)
+                fail("A game sampler reached a native draw or resource resolver in $path")
             if (path != 'minecraft/neoforge/stage/WorldHooks.java' && code =~ /\.(?:renderSky|renderClouds|renderSnowAndRain)\s*\(/)
                 fail("Unscoped dimension rendering in $path")
         }
         if (actual != registered || registered.size() != spec.client.size()) fail("Mixin config mismatch: $actual vs $registered")
         isolated.each { source ->
             def code = source.getText('UTF-8')
+            if (source.name in ['WorldCollector.java', 'TerrainCollector.java', 'Entities.java', 'BlockEntities.java',
+                                'Particles.java', 'WeatherRenderer.java', 'BorderRenderer.java', 'Overlays.java',
+                                'GeometryBuffer.java', 'ModelDraw.java', 'WorldText.java']
+                    && code =~ /(?:\bWorldGraph\b|org\.lwjgl\.opengl|\bCommandBuffer\b|\bGlRenderDevice\b)/)
+                fail("Collection must not write GPU commands in $source")
+            if (source.name in ['WorldGraph.java', 'TerrainWorld.java', 'TerrainDraw.java', 'RigidMeshes.java', 'StreamBuffer.java']
+                    && code =~ /\b(?:WorldSources|WeatherInput|OverlayInput|SectionInput|EntityBatch|BlockEntityBatch|ParticleBatch)\b/)
+                fail("Playback must not reach a live sampler in $source")
+            if (source.name in ['WorldInput.java', 'FrameData.java', 'GeometryBuffer.java']
+                    && code =~ /\b(?:WorldSources|StageHooks|Runnable|Supplier|Consumer|FrameCollector|FrameDrawer)\b/)
+                fail("A CPU packet retained a callback in $source")
             if (code =~ /(?:net\.minecraft\.|com\.mojang\.blaze3d\.|net\.neoforged\.|org\.spongepowered\.|org\.objectweb\.asm\.)/)
                 fail("Game or transformation dependency in $source")
             if (code.startsWith('package com.haikalat.host.renderer.api') && code =~ /\b(?:Object|Class|MethodHandle|MethodHandles)\b/)

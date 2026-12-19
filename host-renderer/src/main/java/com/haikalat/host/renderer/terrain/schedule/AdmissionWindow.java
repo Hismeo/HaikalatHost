@@ -4,21 +4,50 @@ import com.kaleblangley.haikalat.gpu.transfer.UploadBudget;
 
 /** Predict the next dispatch opportunity. Each worker can have four CPU jobs and two pending results. */
 final class AdmissionWindow {
-    private long previous;
+    // Keep the first distant mesh pending for the normal column delivery.
+    // Two game ticks bound the wait when a remote server sends a narrower view.
+    private static final long EDGE_WAIT_NS = 100_000_000L;
+    private int columnX, columnZ;
+    private long previous, crossing;
     private double interval = 3_000_000;
 
     int baseLimit(int workers) {
         return Math.clamp(workers * 2, 8, 32);
     }
 
-    /** When the previous results have drained, allow the workers to fill the next
-     * upload batch. Keep the two-wave limit if the uploader is already saturated. */
     int captureLimit(int workers, UploadBudget budget, double meshBytes, boolean saturated) {
+        return captureLimit(workers,budget,meshBytes,saturated,0);
+    }
+
+    /** Ready first meshes may start while the current upload batch is still being built.
+     * Bound the lookahead to one more batch and stop it as soon as results back up. */
+    int captureLimit(int workers, UploadBudget budget, double meshBytes, boolean saturated, int readyHoles) {
         int base = baseLimit(workers);
         if (saturated) return base;
         int byBytes = (int)(budget.maxBytes() / Math.max(1.0, meshBytes));
         int ceiling = Math.clamp(workers * 4, base, 32);
-        return Math.clamp(Math.min(budget.maxRequests(), byBytes), base, ceiling);
+        int batch = Math.min(budget.maxRequests(), byBytes);
+        if (readyHoles > batch && batch < ceiling) batch = Math.min(readyHoles, batch * 2);
+        return Math.clamp(batch, base, ceiling);
+    }
+
+    /** Only a one-column step can expose a new strip before the server sends its neighbors. */
+    void frame(long start, int x, int z) {
+        if (x != columnX || z != columnZ) {
+            boolean step = Math.max(Math.abs(x - columnX), Math.abs(z - columnZ)) == 1;
+            crossing = previous != 0 && step ? start : 0;
+            columnX = x;
+            columnZ = z;
+        }
+        frame(start);
+    }
+
+    /** Give an incomplete strip one short wait. Another step never renews
+     * the wait of an older ticket. Zero means to capture immediately. */
+    long edgeDeadline(long first) {
+        if (crossing == 0 || first == 0) return 0;
+        long deadline = (first - crossing < 0 ? first : crossing) + EDGE_WAIT_NS;
+        return deadline - previous > 0 ? deadline : 0;
     }
 
     void frame(long start) {

@@ -136,7 +136,8 @@ public interface EntityBatch {
         void cape(Part part, int texture, float lift,float swing,float sideways);
         void wings(Model model, Wings motion, int texture, int glint);
         void outfit(Model model, Part head, Outfit layers);
-        void extension(Runnable drawing);
+        void beforeExtension();
+        void afterExtension();
     }
 
     void visit(Visitor visitor);

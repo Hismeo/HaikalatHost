@@ -16,6 +16,9 @@ public final class Counters {
     public final Timings firstVisible = new Timings(), capture = new Timings(), publishWait = new Timings();
     public final Timings admission = new Timings(), dependencies = new Timings(), executor = new Timings();
     public final Timings lightWait = new Timings(), neighborWait = new Timings();
+    public final Timings provisionalBuild = new Timings(), borderPatch = new Timings();
+    public long borderVertexBytes;
+    private long initialBorderBytes, initialVertexBytes, initialIndexBytes;
     public long frameStart;
     public final Timings awaitHostFrame = new Timings(), beforeScheduler = new Timings(), schedulerWait = new Timings();
     public final Timings lastNeighborCheck = new Timings(), notificationLag = new Timings();
@@ -31,7 +34,8 @@ public final class Counters {
             new Metric("lightWait", lightWait), new Metric("neighborWait", neighborWait), new Metric("capture", capture),
             new Metric("executor", executor), new Metric("build", build), new Metric("publishWait", publishWait),
             new Metric("uploadBatch", uploadBatch), new Metric("firstVisible", firstVisible),
-            new Metric("afterCaptureStart", afterCaptureStart)
+            new Metric("afterCaptureStart", afterCaptureStart),
+            new Metric("provisionalBuild", provisionalBuild), new Metric("borderPatch", borderPatch)
     };
     private final java.util.ArrayList<Timings.Cursor[]> boundaries = new java.util.ArrayList<>();
     public long indexUpdates, emptySections, emptyBatches, nativeBatches, retainedBatches;
@@ -58,6 +62,9 @@ public final class Counters {
     }
 
     public void markSectionTimings() {
+        initialBorderBytes = borderVertexBytes;
+        initialVertexBytes = vertexUploads;
+        initialIndexBytes = indexUploads;
         boundaries.clear();
         for (var phase : phases) phase.data.mark();
         stampSections();
@@ -81,7 +88,9 @@ public final class Counters {
                 report.append(phase.data.between("leg"+leg+"."+phase.name,start[i],end[i]));
             }
         }
-        return report.toString();
+        return report.append(" borderVertexBytes=").append(borderVertexBytes-initialBorderBytes)
+                .append(" vertexBytes=").append(vertexUploads-initialVertexBytes)
+                .append(" indexBytes=").append(indexUploads-initialIndexBytes).toString();
     }
 
     public String summary() {

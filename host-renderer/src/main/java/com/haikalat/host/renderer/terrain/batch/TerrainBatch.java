@@ -6,6 +6,7 @@ import com.haikalat.host.renderer.diagnostics.Counters;
 import com.haikalat.host.renderer.graph.WorldGraph;
 import com.haikalat.host.renderer.graph.pipeline.CullState;
 import com.haikalat.host.renderer.terrain.section.Section;
+import com.haikalat.host.renderer.terrain.upload.TerrainArena.Slice;
 import com.haikalat.host.renderer.terrain.upload.TerrainPage;
 import com.haikalat.host.renderer.terrain.visibility.LayerChanges;
 import com.haikalat.host.renderer.terrain.visibility.VisibleSections;
@@ -18,7 +19,6 @@ import org.lwjgl.system.MemoryUtil;
 
 import java.nio.ByteBuffer;
 import java.util.Arrays;
-import java.util.IdentityHashMap;
 import static org.lwjgl.opengl.GL46C.*;
 
 /** Resident draw table. Both instance offsets and optional bounds share a stable local origin. */
@@ -31,9 +31,9 @@ public final class TerrainBatch implements AutoCloseable {
     private final GlBuffer bounds;
     private final CullState visibility = new CullState();
     private final Vector3f eye = new Vector3f(), originShift = new Vector3f();
-    private final IdentityHashMap<TerrainPage,Group> byPage = new IdentityHashMap<>();
     private Group[] groups = new Group[32];
     private int[] slots = new int[0];
+    private long[] secondaryGeneration = new long[0];
     private Group[] groupOf = new Group[0];
     private final int[] edits = new int[LayerChanges.MAX_PATCHES];
     private final ResidentRows resident = new ResidentRows();
@@ -49,6 +49,15 @@ public final class TerrainBatch implements AutoCloseable {
         TerrainPage.FaceStorage output;
         boolean narrow, tails;
         int vao, first, count;
+        private int[] rows;
+
+        // Opaque commands are stable within each page. No retired mesh or section
+        // references escape the traversal. A complemented row is the second range.
+        void append(int row) {
+            if (rows == null) rows = new int[32];
+            else if (count == rows.length) rows = Arrays.copyOf(rows,count*2);
+            rows[count++] = row;
+        }
     }
 
     public TerrainBatch(Layer layer, boolean compute, boolean gpuFaces) {
@@ -108,8 +117,11 @@ public final class TerrainBatch implements AutoCloseable {
             Section section = list.get(changes.row(i));
             int slot = slots[section.row];
             Group g = groupOf[slot];
-            if (g.page != section.mesh.page(index)
-                    || (g.output != null && !narrowIndices(section.mesh.count[index]))) return false;
+            var primary=section.mesh.primary(index);
+            var secondary=section.mesh.secondary(index);
+            if (secondaryGeneration[section.row] != (secondary==null ? 0 : secondary.generation)
+                    || g.page != primary.page(index)
+                    || (g.output != null && !narrowIndices(primary.count[index]))) return false;
             edits[i] = slot;
         }
         scratch.clear();
@@ -117,8 +129,9 @@ public final class TerrainBatch implements AutoCloseable {
             int row = edits[i];
             var section = list.get(changes.row(i));
             var group = groupOf[row];
-            resident.replaced(row, section.mesh.generation, group.narrow);
-            write(section,row,group);
+            var primary=section.mesh.primary(index);
+            resident.replaced(row,primary.generation,group.narrow);
+            write(section,primary,row,group);
         }
         Arrays.sort(edits, 0, count);
         if (bounds != null || faces != null) glMemoryBarrier(GL_BUFFER_UPDATE_BARRIER_BIT);
@@ -157,55 +170,76 @@ public final class TerrainBatch implements AutoCloseable {
 
     private void remap(FrameInput f, VisibleSections list, Counters stats, boolean keep) {
         var rows = list.layer(layer);
-        size = rows.cardinality();
-        resident.begin(size, keep);
+        int material=layer.ordinal();
+        if (slots.length < rows.length()) {
+            slots = new int[Integer.highestOneBit(rows.length()) * 2];
+            secondaryGeneration = new long[slots.length];
+        }
         if (!keep) {
             x = f.sectionX()*16;
             y = f.sectionY()*16;
             z = f.sectionZ()*16;
         }
-        if (slots.length < rows.length()) slots = new int[Integer.highestOneBit(rows.length()) * 2];
-        if (groupOf.length < size) groupOf = new Group[resident.capacity()];
-        int capacity = Math.multiplyExact(resident.capacity(), stride + 12 + (bounds == null ? 0 : 32));
-        if (scratch.capacity() < capacity) scratch = MemoryUtil.memRealloc(scratch,capacity);
-        scratch.clear();
         positionTails = false;
-        byPage.clear();
         for (int i = 0; i < used; i++) {
             groups[i].page = null;
             groups[i].output = null;
         }
         used = 0;
-        if (layer == Layer.TRANSLUCENT || layer == Layer.TRIPWIRE) {
+        boolean ordered = layer == Layer.TRANSLUCENT || layer == Layer.TRIPWIRE;
+        size = 0;
+        if (layer == Layer.TRANSLUCENT) {
+            // The sorted index stream already joins both parts into one range.
+            size = rows.cardinality();
+        } else {
+            for (int i = rows.nextSetBit(0); i >= 0; i = rows.nextSetBit(i+1)) {
+                Slice mesh = list.get(i).mesh;
+                Slice extra = mesh.secondary(material);
+                secondaryGeneration[i] = extra == null ? 0 : extra.generation;
+                size += extra == null ? 1 : 2;
+                if (!ordered) {
+                    if (extra != null) add(extra,material,~i);
+                    add(mesh.primary(material),material,i);
+                }
+            }
+        }
+        resident.begin(size, keep);
+        if (groupOf.length < size) groupOf = new Group[resident.capacity()];
+        int capacity = Math.multiplyExact(resident.capacity(), stride + 12 + (bounds == null ? 0 : 32));
+        if (scratch.capacity() < capacity) scratch = MemoryUtil.memRealloc(scratch,capacity);
+        scratch.clear();
+        if (ordered) {
             Group g = null;
             int index = 0;
             for (int i = rows.length()-1; i >= 0; i = rows.previousSetBit(i-1)) {
                 Section section = list.get(i);
-                if (g == null || g.page != section.mesh.page(layer.ordinal())) g = group(section.mesh.page(layer.ordinal()),index);
-                map(section,index++,g);
+                Slice extra=section.mesh.secondary(material);
+                if (extra!=null) {
+                    if (g==null || g.page!=extra.page(material)) g=group(extra.page(material),index);
+                    map(section,extra,index++,g);
+                    g.count++;
+                }
+                Slice primary=section.mesh.primary(material);
+                if (g==null || g.page!=primary.page(material)) g=group(primary.page(material),index);
+                slots[section.row] = index;
+                map(section,primary,index++,g);
                 g.count++;
             }
         } else {
-            // Stable within each page. One MDI per page for the three opaque layers.
-            for (int i = rows.nextSetBit(0); i >= 0; i = rows.nextSetBit(i+1)) {
-                var mesh = list.get(i).mesh;
-                TerrainPage page = mesh.page(layer.ordinal());
-                Group g = byPage.get(page);
-                if (g == null) byPage.put(page,g = group(page,0));
-                if (g.narrow && !narrowIndices(mesh.count[layer.ordinal()])) g.narrow=false;
-                g.count++;
-            }
-            int start = 0;
+            // Fill the resident table one page at a time without rescanning layer membership.
+            int next = 0;
             for (int i = 0; i < used; i++) {
                 Group g = groups[i];
-                g.first = start;
-                start += g.count;
-                g.count = 0;
-            }
-            for (int i = rows.nextSetBit(0); i >= 0; i = rows.nextSetBit(i+1)) {
-                Section section = list.get(i);
-                Group g = byPage.get(section.mesh.page(layer.ordinal()));
-                map(section,g.first+g.count++,g);
+                g.first = next;
+                for (int j = 0; j < g.count; j++) {
+                    int key = g.rows[j];
+                    int row = key < 0 ? ~key : key;
+                    Section section = list.get(row);
+                    // A secondary range can live on a later page than the primary.
+                    if (key >= 0) slots[row] = next;
+                    var slice = key < 0 ? section.mesh.secondary(material) : section.mesh.primary(material);
+                    map(section,slice,next++,g);
+                }
             }
         }
         if (size == 0) return;
@@ -250,16 +284,29 @@ public final class TerrainBatch implements AutoCloseable {
         return count <= 16383 * 6 && java.nio.ByteOrder.nativeOrder()==java.nio.ByteOrder.LITTLE_ENDIAN;
     }
 
-    private void map(Section section, int row, Group group) {
-        slots[section.row] = row;
-        groupOf[row] = group;
-        if (resident.map(row, section.mesh.generation, group.narrow)) write(section,row,group);
-        else if ((section.mesh.positionTails & 1<<layer.ordinal()) != 0) group.tails = positionTails = true;
+    private void add(Slice mesh, int material, int row) {
+        TerrainPage page=mesh.page(material);
+        // Other layers may visit these pages in another order. Accept a hint only
+        // after verifying the page identity in this remap's active group prefix.
+        int index = page.groupHint();
+        Group g;
+        if (index < used && groups[index].page == page) g = groups[index];
+        else {
+            page.groupHint(used);
+            g = group(page,0);
+        }
+        if (g.narrow && !narrowIndices(mesh.count[material])) g.narrow=false;
+        g.append(row);
     }
 
-    private void write(Section section, int row, Group group) {
+    private void map(Section section, Slice mesh, int row, Group group) {
+        groupOf[row] = group;
+        if (resident.map(row,mesh.generation,group.narrow)) write(section,mesh,row,group);
+        else if ((mesh.positionTails & 1<<layer.ordinal()) != 0) group.tails = positionTails = true;
+    }
+
+    private void write(Section section, Slice s, int row, Group group) {
         int layerIndex = layer.ordinal();
-        var s = section.mesh;
         // A patch may add outliers to a previously direct group. A stale true is safe until rebuild.
         if ((s.positionTails & 1<<layerIndex) != 0) group.tails = positionTails = true;
         scratch.position(row*stride).putInt(s.count[layerIndex]).putInt(1).putInt(s.first(layerIndex))

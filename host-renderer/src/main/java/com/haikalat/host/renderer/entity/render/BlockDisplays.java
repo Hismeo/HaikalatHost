@@ -5,7 +5,7 @@ import com.haikalat.host.renderer.api.input.EntityBatch;
 import com.haikalat.host.renderer.api.input.EntityBatch.Framed;
 import com.haikalat.host.renderer.api.input.EntityBatch.State;
 import com.haikalat.host.renderer.api.interop.Target.Slot;
-import com.haikalat.host.renderer.external.ExternalGateway;
+import com.haikalat.host.renderer.external.ExternalBarrier;
 import com.haikalat.host.renderer.item.Items;
 import com.haikalat.host.renderer.model.ModelDraw;
 import com.haikalat.host.renderer.resource.material.Style;
@@ -21,9 +21,9 @@ public final class BlockDisplays {
     private final Quaternionf turn=new Quaternionf();
     private final ModelDraw draw;
     private final Items items;
-    private final ExternalGateway gateway;
+    private final ExternalBarrier gateway;
 
-    public BlockDisplays(ModelDraw draw,Items items,ExternalGateway gateway) {
+    public BlockDisplays(ModelDraw draw,Items items,ExternalBarrier gateway) {
         this.draw=draw;
         this.items=items;
         this.gateway=gateway;

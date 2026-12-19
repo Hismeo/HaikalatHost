@@ -4,6 +4,8 @@ Minecraft 1.21.1 客户端 · Java 21 · NeoForge 21.1.x · OpenGL 4.6 · Haikal
 
 Host 在客户端渲染线程调度清屏、世界、双手、后处理、界面到换帧。独立的 `host-renderer` 定义顺序和绘制策略。`host-neoforge` 分开收集游戏数据、执行外部绘制与派发事件。Core 提供渲染图、命令、分配器与 GPU 同步。
 
+接管后自动使用[两页 CPU 帧数据](docs/client-frame.md#cpu-双缓冲)。当帧采集、当帧绘制，模组回调仍同步执行。`experimental.doubleBuffer` 单独控制 GPU 上传槽。
+
 [架构与边界](docs/architecture.md) · [整帧流程图](docs/client-frame.md) · [世界流程图](docs/world-passes.md) · [延迟提交与 GPU 绘制](docs/streaming.md) · [迁移清单](docs/migration.md) · [性能](docs/performance.md) · [画面验证](docs/verification.md) · [可选 ASM](docs/asm-adapter.md)
 
 ## 启动

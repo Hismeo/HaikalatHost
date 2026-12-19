@@ -54,6 +54,12 @@ public final class OverlayData implements OverlayInput {
         this.pose=pose;
     }
 
+    public void release() {
+        camera = null;
+        delta = null;
+        pose = null;
+    }
+
     @Override public void damage(Sink sink) {
         if (cracks.progress().isEmpty()) return;
         for (var entry:cracks.progress().long2ObjectEntrySet()) {

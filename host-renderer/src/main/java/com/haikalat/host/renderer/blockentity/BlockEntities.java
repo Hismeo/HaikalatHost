@@ -12,7 +12,7 @@ import com.haikalat.host.renderer.blockentity.render.BlockModels;
 import com.haikalat.host.renderer.blockentity.render.Chests;
 import com.haikalat.host.renderer.blockentity.render.Signs;
 import com.haikalat.host.renderer.blockentity.render.Skulls;
-import com.haikalat.host.renderer.external.ExternalGateway;
+import com.haikalat.host.renderer.external.ExternalBarrier;
 import com.haikalat.host.renderer.model.ModelDraw;
 import com.haikalat.host.renderer.model.WorldText;
 import com.haikalat.host.renderer.scene.Frustum;
@@ -36,12 +36,12 @@ public final class BlockEntities implements LongConsumer {
     private final ModelDraw draw;
     private final WorldText text;
     private final Frustum frustum;
-    private final ExternalGateway gateway;
+    private final ExternalBarrier gateway;
     private boolean global, outlines;
     private FrameInput frame;
     private BlockEntityBatch input;
 
-    public BlockEntities(ModelDraw draw,WorldText text,Frustum frustum,ExternalGateway gateway) {
+    public BlockEntities(ModelDraw draw,WorldText text,Frustum frustum,ExternalBarrier gateway) {
         this.draw=draw;
         this.fires=new Campfires(draw,gateway);
         this.text=text;
@@ -49,7 +49,7 @@ public final class BlockEntities implements LongConsumer {
         this.gateway=gateway;
     }
 
-    public boolean render(FrameInput frame, TerrainWorld terrain, BlockEntityBatch input) {
+    public boolean collect(FrameInput frame, TerrainWorld terrain, BlockEntityBatch input) {
         this.input=input;
         this.frame=frame;
         outlines=false;

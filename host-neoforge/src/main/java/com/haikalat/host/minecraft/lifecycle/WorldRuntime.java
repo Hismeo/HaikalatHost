@@ -6,9 +6,10 @@ import com.haikalat.host.diagnostics.DrawCoverage;
 import com.haikalat.host.minecraft.access.HostLevel;
 import com.haikalat.host.minecraft.blaze3d.ViewState;
 import com.haikalat.host.renderer.api.HostRenderer;
+import com.haikalat.host.renderer.api.frame.CpuFrames;
 import com.haikalat.host.renderer.api.input.RenderOptions;
+import com.haikalat.host.renderer.api.input.SectionInput.Change;
 import com.haikalat.host.renderer.api.input.WorldInput;
-import com.haikalat.host.renderer.api.interop.Target.Slot;
 import com.mojang.logging.LogUtils;
 import net.minecraft.client.Camera;
 import net.minecraft.client.DeltaTracker;
@@ -29,7 +30,11 @@ import java.util.function.Consumer;
 public final class WorldRuntime implements AutoCloseable {
     private final DrawCoverage coverage = new DrawCoverage(HostOptions.COVERAGE);
     private final TerrainMonitor monitor = HostOptions.TERRAIN_STATS ? new TerrainMonitor() : null;
-    private HostRenderer engine;
+    private final CpuFrames<WorldPage> pages = new CpuFrames<>(WorldPage::new);
+    private final WorldView.Bindings[] bindings = new WorldView.Bindings[2];
+    private final WorldInput[] pending = new WorldInput[2];
+    private volatile HostRenderer engine;
+    private volatile long epoch;
     private ClientLevel level;
     private WorldView view;
     private boolean loggedRecursiveView;
@@ -49,6 +54,8 @@ public final class WorldRuntime implements AutoCloseable {
 
     public boolean reset(Minecraft game, LevelRenderer renderer, ClientLevel level, RenderBuffers buffers) {
         if (level == null || !WorldRendererGuard.accepted()) return false;
+        epoch++;
+        discardPending();
         if (engine == null) {
             if (!HostRenderer.supported()) {
                 LogUtils.getLogger().warn("HaikalatHost skipped, essential OpenGL capabilities unavailable");
@@ -71,6 +78,8 @@ public final class WorldRuntime implements AutoCloseable {
 
     public void reload() {
         if (engine == null) return;
+        epoch++;
+        discardPending();
         engine.reload();
         view = null;
     }
@@ -84,47 +93,99 @@ public final class WorldRuntime implements AutoCloseable {
         }
         int lightmap = ViewState.prepare(light, level.getGameTime(), delta.getGameTimeDeltaPartialTick(false));
         var input = collect(game, renderer, buffers, delta, selection, camera, gameRenderer, light,
-                matrix, projection, lightmap);
-        if (input != null) draw(renderer, input);
+                matrix, projection);
+        if (input != null) draw(renderer, input, lightmap);
     }
 
-    /** Borrow this view only until draw returns. Reload or level replacement may invalidate it. */
+    /** Capture values on the client thread. Reload invalidates all outstanding page tickets. */
     public WorldInput collect(Minecraft game, LevelRenderer renderer, RenderBuffers buffers, DeltaTracker delta,
                               boolean selection, Camera camera, GameRenderer gameRenderer, LightTexture light,
-                              Matrix4f matrix, Matrix4f projection, int lightmap) {
+                              Matrix4f matrix, Matrix4f projection) {
         if (engine == null || engine.active() || level != game.level) return null;
         if (view == null) view = new WorldView(game, renderer, level, buffers, coverage);
         int radius = game.options.getEffectiveRenderDistance();
         if (radius != (int) renderer.getLastViewDistance()) ((HostLevel) renderer).host$distance(radius);
-        WorldView current = view;
-        var main = current.targets().find(Slot.MAIN);
-        if (main == null || !main.valid()) return null;
-        current.collect(delta, selection, camera, gameRenderer, light, matrix, projection, lightmap);
-        return current;
+        var current = view;
+        var owner = engine;
+        long ticket = pages.acquire();
+        int index = CpuFrames.index(ticket);
+        try {
+            var page = pages.write(ticket);
+            var nativeView = current.bindings(delta, selection, camera, light, matrix, projection);
+            var input = current.collect(ticket, owner.generation(), page, nativeView, gameRenderer);
+            if (view != current || owner != engine || owner.generation() != input.generation()) return null;
+            pages.publish(ticket);
+            bindings[index] = nativeView;
+            pending[index] = input;
+            return input;
+        } finally {
+            if (pending[index] == null) pages.release(ticket);
+        }
     }
 
-    public void draw(LevelRenderer renderer, WorldInput input) {
+    public void draw(LevelRenderer renderer, WorldInput input, int lightmap) {
         var owner = engine;
-        if (owner == null || input != view || !owner.render(input)) return;
+        long ticket = input.ticket();
+        int index = CpuFrames.index(ticket);
+        if (pending[index] != input) return;
+        var current = view;
+        pages.read(ticket);
+        pending[index] = null;
+        var args = bindings[index];
+        bindings[index] = null;
+        try {
+            if (owner == null || current == null || owner.generation() != input.generation()) return;
+            try {
+                current.activate(args, input, lightmap);
+                if (!owner.render(input, current, current.targets(), current.hooks())) return;
+            } finally {
+                current.release();
+            }
+        } finally {
+            pages.release(ticket);
+        }
+        if (engine != owner || view != current || owner.generation() != input.generation()) return;
         if (monitor != null) monitor.sample(owner);
         var stats = owner.stats();
         ((HostLevel) renderer).host$counts(stats.renderedEntities(), stats.culledEntities());
     }
 
-    public boolean lightChanged(int x, int y, int z) {
-        var owner = engine;
-        if (owner == null || !WorldRendererGuard.bulkLighting()) return false;
-        var game = Minecraft.getInstance();
-        if (game.isSameThread()) owner.lightChanged(x, y, z);
-        else game.execute(() -> { if (engine == owner) owner.lightChanged(x, y, z); });
-        return true;
+    /** Cancellation of a client frame cannot reclaim an independent world view. */
+    public void discard(WorldInput input) {
+        int index = CpuFrames.index(input.ticket());
+        if (pending[index] != input) return;
+        pages.release(input.ticket());
+        pending[index] = null;
+        bindings[index] = null;
     }
 
-    public void dirty(int x, int y, int z, boolean player) {
-        var game = Minecraft.getInstance();
+    private void discardPending() {
+        for (var input : pending) if (input != null) discard(input);
+    }
+
+    public boolean changed(Change change, int x, int y, int z) {
+        return changed(null, change, x, y, z);
+    }
+
+    public void unloaded(ClientLevel source, int x, int z) {
+        changed(source, Change.UNLOAD, x, 0, z);
+    }
+
+    /** Never enqueue a game object in a terrain page, or apply a late callback to a new world. */
+    private boolean changed(ClientLevel source, Change change, int x, int y, int z) {
+        long generation = epoch;
         var owner = engine;
-        if (game.isSameThread()) owner.dirty(x, y, z, player);
-        else game.execute(() -> { if (engine == owner) owner.dirty(x, y, z, player); });
+        if (owner == null || change == Change.LIGHT && !WorldRendererGuard.bulkLighting()) return false;
+        var game = Minecraft.getInstance();
+        if (game.isSameThread()) {
+            if (source == null || source == level) owner.sectionChanged(change, x, y, z);
+        } else {
+            game.execute(() -> {
+                if (generation == epoch && engine == owner && (source == null || source == level))
+                    owner.sectionChanged(change, x, y, z);
+            });
+        }
+        return true;
     }
 
     public void forEach(Consumer<BlockEntity> action) {
@@ -141,6 +202,8 @@ public final class WorldRuntime implements AutoCloseable {
     }
 
     @Override public void close() {
+        epoch++;
+        discardPending();
         if (engine != null) {
             coverage.finish(row -> LogUtils.getLogger().info("HaikalatHost coverage {}", row));
             long start = System.nanoTime();

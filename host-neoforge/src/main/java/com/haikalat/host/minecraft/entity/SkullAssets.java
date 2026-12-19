@@ -1,5 +1,6 @@
 package com.haikalat.host.minecraft.entity;
 
+import com.haikalat.host.minecraft.model.TextureKeys;
 import com.haikalat.host.minecraft.model.Assets;
 import com.haikalat.host.minecraft.model.Models;
 import com.haikalat.host.renderer.api.input.BlockEntityBatch.SkullShape;
@@ -20,11 +21,13 @@ import java.util.EnumMap;
  * keeps its own renderer and never causes a second registration event. */
 final class SkullAssets {
     private final Minecraft game;
+    private final TextureKeys textures;
     private final Models models;
     private final EnumMap<Types,SkullShape> shapes = new EnumMap<>(Types.class);
 
-    SkullAssets(Minecraft game,Models models) {
-        this.game=game;
+    SkullAssets(Minecraft game, TextureKeys textures,Models models) {
+        this.game = game;
+        this.textures = textures;
         this.models=models;
     }
 
@@ -54,7 +57,7 @@ final class SkullAssets {
         skull.translucent=type==Types.PLAYER && profile!=null;
         var texture=skull.translucent ? game.getSkinManager().getInsecureSkin(profile.gameProfile()).texture()
                 : SkullBlockRenderer.SKIN_BY_TYPE.get(type);
-        skull.texture=game.getTextureManager().getTexture(texture).getId();
+        skull.texture=textures.key(texture);
     }
 
     private SkullShape bake(Types type) {

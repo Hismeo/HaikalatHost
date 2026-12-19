@@ -11,6 +11,7 @@ import org.joml.Matrix4f;
 import org.joml.Quaternionf;
 import org.joml.Vector3f;
 import org.joml.Vector4f;
+import org.joml.Vector4fc;
 import java.util.Random;
 import static com.haikalat.host.renderer.api.interop.Target.Slot.MAIN;
 import static org.lwjgl.opengl.GL46C.*;
@@ -43,13 +44,13 @@ public final class SkyRenderer implements AutoCloseable {
                 .rotate(rotation.rotationX(s.timeOfDay()*360f*(float)(Math.PI/180)));
         float clear = 1 - s.rain();
         int white = -1;
-        g.batch(MAIN, Style.CELESTIAL, s.sun(), Fog.NONE, clear);
+        g.geometry().batch(MAIN, Style.CELESTIAL, s.sun(), Fog.NONE, clear);
         corner(g,-30,100,-30,white,0,0);
         corner(g,30,100,-30,white,1,0);
         corner(g,30,100,30,white,1,1);
         corner(g,-30,100,30,white,0,1);
         float u = (s.moonPhase() & 3) * 0.25f, v = (s.moonPhase() >> 2 & 1) * 0.5f;
-        g.batch(MAIN, Style.CELESTIAL, s.moon(), Fog.NONE, clear);
+        g.geometry().batch(MAIN, Style.CELESTIAL, s.moon(), Fog.NONE, clear);
         corner(g,-20,-100,20,white,u + 0.25f,v + 0.5f);
         corner(g,20,-100,20,white,u,v + 0.5f);
         corner(g,20,-100,-20,white,u,v);
@@ -96,7 +97,7 @@ public final class SkyRenderer implements AutoCloseable {
     }
 
     private void cube(WorldGraph g, int texture) {
-        g.batch(MAIN, Style.END, texture, Fog.NONE);
+        g.geometry().batch(MAIN, Style.END, texture, Fog.NONE);
         int color = Color.rgb(0x282828);
         for (int face = 0; face < 6; face++) {
             orbit.set(g.view());
@@ -114,7 +115,7 @@ public final class SkyRenderer implements AutoCloseable {
 
     private void corner(WorldGraph g, float x, float y, float z, int color, float u, float v) {
         orbit.transformPosition(scratch.set(x,y,z));
-        g.vertex(scratch.x, scratch.y, scratch.z, color, u, v, 0);
+        g.geometry().vertex(scratch.x, scratch.y, scratch.z, color, u, v, 0);
     }
 
     private void buildDiscs() {
@@ -143,9 +144,9 @@ public final class SkyRenderer implements AutoCloseable {
         });
     }
 
-    private void sunrise(WorldGraph g, float[] c, float angle) {
-        g.batch(MAIN, Style.SKY_FADE, 0, Fog.NONE);
-        int center = Color.rgba(c[0], c[1], c[2], c[3]), edge = center & 0xffffff;
+    private void sunrise(WorldGraph g, Vector4fc c, float angle) {
+        g.geometry().batch(MAIN, Style.SKY_FADE, 0, Fog.NONE);
+        int center = Color.rgba(c.x(), c.y(), c.z(), c.w()), edge = center & 0xffffff;
         float quarter=(float)Math.PI/2;
         // Applying the camera on the GPU instead changes the fan's alpha at grazing angles.
         orbit.set(g.view()).rotate(rotation.rotationX(quarter));
@@ -155,7 +156,7 @@ public final class SkyRenderer implements AutoCloseable {
         for (int side = 0; side <= 16; side++) {
             float a = side * (float)(Math.PI * 2) / 16;
             float cos = GameAngles.cos(a), sin = GameAngles.sin(a);
-            corner(g,sin*120,cos*120,-cos*40*c[3],edge,0,0);
+            corner(g,sin*120,cos*120,-cos*40*c.w(),edge,0,0);
         }
     }
 

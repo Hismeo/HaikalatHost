@@ -76,6 +76,13 @@ final class SectionRows {
                 | ((down & bit) == 0 ? 16 : 0) | ((up & bit) == 0 ? 32 : 0);
     }
 
+    /** Sparse equivalent of select/candidates for a repaired cell. */
+    static int candidates(Snapshot input, int cell) {
+        return (solid(input,cell-1) ? 0 : 1) | (solid(input,cell+1) ? 0 : 2)
+                | (solid(input,cell-Cell.STEP_Z) ? 0 : 4) | (solid(input,cell+Cell.STEP_Z) ? 0 : 8)
+                | (solid(input,cell-Cell.STEP_Y) ? 0 : 16) | (solid(input,cell+Cell.STEP_Y) ? 0 : 32);
+    }
+
     private static int halo(Snapshot input, int base, int columns) {
         int mask = 0;
         for (int bits = columns; bits != 0; bits &= bits - 1) {

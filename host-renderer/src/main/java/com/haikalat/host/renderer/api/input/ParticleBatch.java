@@ -29,7 +29,8 @@ public interface ParticleBatch {
         /** Resolve the actual size once, before sampling color, UVs and lighting. */
         boolean prepare(Quad quad);
         void accept(Quad quad);
-        void external(Runnable draw);
+        void beforeExtension();
+        void afterExtension();
     }
 
     void visit(Pass pass, Sink sink);

@@ -6,17 +6,17 @@ import com.haikalat.host.renderer.api.event.Fog;
 import com.haikalat.host.renderer.api.input.FrameInput;
 import com.haikalat.host.renderer.api.input.OverlayInput;
 import com.haikalat.host.renderer.api.interop.Target.Slot;
-import com.haikalat.host.renderer.graph.WorldGraph;
+import com.haikalat.host.renderer.resource.mesh.GeometryBuffer;
 import com.haikalat.host.renderer.model.WorldText;
 import com.haikalat.host.renderer.resource.material.Style;
-import com.haikalat.host.renderer.terrain.TerrainWorld;
+import com.haikalat.host.renderer.terrain.TerrainCollector;
 import org.joml.Matrix4f;
 import org.joml.Vector3f;
 import static java.lang.Float.intBitsToFloat;
 
 public final class Overlays implements OverlayInput.Sink, OverlayInput.SectionSink {
     private static final Face[] FACES=Face.values();
-    private final WorldGraph graph;
+    private final GeometryBuffer geometry;
     private final WorldText text;
     private final Vector3f axis=new Vector3f(), forward=new Vector3f();
     private final Matrix4f pose=new Matrix4f();
@@ -25,23 +25,23 @@ public final class Overlays implements OverlayInput.Sink, OverlayInput.SectionSi
     private float pixels;
     private boolean paths,visibility;
 
-    public Overlays(WorldGraph graph,WorldText text) { this.graph=graph; this.text=text; }
+    public Overlays(GeometryBuffer geometry,WorldText text) { this.geometry=geometry; this.text=text; }
 
-    public void begin(FrameInput frame,Fog fog) {
+    public void begin(FrameInput frame,Fog fog,int height) {
         this.frame=frame;
         this.fog=fog;
         forward.set(0,0,-1).rotate(frame.rotation());
-        pixels=1f/(graph.target(Slot.MAIN).height()*Math.abs(frame.projection().m11()));
+        pixels=1f/(height*Math.abs(frame.projection().m11()));
     }
 
     @Override public void crack(double x,double y,double z,int texture,Face face,int[] vertices) {
-        graph.batch(Slot.MAIN,Style.DAMAGE,texture,Fog.NONE);
+        geometry.batch(Slot.MAIN,Style.DAMAGE,texture,Fog.NONE);
         float a=(float)(x-frame.x()),b=(float)(y-frame.y()),c=(float)(z-frame.z());
         for (int i=0; i<32; i+=8) {
             float px=intBitsToFloat(vertices[i]),py=intBitsToFloat(vertices[i+1]),pz=intBitsToFloat(vertices[i+2]);
             float u=face.x==0?px:pz, v=face.y==0?-py:pz;
             if (face==Face.WEST || face==Face.SOUTH || face==Face.DOWN) u=-u;
-            graph.vertex(a+px,b+py,c+pz,-1,u,v,0);
+            geometry.vertex(a+px,b+py,c+pz,-1,u,v,0);
         }
     }
 
@@ -54,13 +54,13 @@ public final class Overlays implements OverlayInput.Sink, OverlayInput.SectionSi
         axis.normalize(width*pixels);
         float a=forward.dot(ax,ay,az), b=forward.dot(bx,by,bz);
         if (a<=0 && b<=0) return;
-        graph.batch(Slot.MAIN,Style.LINE,0,fog);
+        geometry.batch(Slot.MAIN,Style.LINE,0,fog);
         point(ax,ay,az,a,rgba); point(ax,ay,az,-a,rgba);
         point(bx,by,bz,-b,rgba); point(bx,by,bz,b,rgba);
     }
 
     private void point(float x,float y,float z,float w,int color) {
-        graph.vertex(x+axis.x*w,y+axis.y*w,z+axis.z*w,color,0,0,0);
+        geometry.vertex(x+axis.x*w,y+axis.y*w,z+axis.z*w,color,0,0,0);
     }
 
     private void box(double x,double y,double z,double a,double b,double c,int color,float width) {
@@ -101,7 +101,7 @@ public final class Overlays implements OverlayInput.Sink, OverlayInput.SectionSi
         }
     }
 
-    public void sections(TerrainWorld terrain,OverlayInput input) {
+    public void sections(TerrainCollector terrain,OverlayInput input) {
         paths=input.sectionPaths();
         visibility=input.sectionVisibility();
         if (paths || visibility) terrain.debug(this);

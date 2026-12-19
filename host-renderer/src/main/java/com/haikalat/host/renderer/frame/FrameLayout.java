@@ -1,9 +1,14 @@
 package com.haikalat.host.renderer.frame;
 
+import com.haikalat.host.renderer.api.frame.CpuFrames;
 import com.haikalat.host.renderer.api.frame.FrameCollector;
 import com.haikalat.host.renderer.api.frame.FrameData.*;
 import com.haikalat.host.renderer.api.frame.FrameDrawer;
+import com.haikalat.host.renderer.api.frame.FrameWindow;
+import com.haikalat.host.renderer.api.input.WorldInput;
 import com.haikalat.host.renderer.graph.PassOrder;
+
+import java.nio.IntBuffer;
 
 import static com.haikalat.host.renderer.frame.FrameLayout.Pass.*;
 
@@ -16,6 +21,24 @@ public final class FrameLayout implements AutoCloseable {
     private static final Pass[] MENU = PassOrder.compile(UI, SURFACE, TOASTS, FLUSH);
     private static final long PAUSE_DELAY_MS = 500;
 
+    /** Each interval publishes only value data. The adapter keeps all live callback handles. */
+    private static final class Page {
+        final int[] lightPixels = new int[16 * 16];
+        final IntBuffer lightmap = IntBuffer.wrap(lightPixels).asReadOnlyBuffer();
+        Lighting lighting;
+        Scene scene;
+        View view;
+        WorldInput world;
+        Hands hands;
+        Arm arm;
+        Ui ui;
+        Hud hud;
+        Surface surface;
+        Present present;
+    }
+
+    private final CpuFrames<Page> pages = new CpuFrames<>(Page::new);
+    private long ticket;
     private final Thread thread = Thread.currentThread();
     private final ScreenQuad quad = new ScreenQuad();
     private boolean active;
@@ -25,23 +48,45 @@ public final class FrameLayout implements AutoCloseable {
     public boolean render(Tick tick, FrameCollector in, FrameDrawer out) {
         checkThread();
         if (active || closed) return false;
+        ticket = pages.acquire();
         active = true;
         try {
             out.begin();
+            in.movement();
             if (in.enabled()) renderGame(tick, in, out);
             if (in.pie()) out.pie();
-            out.blit(in.present(), quad);
-            out.timing(tick);
-            out.swap();
+            pages.write(ticket).present = in.present();
+            out.blit(consume().present, quad);
+            in.frameTime(tick.startNs());
+            if (tick.query()) out.finishQuery();
+            present(out.window());
             return true;
         } finally {
             try {
                 release(in, out);
             } finally {
+                pages.release(ticket);
                 active = false;
                 if (closed) quad.close();
             }
         }
+    }
+
+    private Page consume() {
+        pages.publish(ticket);
+        return pages.read(ticket);
+    }
+
+    static void present(FrameWindow window) {
+        if (!window.canSplit()) {
+            window.nativeDisplay();
+            return;
+        }
+        window.pollEvents();
+        window.drainGraphics();
+        window.swap();
+        window.pollEvents();
+        window.applyMode();
     }
 
     private static void release(FrameCollector in, FrameDrawer out) {
@@ -62,31 +107,35 @@ public final class FrameLayout implements AutoCloseable {
         if (!active) quad.close();
     }
 
-    private static void renderGame(Tick tick, FrameCollector in, FrameDrawer out) {
+    private void renderGame(Tick tick, FrameCollector in, FrameDrawer out) {
         out.pre();
         Focus focus = in.focus();
         if (!focus.inactive() || focus.nowMs() - focus.lastActiveMs() > PAUSE_DELAY_MS) {
-            out.focus(focus.nowMs(), focus.inactive());
+            in.focus(focus.nowMs(), focus.inactive());
         }
 
         // Pre and the focus change can both affect visibility before the first pass.
-        Scene scene = in.scene();
+        pages.write(ticket).scene = in.scene();
+        Scene scene = consume().scene;
         if (scene.visible()) draw(scene.world(tick) ? PLAY : MENU, scene, in, out);
         out.post();
+        pages.resume(ticket);
     }
 
-    private static void draw(Pass[] passes, Scene scene, FrameCollector in, FrameDrawer out) {
+    private void draw(Pass[] passes, Scene scene, FrameCollector in, FrameDrawer out) {
         out.viewport(scene);
-        View view = null;
         for (var pass : passes) {
             switch (pass) {
-                case WORLD -> view = world(scene, in, out);
-                case LEVEL_LAST -> out.afterLevel(view, in.levelTicks());
-                case HANDS -> hands(scene, view, in, out);
+                case WORLD -> world(scene, in, out);
+                case LEVEL_LAST -> out.afterLevel(in.levelTicks());
+                case HANDS -> hands(scene, in, out);
                 case SCREENSHOT -> out.screenshot();
                 case OUTLINES -> out.outlines();
                 case POST_EFFECT -> { if (in.postEffect()) out.postEffect(scene.delta()); }
-                case UI -> out.beginUi(in.ui());
+                case UI -> {
+                    pages.resume(ticket).ui = in.ui();
+                    out.beginUi(consume().ui);
+                }
                 case HUD -> { if (in.hasLevel()) hud(scene, in, out); }
                 case SURFACE -> surface(scene, in, out);
                 case SAVING -> { if (in.hasLevel()) out.saving(); }
@@ -96,55 +145,70 @@ public final class FrameLayout implements AutoCloseable {
         }
     }
 
-    private static View world(Scene scene, FrameCollector in, FrameDrawer out) {
-        out.light(scene);
-        View view = in.camera(scene);
+    private void world(Scene scene, FrameCollector in, FrameDrawer out) {
+        out.beginLevel();
+        var page = pages.resume(ticket);
+        page.lighting = in.lighting(scene.partial(), page.lightPixels);
+        var light = consume();
+        switch (light.lighting) {
+            case UPLOAD -> out.uploadLight(light.lightmap.clear());
+            case EXTERNAL -> out.externalLight(scene.partial());
+            case UNCHANGED -> {}
+        }
+        pages.resume(ticket).view = in.camera(scene);
+        View view = consume().view;
         out.project(view);
         int lightmap = out.lightmap(view.worldTime(), scene.uiPartial());
-        var input = in.world(view, lightmap);
-        if (input != null) out.world(input);
-        return view;
+        pages.resume(ticket).world = in.world(view);
+        var input = consume().world;
+        if (input != null) out.world(input, lightmap);
     }
 
-    private static void hands(Scene scene, View view, FrameCollector in, FrameDrawer out) {
+    private void hands(Scene scene, FrameCollector in, FrameDrawer out) {
         HandMode mode = in.handMode();
         if (mode == HandMode.NONE) return;
         // A hand FOV listener may sample depth while selecting the projection.
         out.clearDepth();
         if (mode == HandMode.PANORAMA) return;
-        Hands hands = in.hands(scene, view);
-        out.beginHands(hands, view);
+        pages.resume(ticket).hands = in.hands(scene);
+        Hands hands = consume().hands;
+        out.beginHands(hands);
         try {
-            if (hands.main()) arm(in.arm(Side.MAIN, hands.mainSwing(), scene.partial()), hands, scene, in, out);
-            if (hands.off()) arm(in.arm(Side.OFF, hands.offSwing(), scene.partial()), hands, scene, in, out);
+            if (hands.main()) arm(Side.MAIN, hands.mainSwing(), hands, scene, in, out);
+            if (hands.off()) arm(Side.OFF, hands.offSwing(), hands, scene, in, out);
         } finally {
             out.endHands(hands);
         }
         if (hands.awake() && in.firstPerson()) out.screenEffects();
     }
 
-    private static void arm(Arm arm, Hands hands, Scene scene, FrameCollector in, FrameDrawer out) {
+    private void arm(Side side, float swing, Hands hands, Scene scene, FrameCollector in, FrameDrawer out) {
+        pages.resume(ticket).arm = in.arm(side, swing, scene.partial());
+        Arm arm = consume().arm;
         if (!out.handEvent(arm, hands, scene)) return;
         // Listeners may replace either item. Equip progress belongs to the event just dispatched.
         in.refreshItem(arm.side());
         out.arm(arm, hands, scene);
     }
 
-    private static void hud(Scene scene, FrameCollector in, FrameDrawer out) {
-        out.beginHud(in.hud(scene), scene.uiPartial());
+    private void hud(Scene scene, FrameCollector in, FrameDrawer out) {
+        pages.resume(ticket).hud = in.hud(scene);
+        out.beginHud(consume().hud, scene.uiPartial());
         try {
             if (!out.hudEvent()) return;
-            layers(in.layers(), out);
+            layers(in, out);
             out.afterHud();
         } finally {
             out.endHud();
         }
     }
 
-    private static void layers(int count, FrameDrawer out) {
+    private static void layers(FrameCollector in, FrameDrawer out) {
+        int count = in.layers();
         out.pushLayers();
         try {
             for (int index = 0; index < count; index++) {
+                in.layer(index);
                 if (out.layerEvent(index)) {
                     out.layer(index);
                     out.afterLayer(index);
@@ -156,8 +220,9 @@ public final class FrameLayout implements AutoCloseable {
         }
     }
 
-    private static void surface(Scene scene, FrameCollector in, FrameDrawer out) {
-        switch (in.surface(scene.loaded())) {
+    private void surface(Scene scene, FrameCollector in, FrameDrawer out) {
+        pages.resume(ticket).surface = in.surface(scene.loaded());
+        switch (consume().surface) {
             case OVERLAY -> out.overlay(scene);
             case SCREEN -> {
                 out.screen(scene);

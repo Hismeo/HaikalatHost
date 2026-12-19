@@ -5,7 +5,7 @@ import com.haikalat.host.renderer.api.input.FrameInput;
 import com.haikalat.host.renderer.api.input.WeatherInput;
 import com.haikalat.host.renderer.api.input.WeatherInput.Fall;
 import com.haikalat.host.renderer.api.interop.Target.Slot;
-import com.haikalat.host.renderer.graph.WorldGraph;
+import com.haikalat.host.renderer.resource.mesh.GeometryBuffer;
 import com.haikalat.host.renderer.resource.material.Style;
 import com.haikalat.host.renderer.scene.Color;
 
@@ -26,7 +26,7 @@ public final class WeatherRenderer {
     private final int[] tops=new int[SIDE*SIDE];
     private WeatherNoise noise;
 
-    public void render(WorldGraph g, FrameInput f, WeatherInput input, float rain, Fog fog, boolean separate) {
+    public void collect(GeometryBuffer g, FrameInput f, WeatherInput input, float rain, Fog fog, boolean separate) {
         if (rain <= 0) return;
         if (noise==null) noise=new WeatherNoise();
         int radius=input.fancy() ? RADIUS : 5;

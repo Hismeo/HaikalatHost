@@ -1,11 +1,15 @@
 package com.haikalat.host.renderer.terrain.section;
 
+import com.haikalat.host.renderer.api.input.Cell.Face;
+import com.haikalat.host.renderer.terrain.mesh.BorderMesh;
 import com.haikalat.host.renderer.terrain.mesh.SectionMesh;
 import com.haikalat.host.renderer.terrain.upload.TerrainArena.Slice;
 
 /** Render-thread identity. Only the volatile ticket is read by a build worker. */
 public final class Section {
     public final int x, y, z;
+    private Section west, east, north, south, down, up;
+    final SectionPublication.Column flags;
     public volatile long revision = 1;
     public long inFlight, markedAt, blockedAt, publication, readyAt, captureAt;
     private long lastBlocked, lightNanos, notifiedAt;
@@ -23,13 +27,59 @@ public final class Section {
     private boolean waitingForLight;
     public boolean alive = true, compiled, dirty = true, urgent;
     public int visit, entrances, blockedDirections, row = -1, priority, queuedRow = -1;
+    public int frustumStamp;
+    public boolean inFrustum;
     public long indexUpdates;
     public long connectivity;
     public long[] local = SectionMesh.NO_ENTITIES, global = SectionMesh.NO_ENTITIES;
     public Slice mesh;
+    // A new snapshot can be in flight while its missing columns arrive.
+    public BorderMesh border;
+    public int awaitingColumns, borderChanges;
+
+    public void clearBorder() {
+        border = null;
+        awaitingColumns = borderChanges = 0;
+    }
 
     Section(int x, int y, int z) {
+        this(x, y, z, null);
+    }
+
+    Section(int x, int y, int z, SectionPublication.Column flags) {
         this.x=x; this.y=y; this.z=z;
+        this.flags = flags;
+    }
+
+    /** Links change only when a column enters or leaves the store, never on a camera step. */
+    void link(Section below, Section w, Section e, Section n, Section s) {
+        down = below;
+        west = w;
+        east = e;
+        north = n;
+        south = s;
+        if (below != null) below.up = this;
+        if (w != null) w.east = this;
+        if (e != null) e.west = this;
+        if (n != null) n.south = this;
+        if (s != null) s.north = this;
+    }
+
+    public Section adjacent(Face face) {
+        return switch (face) {
+            case WEST -> west;
+            case EAST -> east;
+            case NORTH -> north;
+            case SOUTH -> south;
+            case DOWN -> down;
+            case UP -> up;
+        };
+    }
+
+    public void select(int row) {
+        boolean changed = (this.row < 0) != (row < 0);
+        this.row = row;
+        if (changed && alive && compiled && flags != null) flags.set(y, row >= 0);
     }
 
     public double distance(double eyeX, double eyeY, double eyeZ) {
@@ -105,9 +155,22 @@ public final class Section {
         urgent |= fromPlayer;
     }
 
+    public void finishBuild() {
+        dirty = urgent = false;
+        inFlight = blockedAt = 0;
+    }
+
     void invalidate() {
         revision++;
         alive = false;
+        if (west != null) west.east = null;
+        if (east != null) east.west = null;
+        if (north != null) north.south = null;
+        if (south != null) south.north = null;
+        // Vertical neighbors leave as part of the same column. A stale worker
+        // ticket must not retain that column or any of the remaining world.
+        west = east = north = south = down = up = null;
+        clearBorder();
         mesh = null;
         row = -1;
     }

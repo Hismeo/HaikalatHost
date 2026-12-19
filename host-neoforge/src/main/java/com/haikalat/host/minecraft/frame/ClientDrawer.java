@@ -4,16 +4,16 @@ import com.haikalat.host.bootstrap.FrameGuard;
 import com.haikalat.host.minecraft.blaze3d.ViewState;
 import com.haikalat.host.renderer.api.frame.FrameData.*;
 import com.haikalat.host.renderer.api.frame.FrameDrawer;
+import com.haikalat.host.renderer.api.frame.FrameWindow;
 import com.haikalat.host.renderer.api.input.WorldInput;
 import com.mojang.blaze3d.platform.Lighting;
 import com.mojang.blaze3d.systems.RenderSystem;
 import com.mojang.blaze3d.systems.TimerQuery;
 import com.mojang.blaze3d.vertex.BufferUploader;
 import com.mojang.blaze3d.vertex.VertexSorting;
-import com.mojang.math.Axis;
+import com.mojang.blaze3d.vertex.PoseStack;
 import net.minecraft.CrashReport;
 import net.minecraft.ReportedException;
-import net.minecraft.Util;
 import net.minecraft.client.Minecraft;
 import net.minecraft.client.gui.GuiGraphics;
 import net.minecraft.client.renderer.FogRenderer;
@@ -29,6 +29,8 @@ import net.neoforged.neoforge.client.gui.GuiLayerManager;
 import net.neoforged.neoforge.common.NeoForge;
 import org.joml.Matrix4f;
 
+import java.nio.IntBuffer;
+
 import static org.lwjgl.opengl.GL11C.GL_COLOR_BUFFER_BIT;
 import static org.lwjgl.opengl.GL11C.GL_DEPTH_BUFFER_BIT;
 
@@ -39,6 +41,7 @@ final class ClientDrawer implements FrameDrawer {
     private final FrameValues values;
     private final Minecraft client;
     private final FrameTarget target;
+    private final ClientWindow window;
     private final MultiBufferSource.BufferSource buffers;
     private GuiGraphics graphics;
     private ProfilerFiller profiler;
@@ -52,6 +55,7 @@ final class ClientDrawer implements FrameDrawer {
         client = values.client;
         buffers = client.renderBuffers().bufferSource();
         target = new FrameTarget(client);
+        window = new ClientWindow(client.getWindow());
     }
 
     @Override public void begin() {
@@ -62,12 +66,7 @@ final class ClientDrawer implements FrameDrawer {
         FogRenderer.setupNoFog();
         profiler.push("display");
         RenderSystem.enableCull();
-        profiler.popPush("mouse");
-        try {
-            client.mouseHandler.handleAccumulatedMovement();
-        } finally {
-            profiler.pop();
-        }
+        profiler.pop();
     }
 
     @Override public void pre() {
@@ -76,62 +75,69 @@ final class ClientDrawer implements FrameDrawer {
         profiler.popPush("gameRenderer");
     }
 
-    @Override public void focus(long nowMs, boolean pause) {
-        if (pause) client.pauseGame(false);
-        else values.gameAccess.host$lastActive(nowMs);
-    }
-
     @Override public void viewport(Scene scene) {
         RenderSystem.viewport(0, 0, scene.width(), scene.height());
     }
 
-    @Override public void light(Scene scene) {
+    @Override public void beginLevel() {
         profiler.push("level");
         levelProfile = true;
-        values.renderer.lightTexture().updateLightTexture(scene.partial());
+    }
+
+    @Override public void uploadLight(IntBuffer rgba) {
+        var map = values.renderer.lightTexture();
+        var pixels = map.lightTexture.getPixels();
+        for (int i = 0; i < 256; i++) pixels.setPixelRGBA(i & 15, i >>> 4, rgba.get(i));
+        map.lightTexture.upload();
+    }
+
+    @Override public void externalLight(float partial) {
+        values.renderer.lightTexture().updateLightTexture(partial);
+        target.verify();
     }
 
     @Override public void project(View view) {
         target.verify();
         RenderSystem.setProjectionMatrix(view.projection(), VertexSorting.DISTANCE_TO_ORIGIN);
-        client.levelRenderer.prepareCullFrustum(values.eye, view.view(), view.culling());
     }
 
     @Override public int lightmap(long worldTime, float partial) {
         return ViewState.prepare(values.renderer.lightTexture(), worldTime, partial);
     }
 
-    @Override public void world(WorldInput input) {
-        values.world.draw(client.levelRenderer, input);
+    @Override public void world(WorldInput input, int lightmap) {
+        values.world.draw(client.levelRenderer, input, lightmap);
     }
 
-    @Override public void afterLevel(View view, int ticks) {
+    @Override public void afterLevel(int ticks) {
         var renderer = client.levelRenderer;
         profiler.push("neoforge_render_last");
         try {
             ClientHooks.dispatchRenderStage(RenderLevelStageEvent.Stage.AFTER_LEVEL, renderer, null,
-                    view.view(), view.projection(), ticks, values.camera, values.frustum);
+                    values.nativeView, values.nativeProjection, ticks, values.camera, values.frustum);
         } finally {
             profiler.pop();
         }
-        target.resumeWorld(view.projection());
+        target.resumeWorld(values.nativeProjection);
     }
 
     @Override public void clearDepth() {
         RenderSystem.clear(GL_DEPTH_BUFFER_BIT, Minecraft.ON_OSX);
     }
 
-    @Override public void beginHands(Hands hands, View view) {
+    @Override public void beginHands(Hands hands) {
         profiler.push("hand");
         target.resumeWorld(hands.projection());
-        RenderSystem.getModelViewStack().pushMatrix().mul(view.view());
+        values.pose = new PoseStack();
+        values.pose.pushPose();
+        values.pose.last().pose().set(hands.pose());
+        values.pose.last().normal().set(hands.normal());
+        RenderSystem.getModelViewStack().pushMatrix().mul(hands.view());
         modelPushed = true;
         RenderSystem.applyModelViewMatrix();
         if (hands.items()) {
             values.renderer.lightTexture().turnOnLightLayer();
             lightEnabled = true;
-            values.pose.mulPose(Axis.XP.rotationDegrees(hands.pitchBob()));
-            values.pose.mulPose(Axis.YP.rotationDegrees(hands.yawBob()));
         }
     }
 
@@ -210,7 +216,7 @@ final class ClientDrawer implements FrameDrawer {
     @Override public void pushLayers() { graphics.pose().pushPose(); }
 
     @Override public boolean layerEvent(int index) {
-        var layer = values.layers.get(index);
+        var layer = values.layer;
         boolean cancelled = NeoForge.EVENT_BUS.post(new RenderGuiLayerEvent.Pre(graphics, values.delta,
                 layer.name(), layer.layer())).isCanceled();
         target.resumeUi();
@@ -218,12 +224,12 @@ final class ClientDrawer implements FrameDrawer {
     }
 
     @Override public void layer(int index) {
-        values.layers.get(index).layer().render(graphics, values.delta);
+        values.layer.layer().render(graphics, values.delta);
         target.resumeUi();
     }
 
     @Override public void afterLayer(int index) {
-        var layer = values.layers.get(index);
+        var layer = values.layer;
         NeoForge.EVENT_BUS.post(new RenderGuiLayerEvent.Post(graphics, values.delta, layer.name(), layer.layer()));
         target.resumeUi();
     }
@@ -350,16 +356,16 @@ final class ClientDrawer implements FrameDrawer {
         RenderSystem.viewport(0, 0, screen.width(), screen.height());
         RenderSystem.disableBlend();
         try {
-            drawScreen(screen, quad);
+            drawScreen(quad);
         } finally {
             RenderSystem.depthMask(true);
             RenderSystem.colorMask(true, true, true, true);
         }
     }
 
-    private void drawScreen(Present screen, Quad quad) {
-        var shader = values.blitShader;
-        shader.setSampler("DiffuseSampler", screen.color());
+    private void drawScreen(Quad quad) {
+        var shader = values.renderer.blitShader;
+        shader.setSampler("DiffuseSampler", client.getMainRenderTarget().getColorTextureId());
         shader.apply();
         try {
             // The quad changes the VAO. Make the next immediate draw bind its own buffer again.
@@ -370,16 +376,13 @@ final class ClientDrawer implements FrameDrawer {
         }
     }
 
-    @Override public void timing(Tick tick) {
-        values.timing.host$frameTime(Util.getNanos() - tick.startNs());
-        if (tick.query()) {
-            TimerQuery.getInstance().ifPresent(query -> values.timing.host$gpuTime(query.endProfile()));
-        }
+    @Override public void finishQuery() {
+        TimerQuery.getInstance().ifPresent(query -> values.timing.host$gpuTime(query.endProfile()));
     }
 
-    @Override public void swap() {
+    @Override public FrameWindow window() {
         profiler.popPush("updateDisplay");
-        client.getWindow().updateDisplay();
+        return window;
     }
 
     @Override public void release() {

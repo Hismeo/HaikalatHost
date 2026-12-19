@@ -1,9 +1,13 @@
 package com.haikalat.host.minecraft.blaze3d;
 
 import com.haikalat.host.minecraft.access.HostLevel;
+import com.haikalat.host.minecraft.model.GlyphKeys;
+import com.haikalat.host.minecraft.model.TextureKeys;
+import com.haikalat.host.renderer.api.asset.GlyphRun;
 import com.haikalat.host.renderer.api.interop.Target;
 import com.haikalat.host.renderer.api.interop.Target.Slot;
 import com.haikalat.host.renderer.api.interop.Targets;
+import com.mojang.blaze3d.pipeline.MainTarget;
 import com.mojang.blaze3d.pipeline.RenderTarget;
 import net.minecraft.client.Minecraft;
 import net.minecraft.client.renderer.LevelRenderer;
@@ -12,12 +16,29 @@ import static org.lwjgl.opengl.GL46C.*;
 /** Leases are keyed by owner, generation, extent and both physical attachments. */
 public final class NativeTargets implements Targets {
     private final Minecraft game;
+    private final TextureKeys textures;
+    private final GlyphKeys glyphs = new GlyphKeys();
+    private int lightmap;
     private final LevelRenderer renderer;
     private final RenderTarget[] owners=new RenderTarget[Slot.values().length];
     private final Target[] leases=new Target[owners.length];
     private long version;
 
-    public NativeTargets(Minecraft game, LevelRenderer renderer) { this.game=game; this.renderer=renderer; }
+    public NativeTargets(Minecraft game, LevelRenderer renderer, TextureKeys textures) {
+        this.game = game;
+        this.renderer = renderer;
+        this.textures = textures;
+    }
+
+    @Override public int texture(int key) {
+        if (key == 0) return 0;
+        if (key == TextureKeys.LIGHTMAP) return lightmap;
+        return game.getTextureManager().getTexture(textures.location(key)).getId();
+    }
+
+    public void lightmap(int texture) { lightmap = texture; }
+    public GlyphKeys glyphs() { return glyphs; }
+    @Override public GlyphRun.Glyph glyph(int key) { return GlyphAtlas.resolve(glyphs.binding(key), textures); }
 
     private RenderTarget owner(Slot slot) {
         return switch(slot) {
@@ -52,6 +73,15 @@ public final class NativeTargets implements Targets {
         RenderTarget t=owner(slot);
         if (t==null) throw new IllegalStateException("Missing "+slot);
         t.bindWrite(false);
+    }
+
+    /** Vanilla bindWrite(false) binds both sides without updating the viewport. Keep
+     * custom targets' bind hooks, and never assume an external draw kept the read FBO. */
+    public void restoreMain() {
+        var main = game.getMainRenderTarget();
+        if (main.getClass() == MainTarget.class && glGetInteger(GL_DRAW_FRAMEBUFFER_BINDING) == main.frameBufferId
+                && glGetInteger(GL_READ_FRAMEBUFFER_BINDING) == main.frameBufferId) return;
+        main.bindWrite(false);
     }
 
     public void verify(Slot slot) {

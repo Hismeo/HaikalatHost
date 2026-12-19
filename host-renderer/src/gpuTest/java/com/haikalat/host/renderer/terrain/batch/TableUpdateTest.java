@@ -5,6 +5,7 @@ import com.haikalat.host.renderer.api.input.FrameInput;
 import com.haikalat.host.renderer.api.input.SectionInput;
 import com.haikalat.host.renderer.diagnostics.Counters;
 import com.haikalat.host.renderer.scene.Frustum;
+import com.haikalat.host.renderer.terrain.mesh.CompactVertices;
 import com.haikalat.host.renderer.terrain.mesh.SectionMesh;
 import com.haikalat.host.renderer.terrain.section.Section;
 import com.haikalat.host.renderer.terrain.section.SectionStore;
@@ -36,7 +37,67 @@ final class TableUpdateTest {
             exercise(Layer.SOLID,compute,true);
             exercise(Layer.TRANSLUCENT,compute,false);
         }
-        System.out.println("PASS 6 GPU terrain table configurations, sparse replacements, hidden rows and structural edits");
+        splitRanges();
+        System.out.println("PASS 6 GPU terrain table configurations, sparse replacements, hidden rows, structural edits and split pages");
+    }
+
+    /** Page order can put the interior after its border. A subsequent sparse edit
+     * must replace the border even when both commands refer to the same section. */
+    private static void splitRanges() {
+        var stats = new Counters();
+        var visible = new VisibleSections(stats);
+        var frustum = new Frustum();
+        frustum.update(FRAME);
+        try (var arena = new TerrainArena(stats,true); var batch = new TerrainBatch(Layer.SOLID,false,true)) {
+            var store = new SectionStore(arena::retire);
+            store.synchronize(FRAME,GRID);
+            for (int x=-2;x<=2;x++) for (int z=-2;z<=2;z++)
+                replace(arena,store,store.find(x,0,z),Layer.SOLID,1);
+            visible.update(store,FRAME,frustum);
+            var section = visible.get(3);
+            int layer = Layer.SOLID.ordinal();
+            int[][] packed = SectionMesh.EMPTY.layers().clone();
+            packed[layer] = new int[4 * CompactVertices.WORDS];
+            var body = new SectionMesh(packed,SectionMesh.OPEN,SectionMesh.NO_ENTITIES,SectionMesh.NO_ENTITIES,
+                    packed[layer].length * 4,1 << layer,null);
+            long interior = -1;
+            for (int quads=2;quads<=3;quads++) {
+                int[][] layers = SectionMesh.EMPTY.layers().clone();
+                layers[layer] = new int[quads * 4 * SectionMesh.WORDS];
+                var split = new SectionMesh.Partition(quads == 2 ? body : null, SectionMesh.NO_VERTICES);
+                var mesh = new SectionMesh(layers,SectionMesh.OPEN,SectionMesh.NO_ENTITIES,SectionMesh.NO_ENTITIES,
+                        layers[layer].length * 4 + (quads == 2 ? body.bytes() : 0),0,null,null,split);
+                store.publish(section,mesh,arena.upload(mesh,section.mesh,0,0,0));
+                arena.flush();
+                batch.prepare(FRAME,visible,stats);
+                var extra = section.mesh.secondary(layer);
+                if (extra.page(layer) == section.mesh.page(layer)) throw new AssertionError("Expected separate pages");
+                if (quads == 2) interior = extra.generation;
+                if (extra.generation != interior) throw new AssertionError("Replaced the interior");
+                int[] data = new int[(visible.size()+1)*8];
+                glGetNamedBufferSubData(buffer(batch,"commands"),0,data);
+                for (int i=0; i<=visible.size(); i++) {
+                    var expected = i == visible.size() ? extra : visible.get(i).mesh;
+                    int p=i*8;
+                    if (data[p]!=expected.count[layer] || data[p+3]!=expected.base[layer] || data[p+4]!=i
+                            || data[p+6]!=(int)expected.generation || data[p+7]!=(int)(expected.generation>>>32))
+                        throw new AssertionError("Wrong cross-page command at " + i);
+                }
+            }
+            if (stats.tablePatches!=1 || stats.patchedRows!=1) throw new AssertionError("Expected one border patch");
+            // The compact page now appears first. Both cached page indices are stale.
+            var first = visible.get(0);
+            store.publish(first,body,arena.upload(body,first.mesh,0,0,0));
+            arena.flush();
+            batch.prepare(FRAME,visible,stats);
+            int[] head = new int[3*8];
+            glGetNamedBufferSubData(buffer(batch,"commands"),0,head);
+            if (head[6]!=(int)first.mesh.generation || head[14]!=(int)interior
+                    || head[22]!=(int)visible.get(1).mesh.generation)
+                throw new AssertionError("Stale terrain page order");
+            store.clear();
+        }
+        if (glGetError()!=GL_NO_ERROR) throw new AssertionError("GL error updating split pages");
     }
 
     private static void exercise(Layer layer, boolean compute, boolean faces) {

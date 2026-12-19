@@ -4,12 +4,12 @@ import com.haikalat.host.renderer.api.event.Fog;
 import com.haikalat.host.renderer.api.input.FrameInput;
 import com.haikalat.host.renderer.api.input.WeatherInput.Border;
 import com.haikalat.host.renderer.api.interop.Target.Slot;
-import com.haikalat.host.renderer.graph.WorldGraph;
+import com.haikalat.host.renderer.resource.mesh.GeometryBuffer;
 import com.haikalat.host.renderer.resource.material.Style;
 import com.haikalat.host.renderer.scene.Color;
 
 public final class BorderRenderer {
-    public void render(WorldGraph graph, FrameInput f, Border border, boolean separate) {
+    public void collect(GeometryBuffer geometry, FrameInput f, Border border, boolean separate) {
         if (border == null) return;
         double range = f.radius() * 16.0;
         double west = border.minX() - f.x(), east = border.maxX() - f.x();
@@ -25,15 +25,15 @@ public final class BorderRenderer {
         double z1 = Math.min(Math.ceil(f.z() + range), border.maxZ());
         float h = f.distance() * 4;
         float offset = -(float)(f.y() * .5 - Math.floor(f.y() * .5));
-        graph.batch(separate ? Slot.WEATHER : Slot.MAIN, separate ? Style.BORDER_DEPTH : Style.BORDER,
+        geometry.batch(separate ? Slot.WEATHER : Slot.MAIN, separate ? Style.BORDER_DEPTH : Style.BORDER,
                 border.texture(), Fog.NONE, opacity);
-        if (east < range) wall(graph, true, (float)east, z0, z1, f.z(), h, color, t, offset, -1);
-        if (-west < range) wall(graph, true, (float)west, z0, z1, f.z(), h, color, t, offset, 1);
-        if (south < range) wall(graph, false, (float)south, x0, x1, f.x(), h, color, t, offset, 1);
-        if (-north < range) wall(graph, false, (float)north, x0, x1, f.x(), h, color, t, offset, -1);
+        if (east < range) wall(geometry, true, (float)east, z0, z1, f.z(), h, color, t, offset, -1);
+        if (-west < range) wall(geometry, true, (float)west, z0, z1, f.z(), h, color, t, offset, 1);
+        if (south < range) wall(geometry, false, (float)south, x0, x1, f.x(), h, color, t, offset, 1);
+        if (-north < range) wall(geometry, false, (float)north, x0, x1, f.x(), h, color, t, offset, -1);
     }
 
-    private static void wall(WorldGraph g, boolean alongZ, float edge, double begin, double end,
+    private static void wall(GeometryBuffer g, boolean alongZ, float edge, double begin, double end,
                              double eye, float h, int color, float t, float v, int direction) {
         // Subdivide at block intervals. On one very wide triangle the nearest-filtered stripes
         // shift by a texel at oblique angles. All spans still share a single draw.

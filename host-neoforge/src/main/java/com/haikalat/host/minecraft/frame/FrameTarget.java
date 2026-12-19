@@ -1,6 +1,7 @@
 package com.haikalat.host.minecraft.frame;
 
 import com.haikalat.host.minecraft.blaze3d.NativeTargets;
+import com.haikalat.host.minecraft.model.TextureKeys;
 import com.haikalat.host.renderer.api.interop.Target;
 import com.haikalat.host.renderer.api.interop.Target.Slot;
 import com.mojang.blaze3d.systems.RenderSystem;
@@ -17,7 +18,7 @@ final class FrameTarget {
 
     FrameTarget(Minecraft client) {
         this.client = client;
-        targets = new NativeTargets(client, client.levelRenderer);
+        targets = new NativeTargets(client, client.levelRenderer, new TextureKeys());
     }
 
     void verify() {

@@ -4,7 +4,6 @@ import com.haikalat.host.renderer.api.asset.Layer;
 import com.haikalat.host.renderer.api.event.Fog;
 import com.haikalat.host.renderer.api.input.FrameInput;
 import com.haikalat.host.renderer.api.input.RenderOptions;
-import com.haikalat.host.renderer.api.input.SectionInput;
 import com.haikalat.host.renderer.api.interop.Target.Slot;
 import com.haikalat.host.renderer.api.output.RenderStats;
 import com.haikalat.host.renderer.api.output.TerrainStorage;
@@ -12,27 +11,28 @@ import com.haikalat.host.renderer.api.output.SectionView;
 import java.util.function.Consumer;
 import com.haikalat.host.renderer.diagnostics.Counters;
 import com.haikalat.host.renderer.graph.WorldGraph;
-import com.haikalat.host.renderer.scene.Frustum;
 import com.haikalat.host.renderer.terrain.draw.TerrainDraw;
 import com.haikalat.host.renderer.terrain.schedule.BuildScheduler;
-import com.haikalat.host.renderer.terrain.section.LightUpdates;
 import com.haikalat.host.renderer.terrain.section.SectionStore;
 import com.haikalat.host.renderer.terrain.upload.TerrainArena;
 import com.haikalat.host.renderer.terrain.visibility.VisibleSections;
+import it.unimi.dsi.fastutil.longs.LongArrayList;
 
 import java.util.function.LongConsumer;
 
-/** Single owner of build admission, residency, draw order and game readiness queries. */
+/** Upload and draw consume worker results and published section state, never a live game source. */
 public final class TerrainWorld implements AutoCloseable {
     private final TerrainArena arena;
     private final SectionStore store;
     private final VisibleSections visible;
     private final BuildScheduler scheduler;
-    private final LightUpdates lights;
+    private final TerrainCollector collector;
+    private final LongArrayList locals = new LongArrayList(), globals = new LongArrayList();
+    private final LongConsumer localPosition = locals::add, globalPosition = globals::add;
+    private RenderStats published = RenderStats.EMPTY;
+    private boolean ready;
     private final TerrainDraw draws;
     private final Counters counters;
-    private SectionInput assembling;
-    private boolean reorder;
     private double sortX = Double.POSITIVE_INFINITY, sortY, sortZ;
     private int sortRow = -1;
 
@@ -42,33 +42,31 @@ public final class TerrainWorld implements AutoCloseable {
         store = new SectionStore(arena::retire);
         visible = new VisibleSections(counters);
         scheduler = new BuildScheduler(store,visible,arena,counters,options);
-        lights = new LightUpdates(store,section -> scheduler.dirty(section,false),counters);
+        collector = new TerrainCollector(store, visible, scheduler, counters);
         draws = new TerrainDraw(counters,options.gpuCull(),options.gpuFaces());
     }
 
-    public void update(FrameInput f, SectionInput input, Frustum frustum) {
-        lights.reset();
+    public TerrainCollector collector() { return collector; }
+
+    /** Complete last frame's jobs before computing visibility for this frame. */
+    public void beginUpload(FrameInput frame) {
         arena.collect();
-        store.synchronize(f,input);
-        scheduler.beginFrame(f);
-        reorder = visible.update(store,f,frustum);
+        scheduler.beginFrame(frame);
     }
 
-    public void build(FrameInput f, SectionInput input) {
-        lights.reset();
-        assembling = input;
-        try {
-            scheduler.update(f,input,reorder);
-        } finally {
-            assembling = null;
+    public void finishUpload(FrameInput frame, boolean reorder) {
+        sort(frame, reorder);
+        scheduler.publishEdits(frame);
+        if (store.queries().publish() || reorder) {
+            locals.clear();
+            globals.clear();
+            visible.blockEntities(localPosition);
+            store.globalEntities(globalPosition);
         }
-        sort(f);
-        // CPU capture and water sorting can overlap worker builds. Publish any
-        // already completed work before the first terrain table is recorded.
-        scheduler.publishReady(f);
+        ready = scheduler.drained() && visible.current(store);
     }
 
-    private void sort(FrameInput f) {
+    private void sort(FrameInput f, boolean reorder) {
         double dx=f.x()-sortX, dy=f.y()-sortY, dz=f.z()-sortZ;
         var rows = visible.layer(Layer.TRANSLUCENT);
         if (reorder || dx*dx+dy*dy+dz*dz > 1) {
@@ -90,30 +88,8 @@ public final class TerrainWorld implements AutoCloseable {
         draws.draw(graph,slot,layer,f,visible,fog);
     }
 
-    public void lightChanged(int x, int y, int z) {
-        lights.changed(x,y,z,assembling);
-    }
-
-    public void dirty(int x, int y, int z, boolean urgent) {
-        if (assembling != null) assembling.invalidateColumn(x,z);
-        var section = store.find(x,y,z);
-        if (section != null) scheduler.dirty(section,urgent);
-    }
-
-    public void loaded(int x,int z) {
-        if (assembling != null) assembling.invalidateColumn(x,z);
-        store.loaded(x,z);
-        scheduler.loaded(x,z);
-    }
-    public void unloaded(int x, int z) {
-        if (assembling != null) assembling.invalidateColumn(x,z);
-        store.unload(x,z);
-    }
-    public void invalidate() { visible.invalidate(); }
-
     public boolean compiled(int x, int y, int z) {
-        var section = store.find(x,y,z);
-        return section != null && section.compiled;
+        return !collector.removed(x, z) && store.queries().compiled(x, y, z);
     }
 
     public long indexUpdates(int x, int y, int z) {
@@ -122,14 +98,16 @@ public final class TerrainWorld implements AutoCloseable {
     }
 
     public boolean visible(int x, int y, int z) {
-        var section = store.find(x,y,z);
-        return section != null && section.row >= 0 && section.compiled;
+        return !collector.removed(x, z) && store.queries().visible(x, y, z);
     }
 
-    public boolean drained() { return scheduler.drained() && visible.current(store); }
+    public boolean drained() { return ready && !collector.pending(); }
     public int readyToUpload() { return scheduler.readyToUpload(); }
     public int idleWorkers() { return scheduler.idleWorkers(); }
-    public void submitted() { visible.submitted(); }
+    public void submitted() {
+        visible.submitted();
+        published = snapshot();
+    }
     public TerrainStorage storage() { return arena.storage(); }
 
     public long signature() {
@@ -158,22 +136,17 @@ public final class TerrainWorld implements AutoCloseable {
     public void inspect(Consumer<SectionView> sink) {
         for (int i=0;i<visible.size();i++) {
             var s=visible.get(i);
-            int[] n=s.mesh==null?null:s.mesh.count;
+            var n=s.mesh;
             sink.accept(new SectionView(s.x*16,s.y*16,s.z*16,s.publication,s.dirty,
-                    n==null?0:n[0],n==null?0:n[1],n==null?0:n[2],n==null?0:n[3],n==null?0:n[4]));
+                    n==null?0:n.totalIndices(0),n==null?0:n.totalIndices(1),n==null?0:n.totalIndices(2),n==null?0:n.totalIndices(3),n==null?0:n.totalIndices(4)));
         }
     }
-    public void localEntities(LongConsumer sink) { visible.blockEntities(sink); }
-    public void globalEntities(LongConsumer sink) { store.globalEntities(sink); }
+    public void localEntities(LongConsumer sink) { locals.forEach(sink); }
+    public void globalEntities(LongConsumer sink) { globals.forEach(sink); }
 
-    public void debug(com.haikalat.host.renderer.api.input.OverlayInput.SectionSink sink) {
-        for (int i=0; i<visible.size(); i++) {
-            var s=visible.get(i);
-            sink.section(s.x*16,s.y*16,s.z*16,s.entrances,s.connectivity,s.compiled);
-        }
-    }
+    public RenderStats stats() { return published; }
 
-    public RenderStats stats() {
+    private RenderStats snapshot() {
         return new RenderStats(store.size(),visible.rendered(),scheduler.building(),scheduler.pending(),arena.pending(),
                 counters.renderedEntities,counters.culledEntities,counters.submitted,counters.callbacks,counters.handoffs,
                 counters.externalDraws,counters.discarded);

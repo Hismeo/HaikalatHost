@@ -35,6 +35,18 @@ public final class Frustum {
         return intersection.testAab((float)a,(float)b,(float)c,(float)(a+16),(float)(b+16),(float)(c+16));
     }
 
+    /** Inclusive range of section coordinates, using exactly the terrain eye. */
+    public boolean sections(int x0, int y0, int z0, int x1, int y1, int z1) {
+        float a=(float)(x0*16.0-sectionX), b=(float)(z0*16.0-sectionZ);
+        float c=(float)(x1*16.0-sectionX+16), d=(float)(z1*16.0-sectionZ+16);
+        // Different planes may reject the top and bottom of a tall column.
+        for (int y=y0; y<=y1; y++) {
+            double bottom=y*16.0-sectionY;
+            if (intersection.testAab(a,(float)bottom,b,c,(float)(bottom+16),d)) return true;
+        }
+        return false;
+    }
+
     public boolean visible(double x0, double y0, double z0, double x1, double y1, double z1) {
         return intersection.testAab((float)(x0 - x), (float)(y0 - y), (float)(z0 - z),
                 (float)(x1 - x), (float)(y1 - y), (float)(z1 - z));

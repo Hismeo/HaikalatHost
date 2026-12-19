@@ -21,6 +21,8 @@ ROOT = Path(__file__).resolve().parents[2]
 SOURCES = Path(__file__).resolve().parent
 REPLACEMENT_RENDERERS = frozenset(('sodium', 'embeddium', 'rubidium', 'iris', 'oculus', 'vulkanmod'))
 FRAME_RUNTIME = 'com/haikalat/host/minecraft/frame/FrameRuntime.class'
+CLIENT_WINDOW = 'com/haikalat/host/minecraft/frame/ClientWindow.class'
+LIGHTMAP_SAMPLER = 'com/haikalat/host/minecraft/frame/LightmapSampler.class'
 
 
 class FocusLost(RuntimeError):
@@ -107,7 +109,7 @@ config="hostperf.mixins.json"
         archive.writestr('hostperf.mixins.json', json.dumps({
             'required': True, 'package': 'com.haikalat.check.performance.mixin', 'compatibilityLevel': 'JAVA_21',
             'plugin': 'com.haikalat.check.performance.ProbeMixins',
-            'client': ['MouseMixin', 'SwapMixin', 'LevelTimerMixin', 'FrameTimerMixin']
+            'client': ['MouseMixin', 'SwapMixin', 'WindowTimerMixin', 'LevelTimerMixin', 'FrameTimerMixin']
                 + (semantic_mixins if args.verify_semantics else ['FlipTimerMixin'])
                 + (['VisibleSectionsAccessor'] if args.section_timing else [])
                 + (['ResortProbeMixin'] if args.resort else [])
@@ -165,6 +167,13 @@ def uses_frame_timer(args, run, properties):
         return False
     with ZipFile(run['jar']) as renderer:
         return FRAME_RUNTIME in renderer.namelist()
+
+
+def uses_window_timer(full_frame, filename, native_probe):
+    if not full_frame or native_probe:
+        return False
+    with ZipFile(filename) as renderer:
+        return CLIENT_WINDOW in renderer.namelist()
 
 
 def run_client(args, out, run, probe, world, launch, world_hashes):
@@ -227,7 +236,10 @@ def run_client(args, out, run, probe, world, launch, world_hashes):
                         '-XX:StartFlightRecording=settings=diagnostic.jfc,filename=profile.jfr,dumponexit=true']
     extras = host_properties(args, run)
     full_frame = uses_frame_timer(args, run, extras)
+    split_window = uses_window_timer(full_frame, run['jar'], args.native_window_probe)
+    run['window_timer'] = 'host' if split_window else 'native'
     properties.update(expectFrame=str(full_frame).lower(), verifyFrame=str(args.verify_frame).lower(),
+                      splitWindow=str(split_window).lower(),
                       competingFrame=str(args.competing_frame).lower())
     run['host_properties'] = extras
     argfile(folder / 'java-args.txt', ['-Xms2g', '-Xmx5g', '-Dfile.encoding=UTF-8', *jvm, *diagnostics, *extras,
@@ -290,6 +302,10 @@ def run_client(args, out, run, probe, world, launch, world_hashes):
     if args.jfr and not (folder / 'profile.jfr').is_file():
         raise RuntimeError(f'Missing diagnostic JFR: {folder}')
     if args.verify_semantics:
+        if full_frame and not run['addons']:
+            with ZipFile(run['jar']) as renderer:
+                if LIGHTMAP_SAMPLER in renderer.namelist() and b'HOSTPERF CPU lightmap uploaded' not in (folder / 'console.log').read_bytes():
+                    raise RuntimeError(f'No Host lightmap upload observed in {folder}')
         print('PASS', run['case'], 'four render lifecycle checkpoints', flush=True)
         return []
     rows = summarize(folder, run, args.travel_legs if args.traverse else 0,
@@ -778,6 +794,7 @@ def main():
     parser.add_argument('--competing-hook', action='store_true', help='Inject a foreign world hook to verify safe handoff')
     parser.add_argument('--competing-frame', action='store_true', help='Inject an independent GameRenderer hook to test frame handoff')
     parser.add_argument('--wrapped-frame', action='store_true', help='Test a late MixinExtras wrapper on GameRenderer.render')
+    parser.add_argument('--native-window-probe', action='store_true', help='Instrument the native flip to test modified-window handoff')
     parser.add_argument('--verify-frame', action='store_true', help='Verify frame callbacks, HUD, hands, screens and back buffer after the world checkpoints')
     parser.add_argument('--hidden', action='store_true', help='Create an invisible GL 4.6 window')
     parser.add_argument('--traverse', action='store_true', help='Replace fixed/turn with an acknowledged cold-approach route')

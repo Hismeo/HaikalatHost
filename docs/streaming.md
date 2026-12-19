@@ -68,7 +68,7 @@ sequenceDiagram
 
 ## 地形上传
 
-`experimental.terrainStaging` 为固定层单独建立两个 4 MiB 映射槽。每轮合并相邻的页范围，直接写入映射区，再复制到常驻地形页。Core 的 `GlBuffer.copyTo` 只支持前缀，任意偏移范围由 Host 调用 `glCopyNamedBufferSubData`。槽忙或容量不足时改用常规上传。复制结束即插入围栏，地形页仍按最后一次绘制的围栏回收。水面重排只更新索引。
+`experimental.terrainStaging` 为固定层单独建立两个 4 MiB 映射槽。每轮合并相邻的页范围，直接写入映射区，再复制到常驻地形页。Core 的 `GlBuffer.copyTo` 只支持前缀，任意偏移范围由 Host 调用 `glCopyNamedBufferSubData`。多批上传在同一槽内向后追加，不覆盖已提交范围。批末余量不足 1 MiB 或当前区间放不下时，插入围栏，复用槽前确认完成。槽忙或容量不足时用独立缓冲中转。地形页仍按最后一次绘制的围栏回收。水面重排只更新索引。
 
 重排绘制表时按网格代次和索引宽度逐行复用，最多划分四个上传区间，优先保留最长的三段连续未变区域。表内小替换与可见顺序变化分别计入 `facePatchUpdates` 和 `faceRemapUpdates`。
 

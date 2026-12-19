@@ -4,6 +4,7 @@ import csv
 import io
 import json
 from pathlib import Path
+import sqlite3
 from tempfile import TemporaryDirectory
 from types import SimpleNamespace
 import unittest
@@ -11,6 +12,7 @@ from zipfile import ZipFile
 
 import compare_frames
 import compare_semantics as semantic
+from diagnostics import frame
 import export_results as evidence
 import run
 import section_timing as timing
@@ -23,6 +25,59 @@ def one_leg(number=1):
     return {prefix + phase + suffix: str(value)
             for phase, time in times.items()
             for suffix, value in (('Count', 1), ('Ns', time), ('P50Ns', time), ('P95Ns', time))}
+
+
+class FrameTrace(unittest.TestCase):
+    @staticmethod
+    def rows():
+        rows = []
+        for i, duration in enumerate([3_000_000, 411_704_100, 2_100_000]):
+            parts = {key+'_ns': '0' for key in frame.FIELDS}
+            parts.update(level_wall_ns=str(duration-2_000_000), swap_ns='1999000', after_swap_ns='1000')
+            rows.append(dict(phase='traverse', frame=str(i), interval_ns=str(duration),
+                             render_wall_ns=parts['level_wall_ns'], **parts))
+        return rows
+
+    def test_select_exact_frame_and_reject_misaligned_records(self):
+        rows = self.rows()
+        total = sum(int(row['interval_ns']) for row in rows)
+        self.assertEqual((1, [0, 3_000_000, 414_704_100, total]), frame.select(rows, total))
+        self.assertEqual(0, frame.select(rows, total, 0)[0])
+        for bad in (-1, 3):
+            with self.assertRaises(ValueError):
+                frame.select(rows, total, bad)
+        with self.assertRaises(ValueError):
+            frame.select(rows[:-1], total)
+        with self.assertRaises(ValueError):
+            frame.select(rows[::-1], total)
+        rows[1]['render_wall_ns'] = '1000000'
+        with self.assertRaises(ValueError):
+            frame.select(rows, total)
+
+    def test_nested_pauses_are_clipped_and_counted_once(self):
+        self.assertEqual(60, frame.overlap([(12, 20), (80, 101), (50, 75), (0, 25), (60, 95)], 10, 95))
+        self.assertEqual(0, frame.overlap([(5, 10), (95, 103)], 10, 95))
+
+    def test_align_swap_return_and_reject_an_unrelated_context(self):
+        rows = self.rows()
+        _, ends = frame.select(rows, 416_804_100)
+        db = sqlite3.connect(':memory:')
+        self.addCleanup(db.close)
+        db.executescript("""
+            CREATE TABLE StringIds(id INTEGER, value TEXT);
+            INSERT INTO StringIds VALUES (4,'SwapBuffers');
+            CREATE TABLE OPENGL_API(end INTEGER, globalTid INTEGER, nameId INTEGER);
+            INSERT INTO OPENGL_API VALUES (1000, 3, 4);
+        """)
+        db.executemany("INSERT INTO OPENGL_API VALUES (?, 7, 4)",
+                       [(ns + 12_000_000 - 1000,) for ns in ends[1:]])
+        with redirect_stdout(io.StringIO()):
+            self.assertEqual((12_000_000, 7, [0, 0, 0]), frame.align(db, rows, ends, 12_200_000))
+        with self.assertRaisesRegex(ValueError, "clocks"):
+            frame.align(db, rows, ends, 1_012_000_000)
+        db.execute("UPDATE OPENGL_API SET globalTid=23 WHERE end=(SELECT max(end) FROM OPENGL_API)")
+        with self.assertRaisesRegex(ValueError, "concurrent"):
+            frame.align(db, rows, ends, 12_200_000)
 
 
 class FrameEvidence(unittest.TestCase):
@@ -43,6 +98,12 @@ class FrameEvidence(unittest.TestCase):
             with ZipFile(jar, 'a') as archive:
                 archive.writestr(run.FRAME_RUNTIME, b'')
             self.assertTrue(enabled())
+            self.assertFalse(run.uses_window_timer(enabled(), jar, False))
+            with ZipFile(jar, 'a') as archive:
+                archive.writestr(run.CLIENT_WINDOW, b'')
+            self.assertTrue(run.uses_window_timer(enabled(), jar, False))
+            self.assertFalse(run.uses_window_timer(enabled(), jar, True))
+            self.assertFalse(run.uses_window_timer(enabled(name='base'), jar, False))
             self.assertFalse(enabled(name='base'))
             self.assertFalse(enabled(type='vanilla'))
             self.assertFalse(enabled(addons=[dict(id='sodium')]))

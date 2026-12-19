@@ -7,7 +7,7 @@ import com.haikalat.host.renderer.api.asset.Part;
 import com.haikalat.host.renderer.api.asset.Sprite;
 import com.haikalat.host.renderer.api.event.Fog;
 import com.haikalat.host.renderer.api.interop.Target.Slot;
-import com.haikalat.host.renderer.graph.WorldGraph;
+import com.haikalat.host.renderer.resource.mesh.GeometryBuffer;
 import com.haikalat.host.renderer.resource.material.Style;
 import com.haikalat.host.renderer.resource.material.ModelLight;
 import org.joml.Matrix3f;
@@ -18,7 +18,7 @@ import org.joml.Vector3f;
 import java.util.Arrays;
 
 public final class ModelDraw {
-    private final WorldGraph graph;
+    private final GeometryBuffer geometry;
     private final Matrix4f group = new Matrix4f();
     private Matrix4f[] stack = new Matrix4f[12];
     private final Matrix3f normal = new Matrix3f();
@@ -42,7 +42,7 @@ public final class ModelDraw {
     private FixedSheet pending;
     private int pendingTexture;
 
-    public ModelDraw(WorldGraph graph) { this.graph=graph; }
+    public ModelDraw(GeometryBuffer geometry) { this.geometry=geometry; }
     public void frame(Fog fog, boolean dark) { this.fog=fog; this.dark=dark; }
     public Fog fog() { return fog; }
     public void time(float time) { glint=time; }
@@ -91,7 +91,7 @@ public final class ModelDraw {
             default -> null;
         };
         materialState(style,light,tint);
-        if (pending==null) graph.batch(target,style,texture,fog,1,overlay);
+        if (pending==null) geometry.batch(target,style,texture,fog,1,overlay);
         else pendingTexture=texture;
     }
 
@@ -99,7 +99,7 @@ public final class ModelDraw {
         pending=null;
         materialState(style,light,tint);
         atlas=icon;
-        graph.batch(target,style,texture,fog);
+        geometry.batch(target,style,texture,fog);
     }
 
     private void materialState(Style style, int light, int tint) {
@@ -112,7 +112,7 @@ public final class ModelDraw {
     /** The last shared material is still pending at AFTER_BLOCK_ENTITIES. */
     public void endShared() {
         if (tail==null) return;
-        tail.flush(this,graph);
+        tail.flush(this,geometry);
         tail=null;
     }
 
@@ -122,11 +122,11 @@ public final class ModelDraw {
 
     public void flushSheets() {
         endShared();
-        items.flush(this,graph);
-        patterns.flush(this,graph);
-        armorFoil.flush(this,graph);
-        itemFoil.flush(this,graph);
-        water.flush(this,graph);
+        items.flush(this,geometry);
+        patterns.flush(this,geometry);
+        armorFoil.flush(this,geometry);
+        itemFoil.flush(this,geometry);
+        water.flush(this,geometry);
     }
 
     public void discardSheets() {
@@ -180,7 +180,7 @@ public final class ModelDraw {
         Matrix4f basis=normalParent==null ? null : transform(level(depth++),normalParent,part);
         if (!part.hidden) {
             if (basis==null) geometry(part.mesh,pose);
-            else if (part.mesh != Geometry.EMPTY && !graph.model(part.mesh,atlas,pose,basis,tint,light,dark))
+            else if (part.mesh != Geometry.EMPTY && !geometry.model(part.mesh,atlas,pose,basis,tint,light,dark))
                 emit(part.mesh.data(),pose,basis);
         }
         for (var child : part.children) draw(child,pose,basis,depth);
@@ -198,7 +198,7 @@ public final class ModelDraw {
             pending.shape(mesh,pose,basis,pendingTexture,light,tint,atlas);
             return;
         }
-        if (graph.model(mesh,atlas,pose,basis,tint,light,dark)) return;
+        if (geometry.model(mesh,atlas,pose,basis,tint,light,dark)) return;
         emit(data,pose,basis);
     }
 
@@ -218,9 +218,9 @@ public final class ModelDraw {
             pending.shape(shape,pose,basis,pendingTexture,light,item.uniformColor(),null);
             return true;
         }
-        if (!graph.acceptsModel()) return false;
+        if (!geometry.acceptsModel()) return false;
         Geometry shape=item.shape();
-        return shape!=Geometry.EMPTY && graph.model(shape,null,pose,basis,
+        return shape!=Geometry.EMPTY && geometry.model(shape,null,pose,basis,
                 style==Style.OUTLINE ? tint : item.uniformColor(),light,dark);
     }
 
@@ -249,6 +249,6 @@ public final class ModelDraw {
             v=atlas.v(v);
         }
         if (pending!=null) pending.vertex(pendingTexture,p.x,p.y,p.z,rgba,u,v,vertexLight);
-        else graph.vertex(p.x,p.y,p.z,rgba,u,v,vertexLight);
+        else geometry.vertex(p.x,p.y,p.z,rgba,u,v,vertexLight);
     }
 }

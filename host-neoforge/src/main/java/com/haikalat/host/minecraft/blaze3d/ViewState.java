@@ -47,6 +47,6 @@ public final class ViewState {
         RenderSystem.enableDepthTest();
         RenderSystem.setShaderColor(1, 1, 1, 1);
         RenderSystem.setShaderFogStart(Float.MAX_VALUE);
-        targets.bind(Slot.MAIN);
+        targets.restoreMain();
     }
 }

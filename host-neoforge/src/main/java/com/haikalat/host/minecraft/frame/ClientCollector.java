@@ -6,6 +6,7 @@ import com.haikalat.host.renderer.api.frame.FrameCollector;
 import com.haikalat.host.renderer.api.frame.FrameData.*;
 import com.haikalat.host.renderer.api.input.WorldInput;
 import com.mojang.blaze3d.vertex.PoseStack;
+import com.mojang.math.Axis;
 import net.minecraft.Util;
 import net.minecraft.client.Minecraft;
 import net.minecraft.client.player.LocalPlayer;
@@ -26,10 +27,27 @@ import org.joml.Vector3f;
 final class ClientCollector implements FrameCollector {
     private final FrameValues values;
     private final Minecraft client;
+    private final LightmapSampler lights = new LightmapSampler();
+    private WorldInput pending;
 
     ClientCollector(FrameValues values) {
         this.values = values;
         client = values.client;
+    }
+
+    @Override public void movement() {
+        var profiler = client.getProfiler();
+        profiler.push("mouse");
+        try {
+            client.mouseHandler.handleAccumulatedMovement();
+        } finally {
+            profiler.pop();
+        }
+    }
+
+    @Override public void focus(long nowMs, boolean pause) {
+        if (pause) client.pauseGame(false);
+        else values.gameAccess.host$lastActive(nowMs);
     }
 
     @Override public boolean enabled() { return !client.noRender; }
@@ -51,6 +69,10 @@ final class ClientCollector implements FrameCollector {
                 delta.getGameTimeDeltaTicks());
     }
 
+    @Override public Lighting lighting(float partial, int[] rgba) {
+        return lights.sample(client, values.renderer.lightTexture(), partial, rgba);
+    }
+
     @Override public View camera(Scene scene) {
         if (client.getCameraEntity() == null) client.setCameraEntity(client.player);
         float partial = scene.partial();
@@ -67,8 +89,10 @@ final class ClientCollector implements FrameCollector {
             var projection = worldProjection(fov, partial);
             var view = new Matrix4f().rotation(camera.rotation().conjugate(new Quaternionf()));
             var culling = values.renderer.getProjectionMatrix(Math.max(fov, client.options.fov().get()));
-            values.eye = camera.getPosition();
-            return new View(outline, view, projection, culling, client.level.getGameTime());
+            client.levelRenderer.prepareCullFrustum(camera.getPosition(), view, culling);
+            values.nativeView = view;
+            values.nativeProjection = projection;
+            return new View(outline, new Matrix4f(projection), client.level.getGameTime());
         } finally {
             profiler.pop();
         }
@@ -111,10 +135,11 @@ final class ClientCollector implements FrameCollector {
         projection.rotate(angle, axis).scale(1f / (factor * factor), 1, 1).rotate(-angle, axis);
     }
 
-    @Override public WorldInput world(View view, int lightmap) {
-        return values.world.collect(client, client.levelRenderer, client.renderBuffers(), values.delta,
+    @Override public WorldInput world(View view) {
+        pending = values.world.collect(client, client.levelRenderer, client.renderBuffers(), values.delta,
                 view.outline(), values.camera, values.renderer, values.renderer.lightTexture(),
-                view.view(), view.projection(), lightmap);
+                values.nativeView, values.nativeProjection);
+        return pending;
     }
 
     @Override public int levelTicks() {
@@ -129,18 +154,19 @@ final class ClientCollector implements FrameCollector {
 
     @Override public boolean firstPerson() { return client.options.getCameraType().isFirstPerson(); }
 
-    @Override public Hands hands(Scene scene, View view) {
+    @Override public Hands hands(Scene scene) {
         float partial = scene.partial();
         double fov = values.gameAccess.host$fov(values.camera, partial, false);
         var projection = values.renderer.getProjectionMatrix(fov);
-        values.pose = new PoseStack();
-        values.pose.pushPose();
-        values.pose.mulPose(view.view().invert(new Matrix4f()));
-        bob(values.pose, partial);
+        var view = new Matrix4f(values.nativeView);
+        var pose = new PoseStack();
+        pose.mulPose(view.invert(new Matrix4f()));
+        bob(pose, partial);
 
         boolean awake = !(client.getCameraEntity() instanceof LivingEntity living && living.isSleeping());
         if (!firstPerson() || !awake || client.options.hideGui || client.gameMode.getPlayerMode() == GameType.SPECTATOR) {
-            return new Hands(projection, awake, 0, 0, 0, 0, false, false, 0, 0);
+            return new Hands(view, projection, pose.last().pose(), pose.last().normal(),
+                    awake, 0, 0, false, false, 0, 0);
         }
 
         LocalPlayer player = client.player;
@@ -152,7 +178,9 @@ final class ClientCollector implements FrameCollector {
         float pitchBob = (player.getViewXRot(partial) - Mth.lerp(partial, player.xBobO, player.xBob)) * 0.1f;
         float yawBob = (player.getViewYRot(partial) - Mth.lerp(partial, player.yBobO, player.yBob)) * 0.1f;
         Side only = singleHand(player);
-        return new Hands(projection, true, light, pitch, pitchBob, yawBob,
+        pose.mulPose(Axis.XP.rotationDegrees(pitchBob));
+        pose.mulPose(Axis.YP.rotationDegrees(yawBob));
+        return new Hands(view, projection, pose.last().pose(), pose.last().normal(), true, light, pitch,
                 only != Side.OFF, only != Side.MAIN, swingOff ? 0 : swing, swingOff ? swing : 0);
     }
 
@@ -212,6 +240,8 @@ final class ClientCollector implements FrameCollector {
         return values.layers.size();
     }
 
+    @Override public void layer(int index) { values.layer = values.layers.get(index); }
+
     @Override public Surface surface(boolean loaded) {
         values.overlay = client.getOverlay();
         if (values.overlay != null) return Surface.OVERLAY;
@@ -231,9 +261,16 @@ final class ClientCollector implements FrameCollector {
 
     @Override public Present present() {
         var window = client.getWindow();
-        values.blitShader = values.renderer.blitShader;
-        return new Present(window.getWidth(), window.getHeight(), client.getMainRenderTarget().getColorTextureId());
+        return new Present(window.getWidth(), window.getHeight());
     }
 
-    @Override public void release() { values.clear(); }
+    @Override public void frameTime(long startNs) {
+        values.timing.host$frameTime(Util.getNanos() - startNs);
+    }
+
+    @Override public void release() {
+        if (pending != null) values.world.discard(pending);
+        pending = null;
+        values.clear();
+    }
 }

@@ -42,10 +42,11 @@ $b = "host-renderer/build/libs/host-renderer-1.0-alpha.jar"
 .\gradlew.bat hostBenchmark "-PbenchmarkPreset=host-turn" "-PbenchmarkA=$a" "-PbenchmarkB=$b" "-PbenchmarkForks=10" "-PbenchmarkMillis=500"
 ```
 
-要检查批量归还，对两个实现使用相同的 `window` 输入。
+要检查批量归还，对两个实现使用相同的 `window` 输入。要检查边界修复，两个实现都需要支持 `BorderInput`。用 `border` 让每段先缺东侧邻列，再补入空气。每次操作最多处理 128 段，每 32 段归还一次首建用的数组。校验修复前后的顶点字节数和连通性。这组只测 CPU 构建和修复，真实邻列改变几何的情况由渲染器测试覆盖。
 
 ```powershell
 .\gradlew.bat hostBenchmark "-PbenchmarkPreset=host-build" "-PbenchmarkInput=$data" "-PbenchmarkA=$a" "-PbenchmarkB=$b" "-PbenchmarkVariantA=window" "-PbenchmarkVariantB=window" "-PbenchmarkForks=12" "-PbenchmarkMillis=500"
+.\gradlew.bat hostBenchmark "-PbenchmarkPreset=host-build" "-PbenchmarkInput=$data" "-PbenchmarkA=$a" "-PbenchmarkB=$b" "-PbenchmarkVariantA=border" "-PbenchmarkVariantB=border" "-PbenchmarkForks=8" "-PbenchmarkWarmup=5" "-PbenchmarkIterations=7"
 ```
 
 `$a` 指向之前单独保存的 renderer JAR。先让 A 和 B 指向同一文件，检查噪声。两个构建都要实现该预设用到的 API。比较同一构建的不同实现时，省略 JAR 参数，指定 `-PbenchmarkVariantA=default` 和 `-PbenchmarkVariantB=compact`。

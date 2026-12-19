@@ -1,0 +1,3 @@
+series,cycle,bucket,core_mhz_min,core_mhz_max,memory_match,order,selected,display_onepass,display_prefix
+retention,01,boost,1942.0,1950.0,True,onepass prefix,1,on,on
+retention,02,boost,1942.0,1942.0,True,prefix onepass,1,on,on

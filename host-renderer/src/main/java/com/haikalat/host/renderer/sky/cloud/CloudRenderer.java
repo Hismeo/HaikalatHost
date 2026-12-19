@@ -33,9 +33,10 @@ public final class CloudRenderer implements AutoCloseable {
         tint.set(s.clouds(), 0.8f);
         float u = (Math.floorMod((int)Math.floor(x), 2048)) / 256f;
         float v = (Math.floorMod((int)Math.floor(z), 2048)) / 256f;
+        int texture = g.texture(s.cloudTexture());
         g.record(separate ? Slot.CLOUDS : Slot.MAIN, 1, cmd -> {
             var program = g.programs().get("sky/cloud");
-            cmd.bindShader(program).bindVertexArray(mesh.vao()).bindTexture(0, s.cloudTexture());
+            cmd.bindShader(program).bindVertexArray(mesh.vao()).bindTexture(0, texture);
             g.uniforms(cmd, program, fog, transform);
             cmd.setUniformVec2(program, "Scroll", u, v).setUniformVec4(program, "CloudColor", tint)
                     .setUniformFloat(program, "BaseHeight", base)

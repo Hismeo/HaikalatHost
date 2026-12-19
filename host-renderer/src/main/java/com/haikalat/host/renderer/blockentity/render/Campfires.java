@@ -4,7 +4,7 @@ import com.haikalat.host.renderer.api.asset.ItemMesh;
 import com.haikalat.host.renderer.api.input.BlockEntityBatch;
 import com.haikalat.host.renderer.api.input.BlockEntityBatch.State;
 import com.haikalat.host.renderer.api.interop.Target.Slot;
-import com.haikalat.host.renderer.external.ExternalGateway;
+import com.haikalat.host.renderer.external.ExternalBarrier;
 import com.haikalat.host.renderer.item.Items;
 import com.haikalat.host.renderer.model.ModelDraw;
 import org.joml.Matrix4f;
@@ -17,9 +17,9 @@ public final class Campfires {
     private final Quaternionf turn = new Quaternionf();
     private final Items items;
     private final ModelDraw draw;
-    private final ExternalGateway gateway;
+    private final ExternalBarrier gateway;
 
-    public Campfires(ModelDraw draw, ExternalGateway gateway) {
+    public Campfires(ModelDraw draw, ExternalBarrier gateway) {
         this.draw=draw;
         this.gateway=gateway;
         items=new Items(draw);

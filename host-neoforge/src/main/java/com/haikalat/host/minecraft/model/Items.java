@@ -26,11 +26,15 @@ import net.neoforged.neoforge.client.extensions.common.IClientItemExtensions;
 public final class Items {
     private static final Direction[] SIDES={Direction.DOWN,Direction.UP,Direction.NORTH,Direction.SOUTH,Direction.WEST,Direction.EAST,null};
     private final Minecraft game;
+    private final TextureKeys textures;
     private final SingleThreadedRandomSource random=new SingleThreadedRandomSource(0);
     private final PoseStack pose=new PoseStack();
     private final IdentityHashMap<SimpleBakedModel,ItemMesh.Template> staticFaces=new IdentityHashMap<>();
 
-    public Items(Minecraft game) { this.game=game; }
+    public Items(Minecraft game, TextureKeys textures) {
+        this.game = game;
+        this.textures = textures;
+    }
 
     public boolean dropped(ItemEntity e, float tick, ItemMesh mesh) {
         var stack=e.getItem();
@@ -88,8 +92,8 @@ public final class Items {
         if (model.isCustomRenderer()) return false;
         boolean direct = !(stack.getItem() instanceof BlockItem bi)
                 || !(bi.getBlock() instanceof HalfTransparentBlock || bi.getBlock() instanceof StainedGlassPaneBlock);
-        dest.texture=game.getTextureManager().getTexture(InventoryMenu.BLOCK_ATLAS).getId();
-        if (stack.hasFoil()) dest.glint=game.getTextureManager().getTexture(ItemRenderer.ENCHANTED_GLINT_ITEM).getId();
+        dest.texture=textures.key(InventoryMenu.BLOCK_ATLAS);
+        if (stack.hasFoil()) dest.glint=textures.key(ItemRenderer.ENCHANTED_GLINT_ITEM);
         var passes=model.getRenderPasses(stack,direct);
         ItemMesh.Material selected=null;
         for (int passIndex=0;passIndex<passes.size();passIndex++) {

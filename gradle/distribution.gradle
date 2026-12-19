@@ -79,8 +79,9 @@ tasks.register('portableProject', Zip) {
                     'README.md', 'REPORT.md',
                     'AGENTS.md', 'host-*/build.gradle', 'host-*/src/**',
                     'test/architecture/**', 'test/fixtures/**', 'test/reference/**', 'test/hkl-benchmark/**',
-                    'docs/*.md', 'docs/measurements/**/*.csv',
-                    'test/live-benchmark/*.java', 'test/live-benchmark/*.py', 'test/live-benchmark/*.md'
+                    'docs/*.md', 'docs/measurements/**/*.csv', 'docs/measurements/**/README.md',
+                    'test/live-benchmark/*.java', 'test/live-benchmark/*.py', 'test/live-benchmark/*.md',
+                    'test/live-benchmark/diagnostics/*.java', 'test/live-benchmark/diagnostics/*.py'
         }
         into('vendor') {
             from(core.jar) { rename { coreName } }

@@ -17,11 +17,12 @@ import com.haikalat.host.renderer.entity.render.Projectiles;
 import com.haikalat.host.renderer.entity.render.Paintings;
 import com.haikalat.host.renderer.entity.render.BlockDisplays;
 import com.haikalat.host.renderer.entity.render.Vehicles;
-import com.haikalat.host.renderer.external.ExternalGateway;
-import com.haikalat.host.renderer.graph.WorldGraph;
+import com.haikalat.host.renderer.external.ExternalBarrier;
+import com.haikalat.host.renderer.resource.mesh.GeometryBuffer;
 import com.haikalat.host.renderer.item.Items;
 import com.haikalat.host.renderer.model.ModelDraw;
 import com.haikalat.host.renderer.model.WorldText;
+import com.haikalat.host.renderer.resource.material.ModelLight;
 import com.haikalat.host.renderer.resource.material.Style;
 import com.haikalat.host.renderer.scene.Frustum;
 import com.haikalat.host.renderer.terrain.TerrainWorld;
@@ -30,13 +31,30 @@ import org.joml.Matrix4fc;
 import org.joml.Quaternionf;
 import org.joml.Quaternionfc;
 
+import java.lang.invoke.MethodHandles;
+
 public final class Entities implements Visitor, Layers {
+    static {
+        // Resolve CPU model types here to keep JAR reads off the first visible draw.
+        try {
+            var lookup = MethodHandles.lookup();
+            lookup.ensureInitialized(BodyPose.class);
+            lookup.ensureInitialized(Kind.class);
+            lookup.ensureInitialized(EntityBatch.Layer.class);
+            lookup.ensureInitialized(Model.class);
+            lookup.ensureInitialized(Geometry.class);
+            lookup.ensureInitialized(ModelLight.class);
+        } catch (IllegalAccessException inaccessible) {
+            throw new ExceptionInInitializerError(inaccessible);
+        }
+    }
+
     private static final Quaternionfc HAND_DOWN = new Quaternionf().rotationX(-(float)Math.PI/2);
     private static final Quaternionfc HAND_FLIP = new Quaternionf().rotationY((float)Math.PI);
     private final Frustum frustum;
     private final TerrainWorld terrain;
-    private final WorldGraph graph;
-    private final ExternalGateway gateway;
+    private final GeometryBuffer geometry;
+    private final ExternalBarrier gateway;
     private final Counters stats;
     private final ModelDraw draw;
     private final Items items;
@@ -54,11 +72,11 @@ public final class Entities implements Visitor, Layers {
     private Slot target;
     private boolean outlines;
 
-    public Entities(Frustum frustum,TerrainWorld terrain,WorldGraph graph,ExternalGateway gateway,
+    public Entities(Frustum frustum,TerrainWorld terrain,GeometryBuffer geometry,ExternalBarrier gateway,
                     Counters stats,ModelDraw draw,WorldText text) {
         this.frustum=frustum;
         this.terrain=terrain;
-        this.graph=graph;
+        this.geometry=geometry;
         this.gateway=gateway;
         this.stats=stats;
         this.draw=draw;
@@ -67,18 +85,16 @@ public final class Entities implements Visitor, Layers {
         paintings=new Paintings(draw);
         displays=new BlockDisplays(draw,items,gateway);
         effects=new Effects(draw,text);
-        leash=new Leash(graph::vertex);
+        leash=new Leash(geometry::vertex);
     }
 
-    public boolean render(FrameInput frame,EntityBatch input) {
+    public boolean collect(FrameInput frame,EntityBatch input) {
         this.frame=frame;
         batch=input;
         target=Slot.ITEMS;
         outlines=false;
         try {
-            graph.beginShared();
             batch.visit(this);
-            graph.endShared();
             return outlines;
         } finally {
             this.frame=null;
@@ -159,7 +175,7 @@ public final class Entities implements Visitor, Layers {
                 }
                 // These callbacks share the native buffer source. Geometry is still batched until the entity boundary.
                 if (s.tether.attached) {
-                    graph.batch(Slot.MAIN,Style.MODEL,0,draw.fog());
+                    geometry.batch(Slot.MAIN,Style.MODEL,0,draw.fog());
                     leash.emit(s.tether,s.light,base);
                 }
                 if (s.kind!=Kind.FRAME) {
@@ -263,9 +279,6 @@ public final class Entities implements Visitor, Layers {
         if (glint!=0) material(model,glint,Layer.GLINT,-1,layerPose);
     }
 
-    @Override public void extension(Runnable drawing) {
-        gateway.beforeObject();
-        try { drawing.run(); }
-        finally { gateway.returned(); }
-    }
+    @Override public void beforeExtension() { gateway.beforeObject(); }
+    @Override public void afterExtension() { gateway.returned(); }
 }

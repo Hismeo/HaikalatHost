@@ -28,6 +28,8 @@ def nativePlatform = providers.gradleProperty('lwjglNatives').getOrElse(
         System.getProperty('os.name').startsWith('Windows') ? 'natives-windows' :
         System.getProperty('os.name').startsWith('Mac') ? 'natives-macos' : 'natives-linux')
 dependencies {
+    // CPU pages use native memory, but ordinary tests still need no OpenGL context or GLFW.
+    testRuntimeOnly "org.lwjgl:lwjgl:3.3.3:${nativePlatform}"
     gpuTestImplementation files(rootProject.hostCore.jar)
     gpuTestImplementation 'org.lwjgl:lwjgl-glfw:3.3.3'
     ['lwjgl', 'lwjgl-glfw', 'lwjgl-opengl'].each { module ->

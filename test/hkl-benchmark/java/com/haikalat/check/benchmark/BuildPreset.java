@@ -2,10 +2,12 @@ package com.haikalat.check.benchmark;
 
 import com.haikalat.benchmark.api.BenchmarkPreset;
 import com.haikalat.host.renderer.api.asset.Layer;
+import com.haikalat.host.renderer.api.input.BorderInput;
 import com.haikalat.host.renderer.api.input.Cell;
 import com.haikalat.host.renderer.api.input.Cell.Face;
 import com.haikalat.host.renderer.api.input.FaceCorners;
 import com.haikalat.host.renderer.api.input.SectionInput;
+import com.haikalat.host.renderer.terrain.mesh.BorderMesh;
 import com.haikalat.host.renderer.terrain.mesh.MeshExchange;
 import com.haikalat.host.renderer.terrain.mesh.SectionBuilder;
 import com.haikalat.host.renderer.terrain.mesh.SectionMesh;
@@ -20,11 +22,11 @@ import java.util.List;
 public final class BuildPreset implements BenchmarkPreset.WithInput {
     @Override public String id() { return "host-build"; }
 
-    @Override public List<String> variants() { return List.of("default", "compact", "exchange", "window", "cube"); }
+    @Override public List<String> variants() { return List.of("default", "compact", "exchange", "window", "cube", "border"); }
 
     @Override public Workload open(String variant, InputStream input) throws IOException {
         if (!variants().contains(variant)) throw new IllegalArgumentException(variant);
-        return new Build(new DataInputStream(input),variant.equals("compact"),variant.equals("exchange"),variant.equals("window"),variant.equals("cube"));
+        return new Build(new DataInputStream(input),variant);
     }
 
     private static final class Build implements Workload {
@@ -35,8 +37,12 @@ public final class BuildPreset implements BenchmarkPreset.WithInput {
         private final Volume[] sample;
         private final long expected;
 
-        Build(DataInputStream data, boolean compact, boolean transfer, boolean window, boolean cube) throws IOException {
-            this.compact = compact;
+        Build(DataInputStream data, String variant) throws IOException {
+            compact = variant.equals("compact");
+            boolean border = variant.equals("border");
+            boolean cube = variant.equals("cube") || border;
+            boolean transfer = variant.equals("exchange");
+            boolean window = variant.equals("window") || border;
             exchange = window ? new MeshExchange(8) : transfer ? new MeshExchange(1) : null;
             pending = window ? new SectionMesh[32] : null;
             builder = new SectionBuilder(compact,false,exchange);
@@ -55,8 +61,8 @@ public final class BuildPreset implements BenchmarkPreset.WithInput {
                 }
                 BitSet mask = Hks.read(data);
                 consumed = at+1;
-                var volume = sample[i] = new Volume(mask,cube);
-                if (cube) verifyCube(mask,volume);
+                var volume = sample[i] = border ? BorderVolume.create(mask) : new Volume(mask,cube);
+                if (cube && !border) verifyCube(mask,volume);
                 int size = volume.referenceBytes();
                 bytes += size;
                 long visibility = mask.cardinality()<256 ? SectionMesh.OPEN : Hks.reference(mask,queue);
@@ -85,7 +91,7 @@ public final class BuildPreset implements BenchmarkPreset.WithInput {
             long hash=1;
             int busy=0;
             for (var volume : sample) {
-                var mesh=builder.build(volume,0,0,0,() -> false);
+                var mesh = volume.build(builder,exchange);
                 int bytes=mesh.bytes();
                 if (compact && bytes>0) {
                     if (!mesh.compact(Layer.SOLID.ordinal()) || bytes%80!=0)
@@ -117,7 +123,32 @@ public final class BuildPreset implements BenchmarkPreset.WithInput {
         }
     }
 
-    private static final class Volume implements SectionInput.Snapshot {
+    /** The missing east column resolves to air. The replacement must leave the
+     * geometry unchanged, including the stable interior and all boundary faces. */
+    private static final class BorderVolume extends Volume implements BorderInput.View {
+        private static final int EAST = BorderInput.column(1,0);
+        private int missing;
+
+        // Returning Volume keeps older renderer JARs usable for the existing presets.
+        static Volume create(BitSet mask) { return new BorderVolume(mask); }
+        private BorderVolume(BitSet mask) { super(mask,true); }
+        @Override public int missingColumns() { return missing; }
+
+        @Override SectionMesh build(SectionBuilder builder,MeshExchange exchange) {
+            missing = EAST;
+            var saved = new BorderMesh(missing);
+            var first = builder.build(this,0,0,0,() -> false,null,0,saved);
+            missing = 0;
+            var repaired = builder.build(this,0,0,0,() -> false,saved,EAST,null);
+            if (first.bytes()!=repaired.bytes()+first.partition().interior().bytes()
+                    || first.connectivity()!=repaired.connectivity()) throw new AssertionError("Border mismatch");
+            exchange.release(repaired);
+            return first;
+        }
+    }
+
+    private static class Volume implements SectionInput.Snapshot {
+        SectionMesh build(SectionBuilder builder,MeshExchange exchange) { return builder.build(this,0,0,0,() -> false); }
         private static final Face[] FACES = Face.values();
         private static final int[][] CUBE = new int[6][32];
         private static final int[] CORNERS = new int[6];

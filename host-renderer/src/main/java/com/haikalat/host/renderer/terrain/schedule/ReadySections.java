@@ -96,6 +96,7 @@ final class ReadySections {
     }
 
     int size() { return size; }
+    int readyHoles() { return holes.count; }
     boolean isEmpty() { return size == 0; }
     void clear() { truncate(0); }
 

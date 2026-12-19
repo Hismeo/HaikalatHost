@@ -15,27 +15,27 @@ final class InstanceStream implements AutoCloseable {
     private final GlBuffer fallbackData = GlBuffer.dynamicVertexBuffer();
     private final GlBuffer fallbackDraws = new GlBuffer(GL_DRAW_INDIRECT_BUFFER, GL_STREAM_DRAW);
     private final int stride;
-    private ByteBuffer data, draws;
+    private PackedData source;
+    private ByteBuffer draws;
     private GlBuffer indirect;
     private long offset;
     private int ordered;
 
     InstanceStream(int stride, int initialDraws) {
         this.stride = stride;
-        data = MemoryUtil.memAlloc(stride * 256);
         draws = MemoryUtil.memAlloc(COMMAND_BYTES * initialDraws);
     }
 
-    ByteBuffer next() {
-        if (data.remaining() < stride) data = grow(data);
-        return data;
+    void using(PackedData source) {
+        if (source.stride != stride) throw new IllegalArgumentException("Instance layout mismatch");
+        this.source = source;
     }
 
     private static ByteBuffer grow(ByteBuffer buffer) {
         return MemoryUtil.memRealloc(buffer, Math.multiplyExact(buffer.capacity(), 2));
     }
 
-    int instances() { return data.position() / stride; }
+    int instances() { return source.size(); }
     int commands() { return draws.position() / COMMAND_BYTES; }
 
     void add(int indices, int firstIndex, int vertex, int first, int count) {
@@ -53,14 +53,14 @@ final class InstanceStream implements AutoCloseable {
     }
 
     int upload(StreamBuffer stream, int vao, int binding) {
-        if (ordered * stride != data.position()) throw new IllegalStateException("Unordered instance data");
+        if (ordered * stride != source.length()) throw new IllegalStateException("Unordered instance data");
         if (draws.position() == 0) return 0;
-        int bytes = data.position(), commandBytes = draws.position();
+        int bytes = source.length(), commandBytes = draws.position();
         var mapped = stream.mapping();
-        long start = mapped == null ? -1 : mapped.upload(MemoryUtil.memAddress(data, 0), bytes,
+        long start = mapped == null ? -1 : mapped.upload(source.address(), bytes,
                 MemoryUtil.memAddress(draws, 0), commandBytes);
         if (start < 0) {
-            fallbackData.upload(data.flip());
+            fallbackData.upload(source.upload());
             fallbackDraws.upload(draws.flip());
             glVertexArrayVertexBuffer(vao, binding, fallbackData.id(), 0, stride);
             indirect = fallbackDraws;
@@ -79,7 +79,6 @@ final class InstanceStream implements AutoCloseable {
     }
 
     void clear() {
-        data.clear();
         draws.clear();
         ordered = 0;
     }
@@ -87,7 +86,6 @@ final class InstanceStream implements AutoCloseable {
     @Override public void close() {
         fallbackData.close();
         fallbackDraws.close();
-        MemoryUtil.memFree(data);
         MemoryUtil.memFree(draws);
     }
 }

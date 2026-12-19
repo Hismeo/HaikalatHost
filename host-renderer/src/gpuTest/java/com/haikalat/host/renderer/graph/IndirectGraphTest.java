@@ -74,7 +74,7 @@ public final class IndirectGraphTest {
                 boolean visible=(step&2)==0;
                 targets.target=new Target(fbo,color,0,1,1,i+1);
                 if (!frames.begin(targets)) throw new AssertionError("Missing test target");
-                graph.begin(view,targets);
+                graph.begin(view, targets, (int) (frames.frame() & 1));
                 try {
                     graph.stage("SOLID");
                     graph.clear(Slot.MAIN,0,0,0,0);
@@ -87,6 +87,11 @@ public final class IndirectGraphTest {
                                     .setUniformInt(compute,"Count",visible ? 3 : 0).dispatchCompute(1,1,1);
                         }
                         @Override public void record(CommandBuffer cmd) {
+                            rejectReentry(() -> graph.stage("STALE"));
+                            rejectReentry(graph::submit);
+                            rejectReentry(graph::end);
+                            rejectReentry(graph.geometry()::consumed);
+                            rejectReentry(graph.geometry()::reset);
                             cmd.bindShader(paint).enableCullFace(false).enableDepthTest(false)
                                     .bindVertexArray(vao).multiDrawIndexedIndirect(IndexedDraw.Topology.TRIANGLES,
                                             IndexedDraw.IndexType.UINT32,table,0L,1,20);
@@ -115,6 +120,15 @@ public final class IndirectGraphTest {
             glDeleteBuffers(indices);
             glDeleteBuffers(previous);
         }
-        System.out.println("PASS graph-owned compute to MDI transition, cached draws and target rebinding");
+        System.out.println("PASS graph-owned compute to MDI transition, sealed pages, cached draws and target rebinding");
+    }
+
+    private static void rejectReentry(Runnable action) {
+        try {
+            action.run();
+        } catch (IllegalStateException expected) {
+            return;
+        }
+        throw new AssertionError("A recording callback modified the current submission");
     }
 }

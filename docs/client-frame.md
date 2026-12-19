@@ -13,7 +13,9 @@ flowchart TD
     E --> F[/采集窗口、时间与世界状态/]
     F -- 跳过绘制 --> O
     F -- 菜单或加载 --> J
-    F -- 游戏中 --> G[/采集相机、投影与 WorldInput/]
+    F -- 游戏中 --> LT[/光照变化时采集 256 个颜色/]
+    LT --> LU[按需上传光照贴图]
+    LU --> G[/采集相机、投影与 WorldInput/]
     G --> H[WorldRenderer → WorldGraph → Core]
     H --> I[AFTER_LEVEL · 校验目标]
     I --> L[/确定可见手和姿态/]
@@ -27,21 +29,51 @@ flowchart TD
     S --> T[界面 · 旁白 · 保存提示 · 通知 · 刷新]
     T --> O[RenderFrame.Post]
     O --> P[可选性能饼图]
-    P --> Q[/读取最新窗口尺寸、颜色纹理与 blit 着色器/]
-    Q --> R[Core 静态四边形 · 结束计时 · 换帧一次]
-    R --> Z[回到 runTick · 限帧、暂停与统计]
+    P --> Q[/读取最新窗口尺寸/]
+    Q --> R[解析颜色纹理与着色器 · 绘制四边形 · 结束计时]
+    R --> W[轮询 → 排空图形队列 → 换帧 → 轮询 → 窗口模式]
+    W --> Z[回到 runTick · 限帧、暂停与统计]
     V --> Z
 ```
 
-## 数据边界
+## CPU 双缓冲
+
+[CpuFrames](../host-renderer/src/main/java/com/haikalat/host/renderer/api/frame/CpuFrames.java) 给客户端和世界各分配两页。菜单帧无需申请世界页。每次申请都有新票号，未消费的页不能被覆盖。只有当前线程能读写，当前帧消费完成才换页。这里没有独立绘制线程，也没有增加一帧延迟。[GPU 上传槽](streaming.md)有单独的围栏和开关。
+
+```mermaid
+flowchart LR
+    A[领取 A 或 B] --> B[写入采集结果]
+    B --> C[发布本段]
+    C --> D[读取数据并录制命令]
+    D --> E{有同步回调}
+    E -- 有 --> F[提交必要前缀 · 执行回调一次]
+    F --> G[校验目标 · 刷新变化项]
+    G --> B
+    E -- 无 --> H[提交剩余命令 · 归还本页]
+```
+
+| 边界 | 采集 | 绘制或回传 |
+| --- | --- | --- |
+| 世界 | 复制视图、投影、旋转、天空颜色，记录世界版本 | 按票号消费。重载丢弃未用的旧页，取消只归还对应页 |
+| 纹理和输入 | 处理鼠标、暂停、拾取、视锥。记录纹理键、字形键和光照颜色 | 解析 GL 纹理名，按需烘焙字形，上传变化的光照贴图 |
+| 区段 | 按序接收加载、卸载、光照和标脏，采集工作线程快照 | 上传已完成网格，发布编译及可见标记、方块实体坐标和统计 |
+| 实体和粒子 | 写入姿态、网格、材质、光照和粒子实例 | 按原顺序消费批次。特殊绘制器保留同步入口 |
+| 天气和叠加层 | 读取降水列、边界、命中和破坏进度，生成几何 | 按目标绘制，维度回调可接管对应阶段 |
+| NeoForge | 每个回调后采集可能变化的数据 | 回调同步执行，后续阶段可见同帧修改 |
+| 渲染图 | [GeometryBuffer](../host-renderer/src/main/java/com/haikalat/host/renderer/resource/mesh/GeometryBuffer.java) 写入最终顶点或实例格式 | 图只在提交期间访问已封存的段，上传后才能复用字节 |
+| 窗口 | 采集窗口尺寸，独立处理事件和模式切换 | 排空 Blaze3D 队列并换帧，切换全屏不递归换帧 |
+
+### 同步调用
 
 - [FrameLayout](../host-renderer/src/main/java/com/haikalat/host/renderer/frame/FrameLayout.java) 用 Core 的 `PassDependencyCompiler` 在初始化时编译游玩和菜单顺序，负责取消、条件分支、提交和异常清理。[世界图](world-passes.md)继续管理世界的 GPU 命令。窗口交换和同步模组回调由 CPU 直接执行。
-- [ClientCollector](../host-neoforge/src/main/java/com/haikalat/host/minecraft/frame/ClientCollector.java) 更新相机、读取游戏状态，生成 [FrameData](../host-renderer/src/main/java/com/haikalat/host/renderer/api/frame/FrameData.java)。[ClientDrawer](../host-neoforge/src/main/java/com/haikalat/host/minecraft/frame/ClientDrawer.java) 使用采集结果设置 GL 状态，执行绘制、事件和窗口操作。手持物、界面对象和着色器等借用引用只留在适配器，帧结束即释放。
-- 采集按回调分段。世界直接走 `WorldRuntime.collect → draw`，保留世界内部按阶段读取的实体、粒子和区段输入。数据只在当前线程和当前帧有效。
+- [ClientCollector](../host-neoforge/src/main/java/com/haikalat/host/minecraft/frame/ClientCollector.java) 采集 [FrameData](../host-renderer/src/main/java/com/haikalat/host/renderer/api/frame/FrameData.java)。[ClientDrawer](../host-neoforge/src/main/java/com/haikalat/host/minecraft/frame/ClientDrawer.java) 设置 GL 状态，执行绘制和事件。借用的手持物、界面对象和相机等引用只留在适配器，帧结束即释放。
+- [WorldCollector](../host-renderer/src/main/java/com/haikalat/host/renderer/world/WorldCollector.java) 只在对应阶段读取世界数据。采集回调中发生的区段修改会立即使关联快照失效，防止旧结果上传。
 - `AFTER_LEVEL` 后确定可见手。每只手在自己的回调前采集装备进度和物品，回调允许绘制时再读一次物品引用。主手回调更换双手物品时，两只手当帧都能看到变化。HUD 事件能打开新界面，所以最后再选 Overlay 或 Screen。帧末重新获取窗口尺寸和颜色纹理。
 - 继续使用游戏的拾取、相机与 FOV 扩展、单手模型、屏幕特效、后处理链、已注册 GUI 层、Screen、Overlay 和窗口 API。取消某个手或 GUI 层只跳过该项。取消整个 HUD 时不派发对应 Post，后面的屏幕仍可正常绘制。
 
 ## 入口保护
+
+若模组改写光照贴图更新，交给它同步处理一次。若改写了窗口交换或全屏切换，保留完整的原生窗口调用。两种判断相互独立。
 
 [FrameGuard](../host-neoforge/src/main/java/com/haikalat/host/bootstrap/FrameGuard.java) 核对两个已审计 NeoForge 版本的帧入口、相机和手部流程、GUI 层管理及 blit 方法。加载时只给已知的 `runTick` 添加一条分支，成功时越过原清屏到换帧区间。原帧保留给未接管的情况。此入口与[可选 ASM 监听器适配器](asm-adapter.md)独立。
 
@@ -58,6 +90,8 @@ flowchart TD
 `compare_semantics.py` 加 `--require-reference --exact-all --client-frame host` 比对干净原版进程和整帧构建。用 `--client-frame native` 核对整帧关闭或遇到 `--competing-frame`、`--wrapped-frame` 测试钩子的情况。[复现命令](../test/live-benchmark/README.md#生命周期与像素)。
 
 ## 移动对照
+
+以下为引入 CPU 双缓冲之前的数据。
 
 同一份主包、同一冻结存档，正序和逆序各一轮。两组都启用世界延迟提交、双缓冲、GPU 面筛选和模型，8 个区段构建线程。对照组额外设置 `fullFrame=false`。NeoForge 21.1.267，RTX 3050 Laptop，FANCY，1280×720，视距 16，隐藏窗口。每次预热至少 30 秒和 2000 帧。每程 24 步，每 6 tick 移动 16 格，飞行高度 190。[复现命令](../test/live-benchmark/README.md#隔离整帧调度的成本)。
 

@@ -18,6 +18,10 @@ public final class TerrainPage implements AutoCloseable {
     private final int[] arrays = new int[Layer.COUNT*2];
     private FaceStorage faces;
     int liveQuads;
+    private int groupHint;
+
+    public int groupHint() { return groupHint; }
+    public void groupHint(int index) { groupHint = index; }
 
     TerrainPage(int quads, QuadIndices shared, boolean compact) {
         this.compact = compact;

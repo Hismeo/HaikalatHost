@@ -16,7 +16,7 @@
 | ClientFrameMixin | 整帧入口、游戏计时和客户端关闭通知 | 平台能从清屏前接管到换帧后并接收关闭事件 |
 | GameAccessMixin、HandAccessMixin | 读取相机与手部数据，调用单手模型和屏幕特效 | 游戏公开对应数据和绘制入口 |
 | HudAccessMixin、LayerAccessMixin | 读取已按注册顺序排列的 GUI 层 | NeoForge 公开有序层列表 |
-| BlitGuardMixin | 在加载时检查主目标输出方法，未注入绘制代码 | 平台提供主目标输出的所有权检查 |
+| BlitGuardMixin | 加载时检查光照贴图、主目标输出、窗口和换帧方法，不注入绘制代码 | 平台提供对应方法的所有权检查 |
 
 世界部分在 `LevelRenderer` 上使用一次 `@WrapMethod` 和 13 处 `@Inject` 声明，其中一处同时处理换世界与关闭。指标注册时注入一次。整帧部分在关闭时注入一次，由插件在通过指纹检查的 `runTick` 上增加一个条件分支。关闭整帧接管时跳过这六个类。
 
@@ -33,7 +33,7 @@
 | 组 | remake 源文件，省略 .java | reremake 的处理 |
 | --- | --- | --- |
 | 01 | HaikalatHost、ClientRenderRuntime、HostOptions、HostMixinPlugin、WorldRendererGuard | 拆为 `minecraft.HaikalatHost`、`bootstrap` 与 `minecraft.lifecycle.WorldRuntime`。启用、冲突判断和运行时寿命分开。 |
-| 02 | WorldPass、WorldRenderer | `world.WorldLayout` 编译顺序，`world.WorldRenderer` 选阶段，GPU 命令进入 `graph.WorldGraph`。 |
+| 02 | WorldPass、WorldRenderer | `world.WorldLayout` 编译顺序，`world.WorldRenderer` 选阶段。`WorldCollector` 采集，`GeometryBuffer` 保存批次，GPU 命令进入 `graph.WorldGraph`。 |
 | 03 | FrameCoordinator、HostFrameContext、NativeView、ExternalGateway | `runtime.FrameCoordinator` 守线程与代次。`ExternalGateway` 提交前序，异常退出不重播。 |
 | 04 | BorrowedTarget、ProgramGeneration、TargetGeneration | `NativeTargets` 采集附件，`TargetSet` 借用。`Programs` 随资源代次重建，Host 从不释放游戏目标。 |
 | 05 | SectionFlood、SectionVisibility、SectionCells、DirtySections、SectionAdmission、LightUpdates | `terrain.visibility` 维护连通性、视锥与远距离通路。`BuildScheduler` 按区段版本处理标脏、重试、作废。 |

@@ -3,6 +3,8 @@ package com.haikalat.host.renderer.api.frame;
 import com.haikalat.host.renderer.api.frame.FrameData.*;
 import com.haikalat.host.renderer.api.input.WorldInput;
 
+import java.nio.IntBuffer;
+
 /** Native leaves and external barriers. The frame layout owns sequencing and cancellation. */
 public interface FrameDrawer {
     /** Final screen draw leaves the VAO unbound. The platform must invalidate any binding cache. */
@@ -10,17 +12,18 @@ public interface FrameDrawer {
 
     void begin();
     void pre();
-    void focus(long nowMs, boolean pause);
     void viewport(Scene scene);
 
-    void light(Scene scene);
+    void beginLevel();
+    void uploadLight(IntBuffer rgba);
+    void externalLight(float partial);
     void project(View view);
     int lightmap(long worldTime, float partial);
-    void world(WorldInput input);
-    void afterLevel(View view, int ticks);
+    void world(WorldInput input, int lightmap);
+    void afterLevel(int ticks);
 
     void clearDepth();
-    void beginHands(Hands hands, View view);
+    void beginHands(Hands hands);
     boolean handEvent(Arm arm, Hands hands, Scene scene);
     void arm(Arm arm, Hands hands, Scene scene);
     void endHands(Hands hands);
@@ -52,8 +55,8 @@ public interface FrameDrawer {
     void post();
     void pie();
     void blit(Present target, Quad quad);
-    void timing(Tick tick);
-    void swap();
+    void finishQuery();
+    FrameWindow window();
 
     void release();
 }

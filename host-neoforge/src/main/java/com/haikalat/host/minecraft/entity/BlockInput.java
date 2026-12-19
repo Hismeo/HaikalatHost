@@ -1,5 +1,6 @@
 package com.haikalat.host.minecraft.entity;
 
+import com.haikalat.host.minecraft.model.TextureKeys;
 import com.haikalat.host.minecraft.model.Assets;
 import com.haikalat.host.diagnostics.DrawCoverage;
 import com.haikalat.host.minecraft.model.Models;
@@ -9,27 +10,21 @@ import com.haikalat.host.minecraft.model.WorldFont;
 import com.haikalat.host.minecraft.overlay.Cracks;
 import com.haikalat.host.renderer.api.asset.Sprite;
 import com.haikalat.host.renderer.api.input.BlockEntityBatch;
-import com.mojang.blaze3d.vertex.PoseStack;
-import com.mojang.blaze3d.vertex.VertexMultiConsumer;
 import net.minecraft.client.Camera;
 import net.minecraft.client.Minecraft;
 import net.minecraft.client.model.geom.ModelLayerLocation;
 import net.minecraft.client.model.geom.ModelLayers;
 import net.minecraft.client.model.geom.ModelPart;
 import net.minecraft.client.multiplayer.ClientLevel;
-import net.minecraft.client.renderer.MultiBufferSource;
 import net.minecraft.client.renderer.RenderBuffers;
-import com.mojang.blaze3d.vertex.SheetedDecalTextureGenerator;
 import net.minecraft.client.renderer.Sheets;
 import net.minecraft.client.renderer.blockentity.*;
-import net.minecraft.client.renderer.texture.OverlayTexture;
 import net.minecraft.client.resources.model.Material;
 import net.minecraft.client.resources.model.ModelBakery;
 import net.minecraft.core.BlockPos;
 import net.minecraft.util.FormattedCharSequence;
 import com.haikalat.host.minecraft.scene.PackedLight;
 import net.minecraft.world.item.Item;
-import net.minecraft.world.item.ItemDisplayContext;
 import net.minecraft.world.item.ItemStack;
 import net.minecraft.client.resources.model.BakedModel;
 import java.util.Optional;
@@ -40,13 +35,13 @@ import net.minecraft.world.level.block.state.properties.BlockStateProperties;
 import net.minecraft.world.level.block.state.properties.BedPart;
 import net.minecraft.world.level.block.state.properties.ChestType;
 import net.minecraft.world.level.block.state.properties.RotationSegment;
-import org.joml.Matrix4f;
 import org.joml.Matrix4fc;
 import java.time.LocalDate;
 import java.util.HashMap;
 
 public final class BlockInput implements BlockEntityBatch {
     private final Minecraft game;
+    private final TextureKeys textures;
     private final ClientLevel level;
     private final Models models;
     private final Items items;
@@ -58,8 +53,7 @@ public final class BlockInput implements BlockEntityBatch {
     private final RenderBuffers buffers;
     private final HashMap<ModelLayerLocation,ModelPart> baked=new HashMap<>();
     private final HashMap<Material,Sprite> materials=new HashMap<>();
-    private final PoseStack pose=new PoseStack();
-    private final Matrix4f temp=new Matrix4f();
+    private final NativeObjects extensions = new NativeObjects();
     private final boolean holiday;
     private BlockEntity current;
     private BlockEntityRenderer<BlockEntity> renderer;
@@ -72,15 +66,16 @@ public final class BlockInput implements BlockEntityBatch {
 
     private final DrawCoverage.Category coverage;
 
-    public BlockInput(Minecraft game, ClientLevel level, RenderBuffers buffers, Models models, Items items, WorldFont font,
+    public BlockInput(Minecraft game, TextureKeys textures, ClientLevel level, RenderBuffers buffers, Models models, Items items, WorldFont font,
                       Cracks damage, DrawCoverage.Category coverage) {
         this.coverage=coverage;
-        this.game=game;
+        this.game = game;
+        this.textures = textures;
         this.level=level;
         this.buffers=buffers;
         this.models=models;
         this.items=items;
-        this.skulls=new SkullAssets(game,models);
+        this.skulls=new SkullAssets(game,textures,models);
         this.font=font;
         this.damage=damage;
         var date=LocalDate.now();
@@ -313,7 +308,7 @@ public final class BlockInput implements BlockEntityBatch {
     }
 
     private Sprite sprite(Material material) {
-        return materials.computeIfAbsent(material,m -> Assets.sprite(m.sprite(),game.getTextureManager().getTexture(m.atlasLocation()).getId()));
+        return materials.computeIfAbsent(material,m -> Assets.sprite(m.sprite(),textures.key(m.atlasLocation())));
     }
 
     private void chest(LidBlockEntity lid, AbstractChestBlock<?> chest, State s) {
@@ -369,7 +364,7 @@ public final class BlockInput implements BlockEntityBatch {
     }
 
     private void beacon(BeaconBlockEntity beacon,State s) {
-        s.beamTexture=game.getTextureManager().getTexture(BeaconRenderer.BEAM_LOCATION).getId();
+        s.beamTexture=textures.key(BeaconRenderer.BEAM_LOCATION);
         s.beamTime=Math.floorMod(level.getGameTime(),40)+tick;
         var sections=beacon.getBeamSections();
         s.beams=sections.size();
@@ -395,35 +390,25 @@ public final class BlockInput implements BlockEntityBatch {
         return false;
     }
 
-    @Override public void itemExtension(State s,Matrix4fc base,Matrix4fc transform) {
+    @Override public void itemExtension(State s, Matrix4fc base, Matrix4fc transform) {
         try {
-            MultiBufferSource output=output(s,base);
-            pose.setIdentity();
-            pose.mulPose(temp.set(transform));
-            game.getItemRenderer().render(borrowedStack,ItemDisplayContext.FIXED,false,pose,output,
-                    s.light,OverlayTexture.NO_OVERLAY,borrowedModel);
-            if (!pose.clear()) throw new IllegalStateException("Unbalanced campfire item pose");
+            extensions.campfire(game, borrowedStack, borrowedModel, buffers, base, transform,
+                    s.damageTexture == 0 ? -1 : stage, s.light);
         } finally {
-            borrowedStack=null;
-            borrowedModel=null;
+            borrowedStack = null;
+            borrowedModel = null;
         }
     }
 
-    private MultiBufferSource output(State s,Matrix4fc transform) {
-        pose.setIdentity();
-        pose.mulPose(temp.set(transform));
-        MultiBufferSource normal=buffers.bufferSource(), output=normal;
-        if (s.damageTexture!=0) {
-            var source=buffers.crumblingBufferSource().getBuffer(ModelBakery.DESTROY_TYPES.get(stage));
-            var decal=new SheetedDecalTextureGenerator(source,pose.last(),1);
-            output=type -> type.affectsCrumbling()?VertexMultiConsumer.create(decal,normal.getBuffer(type)):normal.getBuffer(type);
-        }
-        return output;
+    @Override public void extension(State s, Matrix4fc transform) {
+        extensions.block(renderer, current, tick, buffers, transform, s.damageTexture == 0 ? -1 : stage, s.light);
     }
 
-    @Override public void extension(State s,Matrix4fc transform) {
-        MultiBufferSource output=output(s,transform);
-        renderer.render(current,tick,pose,output,s.light,OverlayTexture.NO_OVERLAY);
-        if (!pose.clear()) throw new IllegalStateException("Unbalanced block entity pose");
+    public void release() {
+        current = null;
+        renderer = null;
+        camera = null;
+        borrowedStack = null;
+        borrowedModel = null;
     }
 }

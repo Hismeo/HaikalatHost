@@ -1,10 +1,12 @@
 package com.haikalat.host.renderer.terrain.visibility;
 
+import com.haikalat.host.renderer.api.input.Cell.Face;
 import com.haikalat.host.renderer.api.input.FrameInput;
 import com.haikalat.host.renderer.diagnostics.Counters;
 import com.haikalat.host.renderer.scene.Frustum;
 import com.haikalat.host.renderer.terrain.Inputs;
 import com.haikalat.host.renderer.terrain.mesh.SectionMesh;
+import com.haikalat.host.renderer.terrain.section.Section;
 import com.haikalat.host.renderer.terrain.section.SectionStore;
 import java.util.Random;
 import org.joml.Matrix4f;
@@ -36,6 +38,195 @@ class ResumedTraversalTest {
             frustum.update(frame);
             list.update(store,frame,frustum);
             assertTrue(list.current(store));
+        }
+    }
+
+    @Test void omittedColumnsCannotChangeSightLinesOrderOrEntrancesAfterTurning() {
+        var clipped = new View();
+        var whole = new View();
+        var random = new Random(86107);
+        var broad = new Matrix4f().ortho(-2048,2048,-2048,2048,-2048,2048);
+        for (int i=0; i<120; i++) {
+            double x = -48+(i/24)*16 + i%5*.125;
+            double y = i>=100 && i<105 ? 305.5 : 79.875;
+            boolean smart = i<90 || i>=94;
+            var turn = new Matrix4f().rotateX((i%7-3)*.24f).rotateY(i*.53f);
+            var narrow = new Matrix4f().perspective(1.2f,16f/9,.05f,768);
+            var f = new FrameInput(x,y,-32,0,0,192,12,-4,12,smart,
+                    turn,narrow,new Quaternionf(),1,2,true,false);
+            var reference = f.refresh(new Matrix4f(),broad,f.rotation());
+            if (i==73 || i==77) {
+                for (var v : new View[]{clipped,whole}) {
+                    if (i==73) v.store.unload(f.sectionX(),f.sectionZ());
+                    else v.store.loaded(f.sectionX(),f.sectionZ());
+                }
+            }
+            clipped.store.synchronize(f,WORLD);
+            whole.store.synchronize(reference,WORLD);
+            for (int n=0; n<18; n++) {
+                int sx=f.sectionX()+random.nextInt(-12,13), sy=random.nextInt(-4,12);
+                int sz=f.sectionZ()+random.nextInt(-12,13);
+                long mask = n%3==0 ? 0 : random.nextLong() & SectionMesh.OPEN;
+                whole.change(sx,sy,sz,mask);
+                clipped.change(sx,sy,sz,mask);
+            }
+            whole.list.invalidate();
+            whole.update(reference);
+            clipped.update(f);
+            int rows=0;
+            for (int j=0; j<whole.list.size(); j++) {
+                Section s = whole.list.get(j);
+                if (!clipped.frustum.section(s.x,s.y,s.z)) continue;
+                Section actual = clipped.list.get(rows++);
+                assertSame(clipped.store.find(s.x,s.y,s.z),actual);
+                assertEquals(s.entrances,actual.entrances);
+                assertEquals(s.blockedDirections,actual.blockedDirections);
+            }
+            assertEquals(rows,clipped.list.size(),"Frame "+i);
+        }
+    }
+
+    @Test void forwardCameraSkipsTheRearAndCanImmediatelyTurnAround() {
+        var v = new View();
+        var f = new FrameInput(0,64,0,0,0,256,16,-4,16,true,
+                new Matrix4f(),new Matrix4f().perspective(1.2f,16f/9,.05f,768),new Quaternionf(),1,2,true,false);
+        v.store.synchronize(f,WORLD);
+        v.update(f);
+        long start = v.counters.expandedRows;
+        assertTrue(v.store.find(0,4,8).row<0);
+        v.update(f.refresh(new Matrix4f().rotateY((float)Math.PI),f.projection(),f.rotation()));
+        assertTrue(v.store.find(0,4,8).row>=0);
+        long after = v.counters.expandedRows;
+        v.update(f.refresh(f.view(),new Matrix4f().ortho(-512,512,-512,512,-512,512),f.rotation()));
+        assertTrue(start < (after-start)*.7);
+        assertEquals(after,v.counters.expandedRows);
+    }
+
+    @Test void preparingBeforeSkyLeavesRowsIntactAndReusesTheTraversal() {
+        var v = new View();
+        var first = Inputs.frame(0, 0, 0);
+        v.store.synchronize(first, WORLD);
+        v.update(first);
+        int size = v.list.size();
+        var root = v.list.get(0);
+        var next = Inputs.frame(16, 0, 0);
+        v.store.synchronize(next, WORLD);
+        v.frustum.update(next);
+        v.list.prepare(v.store, next, v.frustum);
+        assertEquals(size, v.list.size());
+        assertSame(root, v.list.get(0));
+        assertEquals(0, root.row);
+        assertFalse(v.list.current(v.store));
+        long traversals = v.counters.traversals;
+        v.update(next);
+        assertEquals(traversals, v.counters.traversals);
+        assertSame(v.store.find(1, 0, 0), v.list.get(0));
+        assertTrue(root.row > 0);
+        assertSame(root, v.list.get(root.row));
+    }
+
+    @Test void neighborLookupsMatchTheStoreAcrossViewEdgesAndUnloads() {
+        var v = new View();
+        var faces = Face.values();
+        for (int eye = -3; eye <= 3; eye++) {
+            var f = Inputs.frame(16*eye,1,-1);
+            v.store.synchronize(f,WORLD);
+            v.store.unload(eye+1,-1);
+            for (int z=f.sectionZ()-f.radius();z<=f.sectionZ()+f.radius();z++) {
+                for (int x=eye-f.radius();x<=eye+f.radius();x++) {
+                    for (int y=f.minSection();y<f.maxSection();y++) {
+                        var s = v.store.find(x,y,z);
+                        if (s == null) continue;
+                        for (var face : faces) {
+                            assertSame(v.store.find(x+face.x,y+face.y,z+face.z),s.adjacent(face));
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    @Test void reloadingAColumnUnlinksEveryOldWorkerTicketAndReconnectsEveryHeight() {
+        var store = new SectionStore(s -> fail());
+        var view = new FrameInput(0,0,0,0,0,48,3,-2,3,true,new Matrix4f(),
+                new Matrix4f(),new Quaternionf(),2,3,true,false);
+        store.synchronize(view,WORLD);
+        var old = new Section[5];
+        for (int i = 0; i < old.length; i++) old[i] = store.find(0,i-2,0);
+        for (int repeat = 0; repeat < 2; repeat++) {
+            store.unload(0,0);
+            for (var dead : old) {
+                assertFalse(dead.alive);
+                for (var face : Face.values()) assertNull(dead.adjacent(face));
+                assertNull(store.find(-1,dead.y,0).adjacent(Face.EAST));
+            }
+            store.loaded(0,0);
+            assertTrue(store.synchronize(view,WORLD));
+            for (int i = 0; i < old.length; i++) {
+                var s = store.find(0,i-2,0);
+                assertNotSame(old[i],s);
+                for (var face : Face.values()) {
+                    var neighbor = s.adjacent(face);
+                    assertSame(store.find(face.x,s.y+face.y,face.z),neighbor);
+                    if (neighbor != null) assertSame(s,neighbor.adjacent(Face.values()[face.ordinal() ^ 1]));
+                }
+                old[i] = s;
+            }
+        }
+    }
+
+    @Test void sectionTestsFollowTheViewAndSurviveConnectivityOnlyEdits() {
+        var v = new View();
+        var frame = Inputs.frame(0,1,0);
+        v.store.synchronize(frame,WORLD);
+        v.update(frame);
+        var eye = v.store.find(0,0,0);
+        int stamp = eye.frustumStamp;
+        assertNotEquals(0, stamp);
+        v.list.invalidate();
+        v.update(frame);
+        assertEquals(stamp, eye.frustumStamp);
+        v.update(frame.refresh(new Matrix4f().rotateY(1),frame.projection(),frame.rotation()));
+        assertNotEquals(stamp, eye.frustumStamp);
+    }
+
+    @Test void skyEditsAndAbortedViewsMatchFreshSelectionIncludingDepartingRows() {
+        var early = new View();
+        var reference = new View();
+        var live = new java.util.ArrayList<Section>();
+        for (int step = 0; step < 40; step++) {
+            var f = Inputs.frame(16 * (step % 8 - 4), 1, -2);
+            early.store.synchronize(f, WORLD);
+            reference.store.synchronize(f, WORLD);
+            early.frustum.update(f);
+            early.list.prepare(early.store, f, early.frustum);
+            if (step % 7 == 3) continue;
+            int x = f.sectionX(), z = f.sectionZ();
+            if ((step & 1) == 0) {
+                early.change(x + 1, 0, z, 0);
+                reference.change(x + 1, 0, z, 0);
+            }
+            if (step % 3 == 1) {
+                early.store.unload(x - 1, z);
+                reference.store.unload(x - 1, z);
+            }
+            var next = f.refresh(new Matrix4f().rotateY(step * .6f),
+                    new Matrix4f().perspective(1.25f, 1.6f, .1f, 256), f.rotation());
+            reference.list.invalidate();
+            reference.update(next);
+            early.update(next);
+            assertEquals(reference.list.size(), early.list.size());
+            for (var old : live) {
+                if (old.row >= 0) assertSame(old, early.list.get(old.row));
+            }
+            live.clear();
+            for (int i = 0; i < early.list.size(); i++) {
+                var expected = reference.list.get(i);
+                var actual = early.list.get(i);
+                assertSame(early.store.find(expected.x, expected.y, expected.z), actual);
+                assertEquals(i, actual.row);
+                live.add(actual);
+            }
         }
     }
 

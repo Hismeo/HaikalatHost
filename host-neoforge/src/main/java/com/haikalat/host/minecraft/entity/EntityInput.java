@@ -1,5 +1,6 @@
 package com.haikalat.host.minecraft.entity;
 
+import com.haikalat.host.minecraft.model.TextureKeys;
 import com.haikalat.host.minecraft.access.EntityAccess;
 import com.haikalat.host.diagnostics.DrawCoverage;
 import com.haikalat.host.minecraft.model.Assets;
@@ -27,7 +28,6 @@ import net.minecraft.client.renderer.MultiBufferSource;
 import net.minecraft.client.renderer.RenderBuffers;
 import net.minecraft.client.renderer.culling.Frustum;
 import net.minecraft.client.renderer.entity.*;
-import net.minecraft.client.renderer.texture.OverlayTexture;
 import net.minecraft.client.resources.model.BakedModel;
 import net.minecraft.client.resources.model.ModelBakery;
 import net.minecraft.core.BlockPos;
@@ -56,14 +56,28 @@ import net.minecraft.world.level.block.RenderShape;
 import net.minecraft.world.level.chunk.LevelChunk;
 import org.joml.Matrix4f;
 import org.joml.Matrix4fc;
+import java.lang.invoke.MethodHandles;
 import java.util.IdentityHashMap;
 
 /** The mutable cursor is never retained by the renderer. Native poses are needed only at extension points. */
 @SuppressWarnings({"unchecked","rawtypes"})
 public final class EntityInput implements EntityBatch {
+    static {
+        // Resolve CPU model types here to keep JAR reads off the first visible draw.
+        try {
+            var lookup = MethodHandles.lookup();
+            lookup.ensureInitialized(LivingVariants.class);
+            lookup.ensureInitialized(LivingData.class);
+            lookup.ensureInitialized(BipedData.class);
+        } catch (IllegalAccessException inaccessible) {
+            throw new ExceptionInInitializerError(inaccessible);
+        }
+    }
+
     private static final ResourceLocation SHADOW=ResourceLocation.withDefaultNamespace("textures/misc/shadow.png");
     private final Row row=new Row();
     private final Minecraft game;
+    private final TextureKeys textures;
     private final ClientLevel level;
     private final RenderBuffers buffers;
     private final Models models;
@@ -93,16 +107,17 @@ public final class EntityInput implements EntityBatch {
     private LevelChunk shadowColumn;
     private int shadowX,shadowZ;
 
-    public EntityInput(Minecraft game, ClientLevel level, RenderBuffers buffers, Models models, Items items, WorldFont font,
+    public EntityInput(Minecraft game, TextureKeys textures, ClientLevel level, RenderBuffers buffers, Models models, Items items, WorldFont font,
                        DrawCoverage coverage) {
-        this.game=game;
+        this.game = game;
+        this.textures = textures;
         this.level=level;
         this.buffers=buffers;
         this.models=models;
         this.items=items;
         figures=new BlockFigures(game);
         events=new EntityEvents(game,font);
-        layers=new EntityLayers(game,models,items,figures,coverage.layers,coverage.animation);
+        layers=new EntityLayers(game,textures,models,items,figures,coverage.layers,coverage.animation);
         this.coverage=coverage.entities;
         this.animations=coverage.animation;
     }
@@ -112,6 +127,12 @@ public final class EntityInput implements EntityBatch {
         this.frustum=frustum;
         this.delta=delta;
         this.outlines=outlines;
+    }
+
+    public void release() {
+        camera = null;
+        frustum = null;
+        delta = null;
     }
 
     @Override public void visit(Visitor visitor) {
@@ -157,7 +178,7 @@ public final class EntityInput implements EntityBatch {
         }
     }
 
-    private int texture(ResourceLocation location) { return game.getTextureManager().getTexture(location).getId(); }
+    private int texture(ResourceLocation location) { return textures.key(location); }
     private static void bounds(Row row, Entity e) {
         var box=e.getBoundingBoxForCulling();
         row.minX=box.minX; row.minY=box.minY; row.minZ=box.minZ;
@@ -317,9 +338,7 @@ public final class EntityInput implements EntityBatch {
 
     @Override public void frameExtension(State s,Matrix4fc transform,int light) {
         setPose(transform);
-        game.getItemRenderer().render(frameStack,ItemDisplayContext.FIXED,false,pose,output,
-                light,OverlayTexture.NO_OVERLAY,frameModel);
-        if (!pose.clear()) throw new IllegalStateException("Unbalanced framed item renderer");
+        NativeObjects.item(game, frameStack, frameModel, pose, output, light);
     }
 
     private void art(Painting painting,State s) {
@@ -417,7 +436,7 @@ public final class EntityInput implements EntityBatch {
 
     @Override public void extension(State s, Matrix4fc base) {
         setPose(base);
-        renderer.render(entity,s.yaw,s.tick,pose,output,s.light);
+        NativeObjects.entity(renderer, entity, s.yaw, s.tick, pose, output, s.light);
     }
 
     @Override public void name(State s, Matrix4fc base) {

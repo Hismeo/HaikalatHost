@@ -1,5 +1,6 @@
 package com.haikalat.host.renderer.terrain.schedule;
 
+import com.haikalat.host.renderer.api.input.BorderInput;
 import com.haikalat.host.renderer.api.input.RenderOptions;
 import com.haikalat.host.renderer.diagnostics.Counters;
 import com.haikalat.host.renderer.scene.Frustum;
@@ -75,6 +76,212 @@ class BuildSchedulerTest {
         assertEquals(source.begin,source.end);
         assertEquals(0,counts.uploads);
         assertEquals(1,counts.traversals);
+    }
+
+    static class Partial extends Inputs implements BorderInput {
+        int absent = BorderInput.column(1,0);
+        boolean neighbors;
+        Runnable onBuild = () -> {};
+        public boolean loaded(int x,int z) { return neighbors || z==0 && x>=0 && x<=2; }
+        public long knownAir(int x,int z,int bottom,int count) { return x<2 ? 1 : 0; }
+        public View capture(int x,int y,int z) {
+            if (x!=2) return null;
+            captures++;
+            int missing=absent;
+            class Data extends Inputs.Empty implements View {
+                public int missingColumns() { return missing; }
+                public void extras(VertexSink out) { onBuild.run(); }
+            }
+            return new Data();
+        }
+    }
+
+    private Partial crossIntoMissingEdge() {
+        var input = new Partial();
+        var prior = Inputs.frame(-1,1,1);
+        scheduler.beginFrame(prior);
+        scheduler.update(prior,input,false);
+        prepare(input);
+        advance(input);
+        assertEquals(0, input.captures);
+        assertTrue(store.find(2,0,0).lastMissingNeighbor());
+        return input;
+    }
+
+    @Test void aMissingCornerInsideTheViewCanWakeAWaitingBuild() throws InterruptedException {
+        var input = new Partial() {
+            @Override public boolean loaded(int x,int z) {
+                return x>=0 && x<=3 && Math.abs(z)<=1 && (neighbors || x!=1 || z!=1);
+            }
+            @Override public boolean finishAir(int x,int y,int z) { return x!=2 || z!=0; }
+            @Override public long knownAir(int x,int z,int bottom,int count) { return x==2 && z==0 ? 0 : 1; }
+        };
+        var prior = Inputs.frame(-1,1,1);
+        scheduler.beginFrame(prior);
+        scheduler.update(prior,input,false);
+        prepare(input);
+        advance(input);
+        assertEquals(0, input.captures);
+        input.neighbors = true;
+        input.absent = 0;
+        scheduler.loaded(1,1);
+        advance(input);
+        assertEquals(1, input.captures);
+        drain(input);
+        assertEquals(0,counts.provisionalBuild.count());
+    }
+
+    @Test void cornersBeyondTheCardinalHaloMustNotDelayTheFirstMesh() {
+        assertTrue(BuildScheduler.expectsCorner(-17,1,16));
+        assertTrue(BuildScheduler.expectsCorner(13,-12,16));
+        assertFalse(BuildScheduler.expectsCorner(13,-13,16));
+        assertFalse(BuildScheduler.expectsCorner(18,0,16));
+    }
+
+    @Test void movingEdgeCapturesTheArrivedNeighborsOnlyOnce() throws InterruptedException {
+        var input = crossIntoMissingEdge();
+        input.neighbors = true;
+        input.absent = 0;
+        scheduler.loaded(3,0);
+        scheduler.loaded(2,1);
+        scheduler.loaded(2,-1);
+        advance(input);
+        assertEquals(1, input.captures);
+        drain(input);
+        assertEquals(0, counts.provisionalBuild.count());
+        assertNull(store.find(2,0,0).border);
+    }
+
+    @Test void playerEditBypassesAnOutstandingEdgeWait() throws InterruptedException {
+        var input = crossIntoMissingEdge();
+        scheduler.dirty(store.find(2,0,0),true);
+        advance(input);
+        assertEquals(1, input.captures);
+        drain(input);
+        assertEquals(1, counts.provisionalBuild.count());
+    }
+
+    @Test void missingEdgeFinishesEvenWithoutNotifications() throws InterruptedException {
+        var input = crossIntoMissingEdge();
+        drain(input);
+        assertEquals(1, input.captures);
+        assertEquals(1, counts.provisionalBuild.count());
+        assertTrue(store.find(2,0,0).compiled);
+        assertEquals(input.begin,input.end);
+    }
+
+    @Test void aNormalMeshJoinsTheNextBatchBeforeSelection() throws InterruptedException {
+        var input = new Partial();
+        prepare(input);
+        advance(input);
+        while (scheduler.readyToUpload()==0) Thread.sleep(1);
+        scheduler.publishEdits(Inputs.frame(1,1,1));
+        assertFalse(store.find(2,0,0).compiled);
+        scheduler.beginFrame(Inputs.frame(1,1,1));
+        assertTrue(store.find(2,0,0).compiled);
+        assertEquals(1,input.captures);
+    }
+
+    @Test void aPlayerEditMayStillPublishAtTheSecondOpportunity() throws InterruptedException {
+        var input = new Partial();
+        prepare(input);
+        scheduler.dirty(store.find(2,0,0),true);
+        advance(input);
+        while (scheduler.readyToUpload()==0) Thread.sleep(1);
+        scheduler.publishEdits(Inputs.frame(1,1,1));
+        assertTrue(store.find(2,0,0).compiled);
+        assertEquals(1,input.captures);
+    }
+
+    @Test void aReadyEditPassesOrdinaryResultsWithoutFlushingThem() throws InterruptedException {
+        var input = new Partial() {
+            boolean edited;
+            @Override public View capture(int x,int y,int z) {
+                return super.capture(edited && x==1 ? 2 : x,y,z);
+            }
+        };
+        prepare(input);
+        advance(input);
+        while (scheduler.readyToUpload()==0) Thread.sleep(1);
+        var ordinary = store.find(2,0,0);
+        var edited = store.find(1,0,0);
+        var frame = Inputs.frame(1,1,1);
+        input.edited = true;
+        scheduler.dirty(edited,true);
+        scheduler.update(frame,input,false);
+        while (scheduler.readyToUpload()<2) Thread.sleep(1);
+        scheduler.publishEdits(frame);
+        assertFalse(edited.dirty);
+        assertTrue(ordinary.dirty);
+        assertEquals(1,scheduler.readyToUpload());
+        scheduler.beginFrame(frame);
+        assertTrue(scheduler.drained());
+        assertFalse(ordinary.dirty);
+    }
+
+    @Test void missingColumnsDoNotBlockDistantMeshesOrBypassCenterLight() throws InterruptedException {
+        var input=new Partial();
+        prepare(input);
+        advance(input);
+        drain(input);
+        var section=store.find(2,0,0);
+        assertTrue(section.compiled);
+        assertNotNull(section.border);
+        assertEquals(1,counts.provisionalBuild.count());
+        assertEquals(0,counts.neighborWait.total());
+        long publication=section.publication;
+        long uploads=counts.uploads;
+        input.absent=0;
+        scheduler.loaded(3,0);
+        scheduler.loaded(3,0);
+        scheduler.relight(section,3,0);
+        assertEquals(1,scheduler.pending());
+        input.lit=false;
+        advance(input);
+        assertEquals(1,input.captures);
+        input.lit=true;
+        scheduler.loaded(2,0);
+        drain(input);
+        assertNull(section.border);
+        assertEquals(1,counts.borderPatch.count());
+        assertEquals(publication,section.publication);
+        assertEquals(uploads,counts.uploads);
+        assertFalse(section.dirty);
+        assertEquals(0,section.inFlight);
+        assertNotEquals(section.row,visible.nextDirty(section.row));
+        assertEquals(2,input.captures);
+        scheduler.loaded(3,0);
+        assertTrue(scheduler.drained());
+    }
+
+    @Test void arrivalDuringBuildPublishesThenRepairsAndLocalChangesWinOverPatches() throws Exception {
+        var input=new Partial();
+        input.absent |= BorderInput.column(1,1);
+        var started=new CountDownLatch(1);
+        var release=new CountDownLatch(1);
+        input.onBuild=() -> {
+            started.countDown();
+            try { assertTrue(release.await(3,TimeUnit.SECONDS)); }
+            catch (InterruptedException e) { throw new AssertionError(e); }
+        };
+        prepare(input);
+        advance(input);
+        assertTrue(started.await(3,TimeUnit.SECONDS));
+        input.absent=BorderInput.column(1,1);
+        scheduler.loaded(3,0);
+        release.countDown();
+        drain(input);
+        var section=store.find(2,0,0);
+        assertEquals(1,counts.provisionalBuild.count());
+        assertEquals(0,counts.discarded);
+        assertEquals(1,counts.borderPatch.count());
+        assertNotNull(section.border);
+        input.absent=0;
+        scheduler.loaded(3,1);
+        scheduler.dirty(section,true);
+        drain(input);
+        assertNull(section.border);
+        assertEquals(3,input.captures);
     }
 
     @Test void deferredLightRetriesAndCaptureCannotPublishAStaleResult() {
@@ -217,9 +424,13 @@ class BuildSchedulerTest {
             }
             q.add(s);
         }
+        assertEquals(7,q.readyHoles());
         for (int row : new int[]{2,3,4,0}) assertEquals(row,q.poll().row);
+        assertEquals(4,q.readyHoles());
         q.truncate(7);
+        assertEquals(2,q.readyHoles());
         for (int row : new int[]{5,1,6}) assertEquals(row,q.poll().row);
+        assertEquals(0,q.readyHoles());
         assertTrue(q.isEmpty());
     }
 

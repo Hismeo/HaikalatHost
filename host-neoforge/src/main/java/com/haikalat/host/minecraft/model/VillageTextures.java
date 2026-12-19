@@ -21,11 +21,15 @@ public final class VillageTextures {
             .map(s -> ResourceLocation.withDefaultNamespace(BASE+"profession_level/"+s+".png"))
             .toArray(ResourceLocation[]::new);
     private final Minecraft game;
+    private final TextureKeys textures;
     private final IdentityHashMap<VillagerType,Sheet> origins=new IdentityHashMap<>();
     private final IdentityHashMap<VillagerProfession,Sheet> jobs=new IdentityHashMap<>();
     private final Outfit output=new Outfit();
 
-    public VillageTextures(Minecraft game) { this.game=game; }
+    public VillageTextures(Minecraft game, TextureKeys textures) {
+        this.game = game;
+        this.textures = textures;
+    }
 
     public Outfit read(VillagerData data,boolean young) {
         var type=data.getType();
@@ -55,7 +59,7 @@ public final class VillageTextures {
         return output;
     }
 
-    private int texture(ResourceLocation id) { return game.getTextureManager().getTexture(id).getId(); }
+    private int texture(ResourceLocation id) { return textures.key(id); }
 
     private Sheet load(String folder,ResourceLocation key) {
         var location=key.withPath(path -> BASE+folder+"/"+path+".png");

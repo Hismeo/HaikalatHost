@@ -117,8 +117,12 @@ public final class GraphicsState {
             glPolygonOffsetClamp(offsetFactor,offsetUnits,offsetClamp);
             flag(GL_POLYGON_OFFSET_FILL, offsetEnabled);
         } else if (geometry && offsetEnabled) glEnable(GL_POLYGON_OFFSET_FILL);
-        glBindFramebuffer(GL_DRAW_FRAMEBUFFER, drawFbo);
-        glBindFramebuffer(GL_READ_FRAMEBUFFER, readFbo);
+        if (drawFbo == readFbo) {
+            glBindFramebuffer(GL_FRAMEBUFFER, drawFbo);
+        } else {
+            glBindFramebuffer(GL_DRAW_FRAMEBUFFER, drawFbo);
+            glBindFramebuffer(GL_READ_FRAMEBUFFER, readFbo);
+        }
         glViewport(viewport.get(0), viewport.get(1), viewport.get(2), viewport.get(3));
         if (vertexInput) {
             glUseProgram(program);

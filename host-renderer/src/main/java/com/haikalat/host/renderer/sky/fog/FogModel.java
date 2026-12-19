@@ -32,12 +32,12 @@ public final class FogModel {
             case POWDER_SNOW -> color.set(0.623f, 0.734f, 0.785f);
             case AIR -> {
                 color.set(sky.horizon());
-                float[] sunrise = sky.sunrise();
+                var sunrise = sky.sunrise();
                 if (view.radius() >= 4 && sunrise != null) {
                     float facing = sky.lookX() * (GameAngles.sin(sky.sunAngle()) > 0 ? -1 : 1);
                     if (facing > 0) {
-                        float w = facing * sunrise[3];
-                        color.mul(1 - w).add(sunrise[0] * w, sunrise[1] * w, sunrise[2] * w);
+                        float w = facing * sunrise.w();
+                        color.mul(1 - w).add(sunrise.x() * w, sunrise.y() * w, sunrise.z() * w);
                     }
                 }
                 color.lerp(sky.sky(), 1 - (float)Math.pow(0.25f + 0.75f * view.radius() / 32f, 0.25));

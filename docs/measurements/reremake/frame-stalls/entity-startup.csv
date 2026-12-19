@@ -1,0 +1,11 @@
+series,case,included,start_to_travel_s,warmup_first_10s_frames,mc_types_from_visibility,before_loads,before_ms,warmup_loads,warmup_ms,route_loads,route_ms
+loadtrace,01-cpu,1,51.76,4702,1,0,0.0,0,0.0,13,4.2574
+loadtrace,01-slab,1,53.69,4951,1,13,16.8004,0,0.0,0,0.0
+loadtrace,01-typed,1,53.44,4712,0,0,0.0,0,0.0,13,4.2701
+loadtrace,02-typed,1,53.89,4627,0,0,0.0,0,0.0,13,5.5095
+loadtrace,02-slab,1,53.47,4902,1,0,0.0,0,0.0,13,4.6186
+loadtrace,02-cpu,1,52.37,4924,1,0,0.0,0,0.0,13,4.5316
+linkstudy,01-typed,1,54.62,4753,0,0,0.0,0,0.0,13,4.6898
+linkstudy,01-primed,1,52.77,5049,0,13,9.3902,0,0.0,0,0.0
+linkstudy,02-primed,1,51.07,5266,0,13,8.5709,0,0.0,0,0.0
+linkstudy,02-typed,1,51.4,5334,0,0,0.0,0,0.0,13,4.3239

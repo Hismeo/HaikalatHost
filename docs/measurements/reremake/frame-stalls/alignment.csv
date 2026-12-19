@@ -1,0 +1,4 @@
+trace,swaps,offset,median_error_us,p99_error_us,max_error_us,recorded_gpu
+joint2,14129,3295,0.302,5.724,17737.706,1
+spanGL,12351,4752,0.166,2.647,287.453,1
+spanLean,16282,6273,0.101,2.298,324.541,0

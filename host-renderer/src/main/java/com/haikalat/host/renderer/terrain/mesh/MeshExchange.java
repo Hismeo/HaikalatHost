@@ -108,8 +108,9 @@ public final class MeshExchange {
 
     /** End ownership after upload or rejection. Compact position tails are never scratch space. */
     public long release(SectionMesh mesh) {
-        if (mesh == null || mesh.drawCounts() == null) return 0;
-        long bytes = 0;
+        if (mesh == null) return 0;
+        long bytes = mesh.partition() == null ? 0 : release(mesh.partition().interior());
+        if (mesh.drawCounts() == null) return bytes;
         for (int i=0; i<Layer.COUNT; i++) {
             if (mesh.compact(i) || mesh.drawCounts()[i] == 0) continue;
             int[] data = mesh.layers()[i];

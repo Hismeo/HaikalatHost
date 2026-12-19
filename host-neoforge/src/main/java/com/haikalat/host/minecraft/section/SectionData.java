@@ -7,7 +7,7 @@ import com.haikalat.host.minecraft.neoforge.model.ExtraGeometry;
 import com.haikalat.host.renderer.api.asset.Sprite;
 import com.haikalat.host.renderer.api.input.Cell;
 import com.haikalat.host.renderer.api.input.Cell.Face;
-import com.haikalat.host.renderer.api.input.SectionInput;
+import com.haikalat.host.renderer.api.input.BorderInput;
 import com.haikalat.host.renderer.api.input.SectionInput.*;
 import it.unimi.dsi.fastutil.longs.LongOpenHashSet;
 import net.minecraft.client.color.block.BlockColors;
@@ -28,7 +28,7 @@ import java.util.Arrays;
 import java.util.IdentityHashMap;
 
 /** A lazily decoded neighborhood. All per-cell caches are reused by the worker. */
-final class SectionData implements SectionInput.Snapshot {
+final class SectionData implements BorderInput.View {
     // The 21.1.215 model renderer repeats the first edge, 21.1.267 uses the matching edge.
     private static final boolean FIRST_EDGE = "21.1.215".equals(
             net.neoforged.fml.loading.FMLLoader.versionInfo().neoForgeVersion());
@@ -160,12 +160,19 @@ final class SectionData implements SectionInput.Snapshot {
         currentFluid = null;
     }
 
+    @Override public int missingColumns() { return world.missing; }
+    @Override public int takeDependencies() { return world.takeDependencies(); }
+    @Override public void beginPatch() { begin(false); }
+
+    private void begin(boolean decode) {
+        cache=LOCAL.get();
+        cache.reset(generation);
+        var source=world.begin(cache.state,cache.tints);
+        if (decode) cache.decode(source);
+    }
+
     @Override public int[] decodedFlags() {
-        if (cache==null) {
-            cache=LOCAL.get();
-            cache.reset(generation);
-            cache.decode(world.begin(cache.state,cache.tints));
-        }
+        if (cache==null) begin(true);
         return cache.flags;
     }
 

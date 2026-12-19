@@ -1,5 +1,6 @@
 package com.haikalat.host.minecraft.entity;
 
+import com.haikalat.host.minecraft.model.TextureKeys;
 import com.haikalat.host.minecraft.model.Assets;
 import com.haikalat.host.diagnostics.DrawCoverage;
 import com.haikalat.host.minecraft.model.Items;
@@ -10,7 +11,6 @@ import net.minecraft.client.model.VillagerModel;
 import net.minecraft.world.entity.npc.Villager;
 import com.haikalat.host.renderer.api.asset.ItemMesh;
 import com.haikalat.host.renderer.api.input.EntityBatch.*;
-import com.mojang.blaze3d.vertex.PoseStack;
 import net.minecraft.client.Minecraft;
 import net.minecraft.client.model.EntityModel;
 import net.minecraft.client.model.HumanoidModel;
@@ -41,7 +41,6 @@ import net.minecraft.world.item.DyeColor;
 import net.minecraft.world.item.ItemDisplayContext;
 import net.neoforged.neoforge.client.ClientHooks;
 import net.neoforged.neoforge.client.extensions.common.IClientItemExtensions;
-import org.joml.Matrix4f;
 import org.joml.Matrix4fc;
 
 @SuppressWarnings({"rawtypes","unchecked"})
@@ -57,20 +56,21 @@ final class EntityLayers {
     private final Items items;
     private final BlockFigures figures;
     private final Minecraft game;
+    private final TextureKeys textures;
     private final ItemMesh left=new ItemMesh(), right=new ItemMesh();
-    private final PoseStack extensionPose=new PoseStack();
-    private final Matrix4f temp=new Matrix4f();
+    private final NativeObjects extensions = new NativeObjects();
 
     private final DrawCoverage.Category coverage, animations;
     private final Wings glider=new Wings();
     private final VillageTextures village;
 
-    EntityLayers(Minecraft game,Models models,Items items,BlockFigures figures,DrawCoverage.Category coverage,DrawCoverage.Category animations) {
+    EntityLayers(Minecraft game, TextureKeys textures,Models models,Items items,BlockFigures figures,DrawCoverage.Category coverage,DrawCoverage.Category animations) {
         this.animations=animations;
         this.figures=figures;
-        this.village=new VillageTextures(game);
+        this.village=new VillageTextures(game,textures);
         this.coverage=coverage;
-        this.game=game;
+        this.game = game;
+        this.textures = textures;
         this.models=models;
         this.items=items;
     }
@@ -84,12 +84,12 @@ final class EntityLayers {
                     && builtIn(layer,e,parent,state,m,sink);
             coverage.route(layer.getClass(),handled);
             if (handled) continue;
-            sink.extension(() -> {
-                extensionPose.setIdentity();
-                extensionPose.mulPose(temp.set(pose));
-                layer.render(extensionPose,buffers,state.light,e,m.walk,m.stride,m.tick,m.bob,m.head,m.pitch);
-                if (!extensionPose.clear()) throw new IllegalStateException("Unbalanced layer "+layer.getClass());
-            });
+            sink.beforeExtension();
+            try {
+                extensions.layer(layer, e, m, pose, buffers, state.light);
+            } finally {
+                sink.afterExtension();
+            }
         }
     }
 
@@ -235,7 +235,7 @@ final class EntityLayers {
         return false;
     }
 
-    private int texture(ResourceLocation location) { return game.getTextureManager().getTexture(location).getId(); }
+    private int texture(ResourceLocation location) { return textures.key(location); }
 
     private boolean armor(LivingEntity e,HumanoidModel parent,HumanoidArmorLayer layer,Motion m,Layers sink) {
         // A trimmed or custom piece selects the original layer before anything is emitted.

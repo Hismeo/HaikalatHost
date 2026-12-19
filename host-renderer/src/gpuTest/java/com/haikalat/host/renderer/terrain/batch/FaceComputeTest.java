@@ -59,6 +59,7 @@ public final class FaceComputeTest {
                     com.haikalat.host.renderer.terrain.mesh.TerrainStorageTest.run();
                     com.haikalat.host.renderer.terrain.upload.PageReplacementTest.run();
                     checkDepthBias();
+                    checkFramebufferRestore();
                     RigidDrawTest.run(programs);
                     com.haikalat.host.renderer.graph.IndirectGraphTest.run();
                 }
@@ -67,6 +68,31 @@ public final class FaceComputeTest {
             if (window != 0) glfwDestroyWindow(window);
             glfwTerminate();
         }
+    }
+
+    private static void checkFramebufferRestore() {
+        int draw = glGetInteger(GL_DRAW_FRAMEBUFFER_BINDING);
+        int read = glGetInteger(GL_READ_FRAMEBUFFER_BINDING);
+        int first = glCreateFramebuffers(), second = glCreateFramebuffers();
+        try {
+            var state = new GraphicsState();
+            for (int source : new int[]{first, second, 0}) {
+                glBindFramebuffer(GL_DRAW_FRAMEBUFFER, first);
+                glBindFramebuffer(GL_READ_FRAMEBUFFER, source);
+                state.save(0, false, false);
+                glBindFramebuffer(GL_FRAMEBUFFER, second);
+                state.restore(0);
+                if (glGetInteger(GL_DRAW_FRAMEBUFFER_BINDING) != first
+                        || glGetInteger(GL_READ_FRAMEBUFFER_BINDING) != source)
+                    throw new AssertionError("Lost the incoming read/draw framebuffer pair");
+            }
+        } finally {
+            glBindFramebuffer(GL_DRAW_FRAMEBUFFER, draw);
+            glBindFramebuffer(GL_READ_FRAMEBUFFER, read);
+            glDeleteFramebuffers(first);
+            glDeleteFramebuffers(second);
+        }
+        System.out.println("PASS combined and split framebuffer restoration");
     }
 
     private static void checkDepthBias() {

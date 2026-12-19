@@ -11,7 +11,10 @@ import java.util.Set;
 public final class ProbeMixins implements IMixinConfigPlugin {
     @Override public boolean shouldApplyMixin(String target, String mixin) {
         boolean full = Boolean.getBoolean("hostperf.expectFrame");
+        boolean window = Boolean.getBoolean("hostperf.splitWindow");
         return switch (mixin.substring(mixin.lastIndexOf('.') + 1)) {
+            case "WindowTimerMixin" -> window;
+            case "SwapMixin", "FlipTimerMixin", "FrameReadbackMixin" -> !window;
             case "FrameTimerMixin", "FrameClockMixin" -> full;
             // An injected timer in the stock caller would itself force the handoff under test.
             case "LevelTimerMixin" -> !full && (!Boolean.getBoolean("hostperf.competingFrame")

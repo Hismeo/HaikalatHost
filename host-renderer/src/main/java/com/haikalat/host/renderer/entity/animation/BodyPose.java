@@ -9,7 +9,17 @@ import org.joml.Matrix4f;
 import org.joml.Matrix4fc;
 import org.joml.Quaternionf;
 
+import java.lang.invoke.MethodHandles;
+
 public final class BodyPose {
+    static {
+        try {
+            MethodHandles.lookup().ensureInitialized(JointPose.class);
+        } catch (IllegalAccessException inaccessible) {
+            throw new ExceptionInInitializerError(inaccessible);
+        }
+    }
+
     private static final float DEG=(float)Math.PI/180;
 
     public static float wrap(float a) { return a - (float)Math.floor((a+180)/360)*360; }

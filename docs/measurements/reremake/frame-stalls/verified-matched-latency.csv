@@ -1,0 +1,7 @@
+series,leg,cohort,from_time,pairs,faster,slower,old_p50_ms,old_p95_ms,old_mean_ms,new_p50_ms,new_p95_ms,new_mean_ms,paired_change_p50_ms,paired_change_p95_ms,paired_change_mean_ms
+paircheck,1,same_step,since_mark,4082,1699,2383,27.29755,92.3625,43.03497,70.47175,103.8295,52.98744,2.7802,65.0346,9.95247
+paircheck,1,same_step,since_step,4082,2446,1636,91.6492,129.9822,89.64579,85.9232,120.346,87.30425,-3.5954,23.7525,-2.34154
+paircheck,1,new_to_both,since_mark,3934,1670,2264,29.0429,94.3851,44.26973,71.1944,104.8639,54.38933,2.2452,65.9671,10.1196
+paircheck,1,new_to_both,since_step,3934,2387,1547,91.6017,128.9232,86.00221,85.68,119.8057,81.59045,-3.9191,22.7716,-4.41175
+paircheck,2,same_step,since_mark,1525,590,935,9.8387,27.136,16.45565,9.9969,26.9364,18.5642,1.3161,11.0093,2.10855
+paircheck,2,same_step,since_step,1525,844,681,20.071,43.6435,23.18827,18.8902,38.2774,21.71583,-0.7651,10.0932,-1.47244

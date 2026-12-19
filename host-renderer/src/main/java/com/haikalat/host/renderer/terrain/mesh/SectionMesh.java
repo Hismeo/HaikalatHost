@@ -8,7 +8,20 @@ import java.util.Arrays;
  * or a borrowed ordinary array whose valid prefix ends after the last quad.
  */
 public record SectionMesh(int[][] layers, long connectivity, long[] local, long[] global, int bytes,
-                          int compactMask, Bounds bounds, int[] drawCounts) {
+                          int compactMask, Bounds bounds, int[] drawCounts, Partition partition) {
+    /** The main layers carry replaceable ranges, including ordered cutouts. A null interior
+     * inside a partition reuses the resident interior from the previous publication. */
+    public record Partition(SectionMesh interior, int[] waterBefore, boolean unchanged) {
+        public Partition(SectionMesh interior, int[] waterBefore) { this(interior,waterBefore,false); }
+    }
+
+    public boolean unchanged() { return partition != null && partition.unchanged; }
+
+    public SectionMesh(int[][] layers, long connectivity, long[] local, long[] global, int bytes,
+                       int compactMask, Bounds bounds, int[] drawCounts) {
+        this(layers, connectivity, local, global, bytes, compactMask, bounds, drawCounts, null);
+    }
+
     public SectionMesh(int[][] layers, long connectivity, long[] local, long[] global, int bytes,
                        int compactMask, Bounds bounds) {
         this(layers, connectivity, local, global, bytes, compactMask, bounds, null);

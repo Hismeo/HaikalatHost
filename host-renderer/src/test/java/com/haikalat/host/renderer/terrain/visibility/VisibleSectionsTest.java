@@ -60,6 +60,35 @@ class VisibleSectionsTest {
         assertEquals(3,list.size());
     }
 
+    @Test void hiddenEditsWaitForAPathAndBlockedExitsDoNotRestartTheFlood() {
+        var store = new SectionStore(m -> fail());
+        var source = new Inputs() {
+            @Override public boolean loaded(int x, int z) { return z == 0 && x >= 0 && x <= 3; }
+        };
+        var f = Inputs.frame(4, 4, 4);
+        var frustum = new Frustum();
+        frustum.update(f);
+        var counts = new Counters();
+        var list = new VisibleSections(counts);
+        store.synchronize(f, source);
+        list.update(store, f, frustum);
+        assertEquals(2, list.size());
+        // The wall can only exit back through its entrance. The next cell is not reached yet.
+        var wall = store.find(1, 0, 0);
+        store.connectivity(wall, 1L);
+        store.connectivity(store.find(2, 0, 0), SectionMesh.OPEN);
+        store.connectivity(store.find(0, 0, 0), SectionMesh.OPEN);
+        assertFalse(list.current(store));
+        assertFalse(list.update(store, f, frustum));
+        assertTrue(list.current(store));
+        assertEquals(2, counts.retainedRows);
+        assertEquals(1, counts.traversals);
+        store.connectivity(wall, SectionMesh.OPEN);
+        assertTrue(list.update(store, f, frustum));
+        assertEquals(4, list.size());
+        assertEquals(2, counts.traversals);
+    }
+
     @Test void aWallBlocksOnlyDisconnectedFaces() {
         var occupied=new int[256];
         Arrays.fill(occupied,1<<8);

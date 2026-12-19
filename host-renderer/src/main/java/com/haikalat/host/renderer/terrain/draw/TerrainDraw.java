@@ -57,8 +57,8 @@ public final class TerrainDraw implements AutoCloseable {
 
         void prepare(Slot target, FrameInput frame, VisibleSections visible, Fog fog) {
             this.fog = fog;
-            atlas = frame.blockAtlas();
-            light = frame.lightmap();
+            atlas = graph.texture(frame.blockAtlas());
+            light = graph.texture(frame.lightmap());
             mipmaps = frame.mipmaps();
             offset = batch.prepare(frame,visible,counters);
             if (compute || faces) batch.prepareCull(graph,frame);

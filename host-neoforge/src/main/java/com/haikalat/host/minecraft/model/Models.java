@@ -27,10 +27,23 @@ import net.minecraft.client.model.HierarchicalModel;
 import net.minecraft.client.model.ListModel;
 import net.minecraft.client.model.geom.ModelPart;
 import org.joml.Vector3f;
+import java.lang.invoke.MethodHandles;
 import java.util.IdentityHashMap;
 import java.util.ArrayList;
 
 public final class Models {
+    static {
+        // Resolve CPU model types here to keep JAR reads off the first visible draw.
+        try {
+            var lookup = MethodHandles.lookup();
+            lookup.ensureInitialized(Node.class);
+            lookup.ensureInitialized(Roots.class);
+            lookup.ensureInitialized(CreatureParts.class);
+        } catch (IllegalAccessException inaccessible) {
+            throw new ExceptionInInitializerError(inaccessible);
+        }
+    }
+
     private final IdentityHashMap<ModelPart,Node> nodes = new IdentityHashMap<>();
     private final IdentityHashMap<EntityModel<?>,Roots> models = new IdentityHashMap<>();
 

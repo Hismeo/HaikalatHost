@@ -14,11 +14,10 @@ import net.minecraft.client.gui.screens.Screen;
 import net.minecraft.client.player.LocalPlayer;
 import net.minecraft.client.renderer.GameRenderer;
 import net.minecraft.client.renderer.PostChain;
-import net.minecraft.client.renderer.ShaderInstance;
 import net.minecraft.client.renderer.culling.Frustum;
 import net.minecraft.util.profiling.ProfileResults;
 import net.minecraft.world.item.ItemStack;
-import net.minecraft.world.phys.Vec3;
+import org.joml.Matrix4f;
 import net.neoforged.neoforge.client.gui.GuiLayerManager.NamedLayer;
 
 import java.util.List;
@@ -36,13 +35,13 @@ final class FrameValues {
 
     // Borrowed for this frame only. Clear them even when an external callback fails.
     LocalPlayer player;
-    Vec3 eye;
+    Matrix4f nativeView, nativeProjection;
     Frustum frustum;
     PoseStack pose;
     ItemStack item;
     PostChain effect;
-    ShaderInstance blitShader;
     List<NamedLayer> layers;
+    NamedLayer layer;
     Overlay overlay;
     Screen screen;
     ProfileResults profile;
@@ -60,13 +59,14 @@ final class FrameValues {
 
     void clear() {
         player = null;
-        eye = null;
+        nativeView = null;
+        nativeProjection = null;
         frustum = null;
         pose = null;
         item = null;
         effect = null;
-        blitShader = null;
         layers = null;
+        layer = null;
         overlay = null;
         screen = null;
         profile = null;

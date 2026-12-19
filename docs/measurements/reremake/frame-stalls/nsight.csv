@@ -1,0 +1,7 @@
+trace,frame,os_tid,swap_error_us,api,offset_ms,duration_ms,api_render_profiler_overlap_ms,api_gl_work_overlap_ms
+joint2,12968,406560,26.39,SwapBuffers,11.215562,730.638748,0.06251,0.220112
+joint2,10262,406560,7.24,glClear,3.520283,451.63316,0.0,0.0
+joint2,4401,406560,8.857,glDispatchCompute,21.469774,128.412158,128.34727,128.344372
+joint2,13113,406560,0.49,glBindFramebuffer,103.821032,1.503245,1.427444,1.396248
+spanGL,6215,402996,0.024,glBindFramebuffer,1.438686,185.398959,185.31163,0.726416
+spanLean,5386,315232,0.244,SwapBuffers,37.821452,0.143404,0.0,

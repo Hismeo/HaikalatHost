@@ -3,7 +3,7 @@ package com.haikalat.host.renderer.model;
 import com.haikalat.host.renderer.api.asset.Geometry;
 import com.haikalat.host.renderer.api.asset.Sprite;
 import com.haikalat.host.renderer.api.interop.Target.Slot;
-import com.haikalat.host.renderer.graph.WorldGraph;
+import com.haikalat.host.renderer.resource.mesh.GeometryBuffer;
 import com.haikalat.host.renderer.resource.material.Style;
 import org.joml.Matrix4f;
 import org.joml.Matrix4fc;
@@ -67,7 +67,7 @@ final class FixedSheet {
         vertices[words++]=light;
     }
 
-    void flush(ModelDraw draw, WorldGraph graph) {
+    void flush(ModelDraw draw, GeometryBuffer geometry) {
         for (int i=0;i<count;i++) {
             Entry e=entries[i];
             draw.immediate(Slot.MAIN,style,e.texture,e.light,e.tint,e.atlas);
@@ -76,7 +76,7 @@ final class FixedSheet {
             } else {
                 int end=i+1<count?entries[i+1].first:words;
                 for (int p=e.first;p<end;p+=7) {
-                    graph.vertex(intBitsToFloat(vertices[p]),intBitsToFloat(vertices[p+1]),intBitsToFloat(vertices[p+2]),
+                    geometry.vertex(intBitsToFloat(vertices[p]),intBitsToFloat(vertices[p+1]),intBitsToFloat(vertices[p+2]),
                             vertices[p+3],intBitsToFloat(vertices[p+4]),intBitsToFloat(vertices[p+5]),vertices[p+6]);
                 }
             }
