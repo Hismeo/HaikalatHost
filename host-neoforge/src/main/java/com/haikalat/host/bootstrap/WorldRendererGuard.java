@@ -18,20 +18,22 @@ public final class WorldRendererGuard {
 
     private static volatile boolean accepted;
     private static volatile boolean bulkLighting;
+    private static boolean gecko;
 
     private WorldRendererGuard() {}
 
     public static boolean accepted() { return accepted; }
     public static boolean bulkLighting() { return bulkLighting; }
 
-    static void verify(ClassNode renderer) {
+    static void verify(ClassNode renderer, boolean geckoWorld) {
+        gecko = geckoWorld;
         bulkLighting = stockLighting(renderer, null, null);
-        checkWorld(renderer);
+        checkWorld(renderer,false);
     }
 
     static void checkInjections(ClassNode renderer) {
         if (!accepted) return;
-        checkWorld(renderer);
+        checkWorld(renderer,true);
         bulkLighting &= stockLighting(renderer, "host$light", "host$dirty");
     }
 
@@ -42,11 +44,12 @@ public final class WorldRendererGuard {
                 && MARK.equals(fingerprint(renderer, "setSectionDirty", "(IIIZ)V", dirtyHook));
     }
 
-    private static void checkWorld(ClassNode renderer) {
+    private static void checkWorld(ClassNode renderer, boolean install) {
         String world = fingerprint(renderer, "renderLevel");
         String layer = fingerprint(renderer, "renderSectionLayer");
         String compile = fingerprint(renderer, "compileSections");
-        accepted = WORLD.equals(world) && LAYER.equals(layer) && COMPILE.equals(compile);
+        accepted = LAYER.equals(layer) && COMPILE.equals(compile) &&
+                (WORLD.equals(world) || gecko && world.length()==64 && GeckoWorldHooks.verify(renderer,WORLD,install));
         if (!accepted) {
             LogUtils.getLogger().warn(
                     "Haikalat using compatibility renderer for unrecognized world methods (world={}, layer={}, compile={})",

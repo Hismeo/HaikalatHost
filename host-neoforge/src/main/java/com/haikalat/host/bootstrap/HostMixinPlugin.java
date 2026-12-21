@@ -13,6 +13,7 @@ import java.util.Set;
 public final class HostMixinPlugin implements IMixinConfigPlugin {
     private static final String FRAME_MIXINS = ".mixin.frame.";
     private boolean enabled;
+    private boolean geckoWorld;
 
     @Override public void onLoad(String pkg) {
         if (!HostOptions.ENABLED) return;
@@ -23,6 +24,8 @@ public final class HostMixinPlugin implements IMixinConfigPlugin {
             LogUtils.getLogger().info("HaikalatHost leaves world rendering to {}", replacement);
             return;
         }
+        geckoWorld = mods.getMods().stream().anyMatch(mod -> mod.getModId().equals("geckolib")
+                && mod.getVersion().toString().equals("4.9.4"));
         enabled = true;
     }
 
@@ -34,7 +37,7 @@ public final class HostMixinPlugin implements IMixinConfigPlugin {
     @Override public void acceptTargets(Set<String> own, Set<String> other) {}
     @Override public List<String> getMixins() { return List.of(); }
     @Override public void preApply(String name, ClassNode node, String mixin, IMixinInfo info) {
-        if (mixin.endsWith(".LevelRendererMixin")) WorldRendererGuard.verify(node);
+        if (mixin.endsWith(".LevelRendererMixin")) WorldRendererGuard.verify(node,geckoWorld);
     }
 
     @Override public void postApply(String name, ClassNode node, String mixin, IMixinInfo info) {

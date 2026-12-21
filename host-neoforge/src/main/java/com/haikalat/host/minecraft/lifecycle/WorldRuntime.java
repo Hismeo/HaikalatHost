@@ -111,17 +111,23 @@ public final class WorldRuntime implements AutoCloseable {
         var owner = engine;
         long ticket = pages.acquire();
         int index = CpuFrames.index(ticket);
+        WorldView.Bindings started=null;
         try {
             var page = pages.write(ticket);
-            var nativeView = current.bindings(delta, selection, camera, light, matrix, projection);
-            var input = current.collect(ticket, owner.generation(), page, nativeView, gameRenderer);
+            var nativeView = current.bindings(delta, selection, camera, gameRenderer, light, matrix, projection);
+            nativeView.beginWorld();
+            started=nativeView;
+            var input = current.collect(ticket, owner.generation(), page, nativeView);
             if (view != current || owner != engine || owner.generation() != input.generation()) return null;
             pages.publish(ticket);
             bindings[index] = nativeView;
             pending[index] = input;
             return input;
         } finally {
-            if (pending[index] == null) pages.release(ticket);
+            if (pending[index] == null) {
+                try { if (started!=null) started.endWorld(); }
+                finally { pages.release(ticket); }
+            }
         }
     }
 
@@ -143,22 +149,26 @@ public final class WorldRuntime implements AutoCloseable {
             } finally {
                 current.release();
             }
+            if (engine != owner || view != current || owner.generation() != input.generation()) return;
+            if (monitor != null) monitor.sample(owner);
+            var stats = owner.stats();
+            ((HostLevel) renderer).host$counts(stats.renderedEntities(), stats.culledEntities());
         } finally {
-            pages.release(ticket);
+            // Both the full-frame and world-only paths leave this scope before AFTER_LEVEL.
+            try { args.endWorld(); }
+            finally { pages.release(ticket); }
         }
-        if (engine != owner || view != current || owner.generation() != input.generation()) return;
-        if (monitor != null) monitor.sample(owner);
-        var stats = owner.stats();
-        ((HostLevel) renderer).host$counts(stats.renderedEntities(), stats.culledEntities());
     }
 
     /** Cancellation of a client frame cannot reclaim an independent world view. */
     public void discard(WorldInput input) {
         int index = CpuFrames.index(input.ticket());
         if (pending[index] != input) return;
-        pages.release(input.ticket());
+        var args=bindings[index];
         pending[index] = null;
         bindings[index] = null;
+        try { args.endWorld(); }
+        finally { pages.release(input.ticket()); }
     }
 
     private void discardPending() {

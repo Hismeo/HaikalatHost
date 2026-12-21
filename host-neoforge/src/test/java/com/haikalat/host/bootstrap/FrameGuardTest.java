@@ -104,7 +104,7 @@ class FrameGuardTest {
         addEntry(type);
         FrameGuard.install(type);
         var world = read("net/minecraft/client/renderer/LevelRenderer");
-        WorldRendererGuard.verify(world);
+        WorldRendererGuard.verify(world, false);
         var game = read("net/minecraft/client/renderer/GameRenderer");
         var hand = read("net/minecraft/client/renderer/ItemInHandRenderer");
         var hud = read("net/minecraft/client/gui/Gui");
@@ -142,26 +142,26 @@ class FrameGuardTest {
         var wrapper = new MethodNode(ACC_PRIVATE, "wrapMethod$test$host$view",
                 level.desc.replace(")V", "Lfixture/Operation;)V"), null, null);
         world.methods.add(wrapper);
-        WorldRendererGuard.verify(world);
+        WorldRendererGuard.verify(world, false);
         assertTrue(FrameGuard.ready());
         wrapper.name = "wrapMethod$test$foreign";
-        WorldRendererGuard.verify(world);
+        WorldRendererGuard.verify(world, false);
         assertFalse(FrameGuard.ready());
         world.methods.remove(wrapper);
-        WorldRendererGuard.verify(world);
+        WorldRendererGuard.verify(world, false);
         assertTrue(FrameGuard.ready());
     }
 
     @Test void dirtyHookChangesDisableOnlyBulkLighting() throws IOException {
         var world = read("net/minecraft/client/renderer/LevelRenderer");
-        WorldRendererGuard.verify(world);
+        WorldRendererGuard.verify(world, false);
         assertTrue(WorldRendererGuard.accepted());
         assertTrue(WorldRendererGuard.bulkLighting());
         var dirty = world.methods.stream()
                 .filter(m -> m.name.equals("setSectionDirty") && m.desc.equals("(III)V"))
                 .findFirst().orElseThrow();
         dirty.instructions.insert(new InsnNode(NOP));
-        WorldRendererGuard.verify(world);
+        WorldRendererGuard.verify(world, false);
         assertFalse(WorldRendererGuard.bulkLighting());
         assertTrue(WorldRendererGuard.accepted());
     }

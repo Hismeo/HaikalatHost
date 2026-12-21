@@ -26,7 +26,7 @@ class GuardTest {
         type.methods.add(method);
         String stock = fingerprint(type, "renderLevel");
         assertEquals(stock, fingerprint(type, "renderLevel"));
-        WorldRendererGuard.verify(type);
+        WorldRendererGuard.verify(type, false);
         assertFalse(WorldRendererGuard.accepted());
 
         method.instructions.insert(new InsnNode(Opcodes.NOP));

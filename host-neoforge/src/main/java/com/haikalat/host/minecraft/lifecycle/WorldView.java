@@ -36,7 +36,10 @@ import org.joml.Matrix4f;
 /** Client sampling and extension endpoints for one world and resource generation. */
 final class WorldView implements WorldSources {
     record Bindings(DeltaTracker delta, boolean selection, Camera camera, LightTexture light,
-                    Frustum frustum, Matrix4f view, Matrix4f projection) {}
+                    Frustum frustum, Matrix4f view, Matrix4f projection, HostLevel owner, GameRenderer gameRenderer) {
+        void beginWorld() { owner.host$beginGeckoWorld(delta,selection,camera,gameRenderer,light,view,projection); }
+        void endWorld() { owner.host$endGeckoWorld(delta,selection,camera,gameRenderer,light,view,projection); }
+    }
 
     private final TextureKeys textures = new TextureKeys();
     private final Minecraft game;
@@ -71,7 +74,7 @@ final class WorldView implements WorldSources {
         overlay = new OverlayData(game, level, renderer, buffers, font, cracks);
     }
 
-    Bindings bindings(DeltaTracker delta, boolean selection, Camera camera, LightTexture light,
+    Bindings bindings(DeltaTracker delta, boolean selection, Camera camera, GameRenderer gameRenderer, LightTexture light,
                       Matrix4f matrix, Matrix4f projection) {
         var frustum = renderer.getFrustum();
         if (frustum == null) {
@@ -79,7 +82,7 @@ final class WorldView implements WorldSources {
             frustum = new Frustum(matrix, projection);
             frustum.prepare(eye.x, eye.y, eye.z);
         }
-        return new Bindings(delta, selection, camera, light, frustum, matrix, projection);
+        return new Bindings(delta,selection,camera,light,frustum,matrix,projection,(HostLevel) renderer,gameRenderer);
     }
 
     // Adjacent column packets dirty overlapping neighborhoods. If the first
@@ -94,8 +97,9 @@ final class WorldView implements WorldSources {
             level.pollLightUpdates();
     }
 
-    WorldInput collect(long ticket, long generation, WorldPage page, Bindings bindings, GameRenderer gameRenderer) {
+    WorldInput collect(long ticket, long generation, WorldPage page, Bindings bindings) {
         var camera = bindings.camera();
+        var gameRenderer = bindings.gameRenderer();
         float tick = bindings.delta().getGameTimeDeltaPartialTick(false);
         game.getBlockEntityRenderDispatcher().prepare(level, camera, game.hitResult);
         game.getEntityRenderDispatcher().prepare(level, camera, game.crosshairPickEntity);

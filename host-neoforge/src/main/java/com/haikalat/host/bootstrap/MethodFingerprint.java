@@ -39,7 +39,7 @@ final class MethodFingerprint {
         if (method == null) return "missing";
         if (pendingWrapper(owner, method)) return "wrapped";
         var start = headHook == null ? method.instructions.getFirst() : afterHook(owner.name, method, headHook);
-        return start == null ? "modified" : hash(owner.name, method, start);
+        return start == null ? "modified" : hash(owner.name, method, start, null);
     }
 
     // MixinExtras installs whole-method wrappers after postApply. The merged handler can already
@@ -90,7 +90,7 @@ final class MethodFingerprint {
         return null;
     }
 
-    private static String hash(String owner, MethodNode method, AbstractInsnNode start) {
+    static String hash(String owner, MethodNode method, AbstractInsnNode start, java.util.Set<AbstractInsnNode> omitted) {
         // Use a fresh constant pool and cloned labels. ASM's live labels belong to the transformer.
         var labels = new IdentityHashMap<LabelNode, LabelNode>();
         for (var insn : method.instructions) {
@@ -105,6 +105,7 @@ final class MethodFingerprint {
                     labels.get(block.handler).getLabel(), block.type);
         }
         for (var insn = start; insn != null; insn = insn.getNext()) {
+            if (omitted!=null && omitted.contains(insn)) continue;
             if (insn.getType() == AbstractInsnNode.LINE || insn.getType() == AbstractInsnNode.FRAME) continue;
             insn.clone(labels).accept(code);
         }
