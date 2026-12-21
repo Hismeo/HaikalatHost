@@ -39,6 +39,7 @@ neoForge {
         client {
             client()
             gameDirectory = rootProject.file('run/client')
+            systemProperties.put('haikalathost.experimental.gpuModels', 'true')
             // -Phaikalathost.* configures only ModDev's client.
             systemProperties.putAll(providers.gradlePropertiesPrefixedBy('haikalathost.'))
         }

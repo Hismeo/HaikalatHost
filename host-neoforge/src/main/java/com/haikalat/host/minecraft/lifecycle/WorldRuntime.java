@@ -30,6 +30,7 @@ import java.util.function.Consumer;
 public final class WorldRuntime implements AutoCloseable {
     private final DrawCoverage coverage = new DrawCoverage(HostOptions.COVERAGE);
     private final TerrainMonitor monitor = HostOptions.TERRAIN_STATS ? new TerrainMonitor() : null;
+    private final NvidiaSubmission submission = new NvidiaSubmission();
     private final CpuFrames<WorldPage> pages = new CpuFrames<>(WorldPage::new);
     private final WorldView.Bindings[] bindings = new WorldView.Bindings[2];
     private final WorldInput[] pending = new WorldInput[2];
@@ -73,6 +74,7 @@ public final class WorldRuntime implements AutoCloseable {
         ItemBlockRenderTypes.setFancy(Minecraft.useFancyGraphics());
         ((HostLevel) renderer).host$distance(game.options.getEffectiveRenderDistance());
         view = new WorldView(game, renderer, level, buffers, coverage);
+        submission.acquire();
         return true;
     }
 
@@ -207,7 +209,8 @@ public final class WorldRuntime implements AutoCloseable {
         if (engine != null) {
             coverage.finish(row -> LogUtils.getLogger().info("HaikalatHost coverage {}", row));
             long start = System.nanoTime();
-            engine.close();
+            try { engine.close(); }
+            finally { submission.close(); }
             if (HostOptions.DIAGNOSTICS) LogUtils.getLogger().info("HaikalatHost world {}", engine.diagnostics());
             if (HostOptions.TRACE_FRAMES > 0) LogUtils.getLogger().info("HaikalatHost trace\n{}", engine.frameTrace());
             if (monitor != null && !engine.active()) monitor.drained(engine, System.nanoTime() - start);
