@@ -1,8 +1,8 @@
 """Launch identically configured production clients in isolated copies of a benchmark world."""
 import argparse
+from contextlib import nullcontext
 import csv
 from datetime import datetime, timezone
-import hashlib
 import json
 import math
 import os
@@ -11,11 +11,13 @@ import re
 import shutil
 import subprocess
 import sys
+from tempfile import TemporaryDirectory
 from zipfile import ZipFile, ZIP_DEFLATED
 
 from display_state import during, observe_display
 from runtime import argfile, runtime
 from section_timing import summarize_timing
+from workspace import client_slot, digest, temporary_work
 
 ROOT = Path(__file__).resolve().parents[2]
 SOURCES = Path(__file__).resolve().parent
@@ -27,14 +29,6 @@ LIGHTMAP_SAMPLER = 'com/haikalat/host/minecraft/frame/LightmapSampler.class'
 
 class FocusLost(RuntimeError):
     """An invalid sample that can be retried from the frozen starting world."""
-
-
-def digest(path):
-    sha = hashlib.sha256()
-    with path.open('rb') as source:
-        for block in iter(lambda: source.read(1 << 20), b''):
-            sha.update(block)
-    return sha.hexdigest()
 
 
 def verify_installed(case, manifest, run):
@@ -75,15 +69,22 @@ def options(args, pack=False):
 
 
 def prepare_probe(args, out, libs):
-    classes = out / 'classes'
+    # The verifier reads the packaged probe. Discard compiler inputs and loose
+    # classes on both success and failure.
+    with TemporaryDirectory(dir=out, prefix='probe-') as scratch:
+        return compile_probe(args, Path(scratch), libs, out / 'hostperf.jar')
+
+
+def compile_probe(args, scratch, libs, probe):
+    classes = scratch / 'classes'
     classes.mkdir()
-    javac_args = out / 'javac-args.txt'
+    javac_args = scratch / 'javac-args.txt'
     compile_libs = [args.compile_mc, args.hkl_api, *libs]
     if args.wrapped_frame:
         # Match the compile fixture without adding a library to the client or the probe.
         with ZipFile(args.compile_mc) as archive:
             bundled, = [n for n in archive.namelist() if n.startswith('META-INF/jarjar/mixinextras-neoforge-') and n.endswith('.jar')]
-            extra = out / 'compile-mixinextras.jar'
+            extra = scratch / 'compile-mixinextras.jar'
             extra.write_bytes(archive.read(bundled))
             compile_libs.append(extra)
     cp = os.pathsep.join(map(str, compile_libs))
@@ -94,7 +95,6 @@ def prepare_probe(args, out, libs):
         sources.remove(SOURCES / 'FrameWrapperMixin.java')
     argfile(javac_args, ['-proc:none', '--release', '21', '-encoding', 'UTF-8', '-cp', cp, '-d', classes, *sources])
     subprocess.run([str(args.java_home / 'bin/javac.exe'), '@' + str(javac_args)], check=True)
-    probe = out / 'hostperf.jar'
     with ZipFile(probe, 'w', ZIP_DEFLATED) as archive:
         archive.writestr('META-INF/neoforge.mods.toml', '''modLoader="javafml"
 loaderVersion="[4,)"
@@ -119,7 +119,7 @@ config="hostperf.mixins.json"
                 + (['OwnershipMixin'] if args.competing_hook else [])
                 + (['FrameWrapperMixin'] if args.wrapped_frame else ['FrameConflictMixin'] if args.competing_frame else [])
                 + (['FrameReadbackMixin'] if args.verify_frame else [])
-                + (['MotionCameraMixin'] if args.phase == 'motion' or args.camera_step else [])
+                + (['MotionCameraMixin'] if args.phase in ('motion', 'camera') or args.camera_step else [])
                 + (['HiddenWindowMixin'] if args.hidden else []),
             'injectors': {'defaultRequire': 1},
         }))
@@ -266,6 +266,8 @@ def run_client(args, out, run, probe, world, launch, world_hashes):
             if nv and not args.no_vram:
                 monitor = subprocess.Popen([nv, '--query-gpu=timestamp,uuid,name,memory.used,memory.total', '--format=csv', '-l', '1'],
                     cwd=folder, stdout=gpu_log, stderr=subprocess.STDOUT, creationflags=subprocess.CREATE_NO_WINDOW)
+            live = out / '.live-client'
+            live.touch(exist_ok=False)
             with (folder / 'process.json').open('w', encoding='utf8') as state:
                 game = subprocess.Popen([str(args.java_home / 'bin/java.exe'), '@' + str(folder / 'java-args.txt')], cwd=folder,
                     stdout=log, stderr=subprocess.STDOUT, creationflags=subprocess.CREATE_NO_WINDOW)
@@ -283,6 +285,12 @@ def run_client(args, out, run, probe, world, launch, world_hashes):
                 game.wait(timeout=10)
                 raise RuntimeError(f'Client exceeded deadline; see threads.txt and console.log: {folder}')
         finally:
+            # A console interrupt is not a timeout. Stop only the process we
+            # launched, and do not reclaim its world until wait confirms exit.
+            if game is not None and game.poll() is None:
+                game.kill()
+                game.wait(timeout=10)
+            (out / '.live-client').unlink(missing_ok=True)
             if monitor is not None and monitor.poll() is None:
                 monitor.terminate()
                 monitor.wait(timeout=10)
@@ -539,6 +547,11 @@ def verify_route_legs(folder, props, storage, storage_expected, frames):
         if 'traverse.full_view_chunks' in props:
             arrival = int(end['arrived_elapsed_ns'])
             stable = int(end['stable_elapsed_ns'])
+            if 'first_ready_elapsed_ns' in end:
+                first = int(end['first_ready_elapsed_ns'])
+                restarts = int(end['hold_restarts'])
+                if not arrival <= first <= stable or restarts < 0 or (restarts == 0 and first != stable):
+                    raise RuntimeError(f'Invalid first ready sample in leg {leg}: {folder}')
             if (not previous_ns < arrival <= stable <= elapsed - 3_000_000_000
                     or int(samples[(leg - 1) * steps]['elapsed_ns']) <= previous_ns
                     or int(samples[leg * steps - 1]['elapsed_ns']) != arrival
@@ -741,8 +754,13 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--out', type=Path, required=True, help='New output directory, never overwritten')
     parser.add_argument('--world', type=Path, required=True, help='Existing local fixture world, read-only input')
-    parser.add_argument('--compact', action='store_true',
-                        help='Verify each private world copy, discard it on exit and compress exact readbacks')
+    storage = parser.add_mutually_exclusive_group()
+    storage.add_argument('--compact', action='store_true',
+                         help='Verify and discard private worlds, compress readbacks (default)')
+    storage.add_argument('--prepare-world', action='store_true',
+                         help='Keep a generated fixture world for reuse as an input')
+    parser.add_argument('--keep-evidence', action='store_true',
+                        help='Keep installed jars and raw frames for offline comparison (default: summary only)')
     parser.add_argument('--variant', action='append', required=True,
                         help='vanilla, label=vanilla, label=sodium (with --sodium) or label=Host.jar, in run order')
     parser.add_argument('--sodium', type=Path, help='Separate optional Sodium reference, without Host')
@@ -778,7 +796,8 @@ def main():
     parser.add_argument('--warmup', type=int, default=30, help='Minimum seconds of settled warmup per phase')
     parser.add_argument('--warmup-frames', type=int, default=2000, help='Minimum frames during each warmup')
     parser.add_argument('--seconds', type=int, default=20)
-    parser.add_argument('--phase', choices=['fixed', 'turn', 'motion'], help='Measure only the selected performance scenario')
+    parser.add_argument('--phase', choices=['fixed', 'turn', 'motion', 'camera'],
+                        help='Select one scenario, or camera for fixed, moving, turning and combined in one launch')
     parser.add_argument('--dense', action='store_true', help='Bake a 51,200-block four-layer lattice in the private world copy')
     parser.add_argument('--verify-semantics', action='store_true', help='Verify stage order, GL, resize, reload and a second world')
     parser.add_argument('--camera-step', type=float, nargs='?', const=.1875, metavar='BLOCKS',
@@ -858,6 +877,10 @@ def main():
     if args.mixed and (args.traverse or args.phase not in (None, 'fixed')):
         parser.error('--mixed requires a fixed view')
     args.phases = ['traverse'] if args.traverse else [args.phase or 'fixed'] if args.phase or args.mixed else ['fixed', 'turn']
+    if args.phase == 'camera':
+        if args.seconds < 5:
+            parser.error('The camera translation cycle needs at least 5 seconds')
+        args.phases = ['fixed', 'moving', 'turn', 'moving_turn']
     if not (args.world / 'level.dat').is_file() or not args.compile_mc.is_file() or not args.hkl_api.is_file():
         parser.error('World level.dat, Gradle-prepared compile JAR or HKLBenchmark API missing')
     args.prism = args.prism.resolve(strict=True)
@@ -936,7 +959,24 @@ def main():
         out = output_directory(args.out, args.world)
     except (OSError, ValueError) as error:
         parser.error(str(error))
-    out.mkdir(parents=True, exist_ok=False)
+    args.compact = not args.prepare_world
+    evidence = args.keep_evidence or args.verify_semantics or args.jfr or args.prepare_world or args.keep_window
+    with client_slot():
+        out.mkdir(parents=True, exist_ok=False)
+        with (nullcontext(out) if evidence else temporary_work()) as work:
+            if work.is_relative_to(args.world.resolve(strict=True)):
+                parser.error('Temporary output cannot be inside the input world')
+            execute(args, parser, variants, configs, addons, libraries, packs, work, out)
+
+
+def publish_manifest(results, manifest):
+    # Readers can inspect progress while another revision is being edited.
+    tmp = results / 'manifest.json.tmp'
+    tmp.write_text(json.dumps(manifest, indent=2), encoding='utf8')
+    tmp.replace(results / 'manifest.json')
+
+
+def execute(args, parser, variants, configs, addons, libraries, packs, out, results):
     world = args.world if args.compact else out / 'world-input'
     if not args.compact:
         shutil.copytree(args.world, world, ignore=shutil.ignore_patterns('session.lock'))
@@ -987,7 +1027,8 @@ def main():
             frozen = artifact_dir / 'fixture.zip'
             shutil.copyfile(packs[name], frozen)
             setup.update(pack=str(frozen), pack_sha256=digest(frozen))
-    manifest = dict(created_utc=datetime.now(timezone.utc).isoformat(), command=sys.argv[1:], minecraft='1.21.1', neoforge=args.neo_version, hkl_api_sha256=digest(args.hkl_api), compile_mc_sha256=digest(args.compile_mc),
+    manifest = dict(retention='evidence' if results == out else 'summary',
+                    created_utc=datetime.now(timezone.utc).isoformat(), command=sys.argv[1:], minecraft='1.21.1', neoforge=args.neo_version, hkl_api_sha256=digest(args.hkl_api), compile_mc_sha256=digest(args.compile_mc),
                     world_sha256=world_hashes, hostperf_sha256=digest(probe),
                     phases=[] if args.verify_semantics else args.phases, repeats=args.repeats,
                     warmup_s=None if args.verify_semantics else args.warmup,
@@ -1012,6 +1053,9 @@ def main():
     rows = []
     if args.matched_orders:
         manifest.update(repeats_limit=args.repeats, matched_orders=args.matched_orders, display_orders={})
+    publish_manifest(results, manifest)
+    print('SNAPSHOT_READY', manifest['retention'], *(v['name'] + '=' + v.get('sha256', v['type'])[:12]
+                                                   for v in variants), flush=True)
     for cycle in range(args.repeats):
         start_row = len(rows)
         order = variants if cycle % 2 == 0 else variants[::-1]
@@ -1021,37 +1065,48 @@ def main():
                 run = dict(setup, case=case if attempt == 0 else f'{case}-retry{attempt}',
                            cycle=cycle + 1, attempt=attempt + 1)
                 manifest['runs'].append(run)
-                (out / 'manifest.json').write_text(json.dumps(manifest, indent=2), encoding='utf8')
+                run['status'] = 'RUNNING'
+                publish_manifest(results, manifest)
                 try:
                     rows.extend(run_client(args, out, run, probe, world, launch, world_hashes))
+                    verify_installed(out / run['case'], manifest, run)
                     run['status'] = 'PASS'
                     if rows:
-                        with (out / 'summary.csv').open('w', newline='', encoding='utf8') as file:
+                        with (results / 'summary.csv.tmp').open('w', newline='', encoding='utf8') as file:
                             writer = csv.DictWriter(file, list(rows[0]))
                             writer.writeheader()
                             writer.writerows(rows)
+                        (results / 'summary.csv.tmp').replace(results / 'summary.csv')
                     break
                 except FocusLost as failure:
                     run.update(status='INVALID_FOCUS', failure=str(failure))
                     if attempt == args.focus_retries:
                         raise
                     print('RETRY', run['case'], 'game lost focus during sampling', flush=True)
-                except Exception:
-                    run['status'] = 'FAILED'
+                except BaseException as exc:
+                    run['status'] = 'INTERRUPTED' if isinstance(exc, KeyboardInterrupt) else 'FAILED'
+                    run['failure'] = str(exc)[:2048]
+                    log = out / run['case'] / 'console.log'
+                    if out != results and log.is_file():
+                        with log.open('rb') as stream:
+                            stream.seek(max(0, log.stat().st_size - 16384))
+                            (results / 'failure.log').write_bytes(stream.read())
                     raise
                 finally:
-                    (out / 'manifest.json').write_text(json.dumps(manifest, indent=2), encoding='utf8')
+                    publish_manifest(results, manifest)
         if args.matched_orders:
             state = matched_display_orders(manifest['display_orders'], rows[start_row:], cycle, args.matched_orders)
             manifest['matched_display'] = state
             if state:
                 manifest['repeats'] = cycle + 1
-            (out / 'manifest.json').write_text(json.dumps(manifest, indent=2), encoding='utf8')
+            publish_manifest(results, manifest)
             print('Matched display orders', manifest['display_orders'], flush=True)
             if state:
                 break
     if args.matched_orders and not manifest.get('matched_display'):
         print('Repeat limit reached without balanced display orders. Results are exploratory.')
+    manifest['finished_utc'] = datetime.now(timezone.utc).isoformat()
+    publish_manifest(results, manifest)
 
 
 if __name__ == '__main__':

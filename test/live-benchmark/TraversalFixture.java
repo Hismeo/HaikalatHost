@@ -35,7 +35,7 @@ final class TraversalFixture {
             "step,elapsed_ns,loaded_chunks,rendered_sections,upload_queue_empty\n");
     private final StringBuilder endpoints = new StringBuilder("leg,endpoint,rendered_step,settled_elapsed_ns,"
             + "stable_start_epoch_ms,stable_end_epoch_ms,loaded_chunks,rendered_sections,client_chunk_loads,client_chunk_unloads,"
-            + "arrived_elapsed_ns,stable_elapsed_ns,ready_checks\n");
+            + "arrived_elapsed_ns,stable_elapsed_ns,ready_checks,first_ready_elapsed_ns,hold_restarts\n");
 
     private UUID playerId;
     private Vec3 origin;
@@ -45,6 +45,8 @@ final class TraversalFixture {
     private volatile RuntimeException serverFailure;
     private int ticks, previousSendTick, lastSample;
     private long finalStepRenderedAt, stableSince, stableEpochMs, arrived, lastReady;
+    private long firstReadyElapsed;
+    private int holdRestarts;
     private int stableSections, stableLoads, stableUnloads, readyChecks;
     private int stableChunks = -1, lastEndpointLoads, lastEndpointUnloads;
 
@@ -151,7 +153,11 @@ final class TraversalFixture {
     /** Require a stationary full footprint and empty upload queue at each one-second checkpoint.
      * A single unrelated block update between checkpoints must not restart a three-second hold. */
     private boolean settledEndpoint(Minecraft game, int step, long now, long phaseStart) {
-        if (arrived == 0) arrived = now;
+        if (arrived == 0) {
+            arrived = now;
+            firstReadyElapsed = -1;
+            holdRestarts = 0;
+        }
         int chunks = game.level.getChunkSource().getLoadedChunksCount();
         int loaded = loads(), unloaded = unloads();
         if (chunks == stableChunks && loaded == stableLoads && unloaded == stableUnloads
@@ -160,8 +166,12 @@ final class TraversalFixture {
         boolean ready = game.levelRenderer.hasRenderedAllSections();
         if (!ready || chunks < fullViewChunks || sections == 0 || chunks != stableChunks || sections != stableSections
                 || loaded != stableLoads || unloaded != stableUnloads) {
+            // A section becoming dirty at a later one-second sample restarts the
+            // hold. Keep the original readiness observation independently.
+            if (stableChunks >= 0) holdRestarts++;
             stableChunks = -1;
             if (!ready || chunks < fullViewChunks || sections == 0) return false;
+            if (firstReadyElapsed < 0) firstReadyElapsed = now - phaseStart;
             stableChunks = chunks;
             stableSections = sections;
             stableLoads = loaded;
@@ -182,7 +192,8 @@ final class TraversalFixture {
                 .append(System.currentTimeMillis()).append(',').append(chunks).append(',')
                 .append(sections).append(',').append(loaded - lastEndpointLoads)
                 .append(',').append(unloaded - lastEndpointUnloads).append(',').append(arrived - phaseStart)
-                .append(',').append(stableSince - phaseStart).append(',').append(readyChecks).append('\n');
+                .append(',').append(stableSince - phaseStart).append(',').append(readyChecks)
+                .append(',').append(firstReadyElapsed).append(',').append(holdRestarts).append('\n');
         if (workers != null) workers.sample(leg);
         lastEndpointLoads = loaded;
         lastEndpointUnloads = unloaded;

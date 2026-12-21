@@ -249,7 +249,7 @@ public final class LiveProbe {
                 stopPhase(now);
                 if (traversal != null) traversal.finish(info);
                 if (phase == PHASES.length) { finish(game); return; }
-                screenshot(game, "fixed.png");
+                screenshot(game, PHASES[phase-1] + ".png");
                 // Exclude phase-boundary work and GPU query reads from both frame distributions.
                 phaseStart = 0;
                 warmStart = 0;
@@ -322,15 +322,19 @@ public final class LiveProbe {
         return complete;
     }
 
-    private boolean turning() { return PHASES[phase].equals("turn"); }
+    private boolean turning() { return PHASES[phase].equals("turn") || PHASES[phase].equals("moving_turn"); }
 
     public static double cameraOffset() {
         LiveProbe probe = instance;
         if (probe == null || probe.done) return 0.0;
         if (probe.semantics != null) return probe.semantics.captureOffset();
-        if (probe.warmStart == 0) return 0.0;
+        if (probe.warmStart == 0 || probe.phase>=PHASES.length) return 0.0;
+        String key=PHASES[probe.phase];
+        boolean moving=key.equals("moving") || key.equals("moving_turn");
+        if (!moving && !key.equals("motion")) return 0.0;
         long origin = probe.phaseStart == 0 ? probe.warmStart : probe.phaseStart;
-        double offset = 0.375 * Math.sin((System.nanoTime() - origin) * Math.PI / SECOND);
+        double angle = (System.nanoTime() - origin) * Math.PI / SECOND;
+        double offset = moving ? 4.0 * Math.sin(angle * .4) : 0.375 * Math.sin(angle);
         if (probe.phaseStart != 0) {
             probe.motionMin = Math.min(probe.motionMin, offset);
             probe.motionMax = Math.max(probe.motionMax, offset);
@@ -534,6 +538,7 @@ public final class LiveProbe {
         int error = GL11C.glGetError();
         require(error == GL11C.GL_NO_ERROR, "GL error before sampling: 0x" + Integer.toHexString(error));
         System.out.println("HOSTPERF START " + PHASES[phase]);
+        motionMin=motionMax=0;
         threadStart = threads.getCurrentThreadCpuTime();
         allocatedStart = allocated();
         phaseStart = previousSwap = nextCheck = System.nanoTime();
@@ -546,10 +551,11 @@ public final class LiveProbe {
 
     private void stopPhase(long now) {
         String key = PHASES[phase];
-        if (key.equals("motion")) {
-            require(motionMin < -0.37 && motionMax > 0.37, "Camera did not complete the motion path");
-            info.setProperty("motion.min_x_offset", Double.toString(motionMin));
-            info.setProperty("motion.max_x_offset", Double.toString(motionMax));
+        if (key.equals("motion") || key.equals("moving") || key.equals("moving_turn")) {
+            double threshold=key.equals("motion") ? .37 : 3.99;
+            require(motionMin < -threshold && motionMax > threshold, "Camera did not complete the motion path");
+            info.setProperty(key+".min_x_offset", Double.toString(motionMin));
+            info.setProperty(key+".max_x_offset", Double.toString(motionMax));
         }
         long cpuEnd = threads.getCurrentThreadCpuTime(), allocatedEnd = allocated();
         info.setProperty(key + ".end_epoch_ms", Long.toString(System.currentTimeMillis()));

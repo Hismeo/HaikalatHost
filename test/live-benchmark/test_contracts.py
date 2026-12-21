@@ -8,6 +8,7 @@ import sqlite3
 from tempfile import TemporaryDirectory
 from types import SimpleNamespace
 import unittest
+from unittest.mock import patch
 from zipfile import ZipFile
 
 import compare_frames
@@ -16,6 +17,101 @@ from diagnostics import frame
 import export_results as evidence
 import run
 import section_timing as timing
+import workspace
+
+
+class TestWorkspace(unittest.TestCase):
+    def setUp(self):
+        temp = TemporaryDirectory()
+        self.addCleanup(temp.cleanup)
+        self.root = Path(temp.name).resolve()
+        private = patch.object(workspace, 'WORK', self.root / 'work')
+        private.start()
+        self.addCleanup(private.stop)
+
+    def test_other_runs_are_reported_only_after_their_owner_exits(self):
+        with workspace.temporary_work() as active:
+            orphan = workspace.WORK / 'other'
+            orphan.mkdir()
+            (orphan / '.active').touch()
+            self.assertEqual([orphan], list(workspace.leftovers()))
+            self.assertTrue(active.exists())
+        self.assertFalse(active.exists())
+        self.assertTrue(orphan.exists())
+        with workspace.client_slot():
+            with self.assertRaises(RuntimeError), workspace.client_slot():
+                self.fail('Concurrent client accepted')
+
+    def test_unconfirmed_client_exit_preserves_the_private_directory(self):
+        with self.assertRaisesRegex(RuntimeError, 'exit not confirmed'):
+            with workspace.temporary_work() as path:
+                (path / '.live-client').touch()
+        self.assertEqual([path], list(workspace.leftovers()))
+
+    def simulate(self, *extra, stop=None):
+        world = self.root / 'world'
+        world.mkdir()
+        (world / 'level.dat').write_bytes(b'input')
+        source = self.root / 'candidate.jar'
+        source.write_bytes(b'first')
+        results = self.root / 'report'
+        args = ['run.py', '--out', str(results), '--world', str(world), '--variant', 'test='+str(source),
+                '--prism', str(self.root), '--java-home', str(self.root), '--hkl-api', str(source),
+                '--compile-mc', str(source), *extra]
+
+        def probe(config, folder, libs):
+            jar = folder / 'hostperf.jar'
+            jar.write_bytes(b'probe')
+            return jar
+
+        def client(config, folder, record, jar, *unused):
+            # Simulate the next build replacing the public jar after SNAPSHOT_READY.
+            source.write_bytes(b'second')
+            frozen = Path(record['jar'])
+            self.assertEqual(b'first', frozen.read_bytes())
+            case = folder / record['case']
+            mods = case / 'mods'
+            mods.mkdir(parents=True)
+            for item in (jar, frozen):
+                (mods / item.name).write_bytes(item.read_bytes())
+            if stop:
+                (case / 'console.log').write_bytes(b'x' * 20000)
+                raise stop
+            return [dict(case=case.name, fps=100)]
+
+        with patch('sys.argv', args), patch.object(run, 'runtime', return_value=([],)), \
+                patch.object(run, 'prepare_probe', probe), patch.object(run, 'run_client', client), \
+                redirect_stdout(io.StringIO()):
+            run.main()
+        self.assertEqual(b'input', (world / 'level.dat').read_bytes())
+        self.assertEqual(b'second', source.read_bytes())
+        return results
+
+    def test_default_snapshot_retains_only_the_report(self):
+        results = self.simulate()
+        self.assertEqual({'manifest.json', 'summary.csv'}, {p.name for p in results.iterdir()})
+        self.assertFalse(list(workspace.WORK.iterdir()))
+        jar = self.root / 'candidate.jar'
+        with self.assertRaisesRegex(ValueError, 'no matching'):
+            workspace.check_snapshot(results, 'test', jar)
+        jar.write_bytes(b'first')
+        self.assertEqual(run.digest(jar), workspace.check_snapshot(results, 'test', jar))
+        with self.assertRaisesRegex(ValueError, '--keep-evidence'):
+            compare_frames.load(results, set(), None)
+
+    def test_opt_in_comparison_keeps_the_installed_snapshot(self):
+        results = self.simulate('--keep-evidence')
+        self.assertEqual(b'first', (results / '01-test/mods/candidate.jar').read_bytes())
+
+    def test_interrupt_retains_a_bounded_log_and_releases_the_slot(self):
+        with self.assertRaises(KeyboardInterrupt):
+            self.simulate(stop=KeyboardInterrupt())
+        with self.assertRaisesRegex(ValueError, 'No completed'):
+            workspace.check_snapshot(self.root / 'report', 'test', self.root / 'candidate.jar')
+        self.assertEqual(16384, (self.root / 'report/failure.log').stat().st_size)
+        self.assertFalse(list(workspace.WORK.iterdir()))
+        with workspace.client_slot():
+            pass
 
 
 def one_leg(number=1):

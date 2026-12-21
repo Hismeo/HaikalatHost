@@ -149,6 +149,11 @@ def travel_samples(folder, route, intervals, source, components=None):
                 last = cursor
         row = motion(first, last)
         row.update(ready_s=(ready - start) / 1e9, stream_s=(ready - arrival) / 1e9)
+        if 'first_ready_elapsed_ns' in leg:
+            first = int(leg['first_ready_elapsed_ns'])
+            if not arrival <= first <= ready:
+                raise ValueError(f'Invalid first ready observation in {folder}')
+            row.update(first_wait_s=(first - arrival) / 1e9, restarts=int(leg['hold_restarts']))
         if timing:
             row['timing'] = timing[number - 1]
         if samples is not None:
@@ -192,6 +197,8 @@ def matched_cycles(cycles, display, target):
 
 def load(folder, names, noise, details=False):
     manifest = json.loads((folder / 'manifest.json').read_text(encoding='utf8'))
+    if manifest.get('retention') == 'summary':
+        raise ValueError('This run kept summaries only. Offline comparison requires run.py --keep-evidence')
     # Old captures and instrumented clients must not be mixed with full-frame measurements.
     if (any(manifest.get(k) for k in ('verify_semantics', 'jfr', 'terrain_timing', 'geometry_inventory'))
             or any(k.startswith('capture_') and v for k, v in manifest.items())):
@@ -327,7 +334,7 @@ def compare(folder, pair, noise, details=False, check_revisits=False):
         print('Per leg: FPS and frame times during travel only.')
         if manifest['traverse']['legs'] > 1:
             print('ready_s includes travel and streaming, excluding the 3 s stability check. '
-                  'stream_s is the wait after arrival.')
+                  'stream_s includes any restarted holds. first_wait_s is the first full-view ready sample after arrival.')
         where = 'first frame at every step' if manifest['traverse'].get('step_samples') else 'one-second motion checks'
         print(f'Load at {where}. ready_pct = reported queue readiness. Compare visible counts only within the same renderer.')
         if manifest['traverse'].get('section_timing'):
@@ -371,6 +378,10 @@ def report(cycles, scene, pair, noise, eligible):
         # A client can already be ready at arrival. Zero durations cannot be log ratios.
         values = [median(c[name][scene]['stream_s'] for c in cycles) for name in pair]
         print(f'{"stream_s":12} {values[0]:10.4f} {values[1]:10.4f}')
+        if all('first_wait_s' in c[name][scene] for c in cycles for name in pair):
+            for metric in ('first_wait_s', 'restarts'):
+                values = [median(c[name][scene][metric] for c in cycles) for name in pair]
+                print(f'{metric:12} {values[0]:10.4f} {values[1]:10.4f}')
     if 'timing' in cycles[0][pair[0]][scene]:
         groups = [[c[name][scene]['timing'] for c in cycles] for name in pair]
         values = [median(row['last_set_ms'] for row in rows) for rows in groups]

@@ -12,12 +12,13 @@ out
 *.iws
 *.iml
 .idea
+.vscode/
 
 # gradle
 build
 .gradle
 
-# Local notes, reports and test instructions
+# Local notes, reports and agent instructions
 /docs/
 /REPORT.md
 /AGENTS.md
@@ -33,6 +34,11 @@ hs_err_pid*.log
 replay_pid*.log
 *.hprof
 *.jfr
+*.nsys-rep
+*.ncu-rep
+*.qdrep
+*.rdc
+javac.*.args
 
 # other
 eclipse

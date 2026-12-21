@@ -1,3 +1,7 @@
+import java.nio.file.Files
+import java.nio.file.LinkOption
+import java.nio.file.Path
+
 // Standalone providers. Neither the game nor HKLBenchmark is a dependency of the renderer.
 def renderer = project(':host-renderer')
 def hkl = gradle.includedBuilds.find { it.name == 'HKLBenchmark' }
@@ -44,7 +48,7 @@ tasks.register('hostBenchmark', JavaExec) {
     }
     classpath files(providersJar, renderer.configurations.runtimeClasspath, rootProject.hostCore.jar)
     mainClass = 'com.haikalat.benchmark.Main'
-    args '--preset', preset, '--out', output.absolutePath, '--forks', forks, '--warmup', warmup,
+    args '--preset', preset, '--forks', forks, '--warmup', warmup,
             '--iterations', iterations, '--time-ms', millis
     if (dataset != null) {
         inputs.file(file(dataset))
@@ -59,7 +63,31 @@ tasks.register('hostBenchmark', JavaExec) {
         }
         inputs.files(file(baseline), file(candidate))
         args '--jar-a', file(baseline).absolutePath, '--jar-b', file(candidate).absolutePath
+        // HKL snapshots both inputs. Give this invocation its own parent, so a
+        // concurrent run can never be mistaken for the one we just finished.
+        ignoreExitValue = true
+        doFirst { JavaExec job ->
+            def root = Files.createDirectories(output.toPath()).toRealPath()
+            job.args '--out', Files.createTempDirectory(root, 'jar-pair-').toString()
+        }
+        doLast { JavaExec job ->
+            def batch = Path.of(job.args.last())
+            if (batch.parent != output.toPath().toRealPath() || batch != batch.toRealPath() ||
+                    !batch.fileName.toString().startsWith('jar-pair-')) {
+                throw new GradleException("Unexpected benchmark output: $batch")
+            }
+            Files.newDirectoryStream(batch, 'ab-*').withCloseable { runs ->
+                for (Path run : runs) {
+                    def copies = run.resolve('artifacts')
+                    if (!Files.isDirectory(copies, LinkOption.NOFOLLOW_LINKS) || copies.toRealPath() != copies) continue
+                    for (String name : ['A.jar', 'B.jar']) Files.deleteIfExists(copies.resolve(name))
+                    Files.delete(copies)
+                }
+            }
+            job.executionResult.get().assertNormalExitValue()
+        }
     } else {
+        args '--out', output.absolutePath
         classpath files(rendererJar)
     }
     doFirst {
