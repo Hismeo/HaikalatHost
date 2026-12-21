@@ -12,12 +12,19 @@ import java.util.ArrayList;
 
 /** Adjacent, same-page reservations share a single transfer. Sorted and fixed streams never flush one another. */
 final class PageStream implements AutoCloseable {
-    record Allocation(TerrainPage page, BufferArena.Allocation range, int quads) {
-        int firstVertex() { return range.offset() * 4; }
-        int firstIndex() { return range.offset() * 6; }
+    record Allocation(TerrainPage page, BufferArena.Allocation range, int quads,
+                      BufferArena.Allocation order, int indexQuads) {
+        int firstVertex() { return range == null ? 0 : range.offset() * 4; }
+        int firstIndex() { return order == null ? 0 : order.offset() * 6; }
         void release() {
-            range.close();
-            page.liveQuads -= quads;
+            if (range != null) {
+                range.close();
+                page.liveQuads -= quads;
+            }
+            if (order != null) {
+                order.close();
+                page.liveIndexQuads -= indexQuads;
+            }
         }
     }
 
@@ -33,7 +40,7 @@ final class PageStream implements AutoCloseable {
     private int start;
     private IntBuffer indices;
     private TerrainPage current;
-    private int first;
+    private int first, firstIndex;
 
     PageStream(Counters counters,QuadIndices shared,boolean compact) { this(counters,shared,compact,null); }
 
@@ -49,15 +56,25 @@ final class PageStream implements AutoCloseable {
     /** Keep a replacement in the same draw group whenever the page has a second free range.
      * Its previous range is still in use by the GPU until the retirement fence completes. */
     Allocation reserve(int quads, Allocation previous) {
-        if (quads == 0) return null;
+        return reserve(quads,previous,null,false);
+    }
+
+    /** A split mesh keeps only its stable vertices. Each publication owns an independent
+     * permutation over both parts. Copy the stable vertices only when changing pages. */
+    Allocation reserve(int verticesToWrite, Allocation previous, Allocation stable, boolean interior) {
+        int total = verticesToWrite + (stable == null ? 0 : stable.quads);
+        if (total == 0) return null;
+        int indexQuads = shared != null || interior ? 0 : total;
         TerrainPage preferred = previous == null ? null : previous.page();
+        if (stable != null) preferred = stable.page;
         for (int i = preferred == null ? 0 : -1; ; i++) {
             if (i == pages.size()) {
                 int capacity = shared == null && i == 0 ? PAGE_QUADS / 2 : PAGE_QUADS;
-                pages.add(new TerrainPage(Math.max(capacity, quads), shared, compact));
+                pages.add(new TerrainPage(Math.max(capacity, total), shared, compact));
             }
             TerrainPage page = i < 0 ? preferred : pages.get(i);
             if (i >= 0 && page == preferred) continue;
+            int quads = stable != null && stable.page == page ? verticesToWrite : total;
             // A replacement needs a second live allocation until its predecessor's fence.
             // Leave <1% on fixed pages for these edits. Skip full pages without walking their holes.
             if (page.liveQuads != 0) {
@@ -65,12 +82,24 @@ final class PageStream implements AutoCloseable {
                 int reserve = page == preferred || shared == null ? 0 : capacity >>> 7;
                 if (quads > capacity - page.liveQuads - reserve) continue;
             }
-            var range = page.space.tryAllocate(quads);
-            if (range == null) continue;
+            if (indexQuads > page.space.capacity() - page.liveIndexQuads) continue;
+            var range = quads == 0 ? null : page.space.tryAllocate(quads);
+            if (quads != 0 && range == null) continue;
+            BufferArena.Allocation order = null;
             try {
-                int words = quads * wordsPerQuad;
-                if (current != page || first + (vertices.position()-start) / wordsPerQuad != range.offset()
-                        || vertices.remaining() < words || indices != null && indices.remaining() < quads * 6) {
+                if (indexQuads != 0) {
+                    order = page.indexSpace.tryAllocate(indexQuads);
+                    if (order == null) {
+                        if (range != null) range.close();
+                        continue;
+                    }
+                }
+                int words = verticesToWrite * wordsPerQuad;
+                if (current != page || vertices.remaining() < words
+                        || words != 0 && vertices.position() != start
+                            && first + (vertices.position()-start) / wordsPerQuad != range.offset()
+                        || order != null && (indices.remaining() < indexQuads * 6
+                            || indices.position() != 0 && firstIndex + indices.position() != order.offset() * 6)) {
                     flush();
                     var destination=transfer==null ? null : transfer.acquire(words);
                     if (destination==null) {
@@ -79,16 +108,19 @@ final class PageStream implements AutoCloseable {
                     }
                     vertices=destination;
                     start=vertices.position();
-                    if (indices != null) indices = ensure(indices, quads * 6);
+                    if (indices != null) indices = ensure(indices, indexQuads * 6);
                     current = page;
-                    first = range.offset();
                 }
+                if (words != 0 && vertices.position() == start) first = range.offset();
+                if (order != null && indices.position() == 0) firstIndex = order.offset() * 6;
                 if (preferred != null && preferred != page) counters.pageMigrations++;
-                var allocation = new Allocation(page, range, quads);
+                var allocation = new Allocation(page, range, quads, order, indexQuads);
                 page.liveQuads += quads;
+                page.liveIndexQuads += indexQuads;
                 return allocation;
             } catch (RuntimeException | Error error) {
-                range.close();
+                if (range != null) range.close();
+                if (order != null) order.close();
                 throw error;
             }
         }
@@ -107,13 +139,15 @@ final class PageStream implements AutoCloseable {
         try {
             long bytes=(long)(vertices.position()-start)*Integer.BYTES;
             long offset=(long)first*wordsPerQuad*Integer.BYTES;
-            if (vertices==scratch) {
-                if (transfer!=null) transfer.spill(vertices.flip(),current.vertices,offset);
-                else current.vertices.update(offset,vertices.flip());
-            } else transfer.submit(current.vertices,offset);
-            counters.vertexUploads+=bytes;
-            counters.vertexWrites++;
-            if (indices != null) updateOrder(current, first * 6);
+            if (bytes != 0) {
+                if (vertices==scratch) {
+                    if (transfer!=null) transfer.spill(vertices.flip(),current.vertices,offset);
+                    else current.vertices.update(offset,vertices.flip());
+                } else transfer.submit(current.vertices,offset);
+                counters.vertexUploads+=bytes;
+                counters.vertexWrites++;
+            }
+            if (indices != null && indices.position() != 0) updateOrder(current, firstIndex);
         } finally {
             discardPending();
         }
@@ -145,25 +179,26 @@ final class PageStream implements AutoCloseable {
 
     void collect() {
         for (int i = pages.size() - 1; i > 0; i--) {
-            if (pages.get(i).liveQuads == 0) pages.remove(i).close();
+            if (pages.get(i).liveQuads == 0 && pages.get(i).liveIndexQuads == 0) pages.remove(i).close();
         }
     }
 
-    record Occupancy(long reserved, long live, long faceStorage, long faceLive) {
-        static final Occupancy NONE = new Occupancy(0,0,0,0);
+    record Occupancy(long reserved, long live, long indexLive, long faceStorage, long faceLive) {
+        static final Occupancy NONE = new Occupancy(0,0,0,0,0);
     }
 
     Occupancy occupancy() {
-        long reserved = 0, live = 0, faceStorage = 0, faceLive = 0;
+        long reserved = 0, live = 0, indexLive = 0, faceStorage = 0, faceLive = 0;
         for (var page : pages) {
             reserved += page.space.capacity();
             live += page.liveQuads;
+            indexLive += page.liveIndexQuads;
             if (page.faceBytes() != 0) {
                 faceStorage += page.faceBytes();
                 faceLive += page.liveQuads * 12L;
             }
         }
-        return new Occupancy(reserved, live, faceStorage, faceLive);
+        return new Occupancy(reserved, live, indexLive, faceStorage, faceLive);
     }
 
     @Override public void close() {

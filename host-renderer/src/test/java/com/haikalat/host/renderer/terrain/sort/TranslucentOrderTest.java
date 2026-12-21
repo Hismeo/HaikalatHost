@@ -41,6 +41,23 @@ class TranslucentOrderTest {
         assertArrayEquals(original,data);
     }
 
+    @Test void failedIndexUploadRetriesAnIdenticalEyeAndKeepsTieOrder() {
+        int[] data=new int[56];
+        for (int v=4;v<8;v++) data[v*7]=Float.floatToIntBits(10);
+        var order=new TranslucentOrder(data);
+        assertTrue(order.update(0,0,0));
+        var candidate=new TranslucentOrder(order);
+        assertTrue(candidate.update(5,0,0));
+        candidate.invalidate();
+        assertTrue(candidate.moved(5,0,0));
+        assertTrue(candidate.update(5,0,0));
+        var indices=IntBuffer.allocate(12);
+        candidate.write(indices);
+        assertEquals(0,indices.get(0));
+        order.write(indices.clear());
+        assertEquals(4,indices.get(0));
+    }
+
     @Test void stablePermutationMatchesReferenceOnBothSidesOfRadixThreshold() {
         var random=new Random(38143);
         var sorter=new QuadPermutation();

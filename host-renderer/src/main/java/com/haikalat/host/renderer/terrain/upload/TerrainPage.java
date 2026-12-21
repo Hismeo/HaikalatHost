@@ -9,7 +9,7 @@ import static org.lwjgl.opengl.GL46C.*;
 
 /** Allocations are in whole quads. Optional compute output lives as long as the vertex page. */
 public final class TerrainPage implements AutoCloseable {
-    final BufferArena space;
+    final BufferArena space, indexSpace;
     final GlBuffer vertices;
     final GlBuffer indices;
     final int elementBuffer;
@@ -17,7 +17,7 @@ public final class TerrainPage implements AutoCloseable {
     private final int stride;
     private final int[] arrays = new int[Layer.COUNT*2];
     private FaceStorage faces;
-    int liveQuads;
+    int liveQuads, liveIndexQuads;
     private int groupHint;
 
     public int groupHint() { return groupHint; }
@@ -27,6 +27,7 @@ public final class TerrainPage implements AutoCloseable {
         this.compact = compact;
         stride = compact ? VertexFormat.COMPACT_BYTES : VertexFormat.BYTES;
         space = new BufferArena(quads);
+        indexSpace = shared == null ? new BufferArena(quads) : null;
         vertices = GlBuffer.staticVertexBuffer();
         indices = shared == null ? GlBuffer.staticIndexBuffer() : null;
         try {

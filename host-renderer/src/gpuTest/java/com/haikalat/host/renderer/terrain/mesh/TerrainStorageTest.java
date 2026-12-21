@@ -86,6 +86,7 @@ public final class TerrainStorageTest {
             verifySparse(arena,stats,output,origins);
             arena.retire(b);
             arena.retire(c);
+            verifyCandidate(arena,stats,output,origins);
             verifyBoundary(arena,stats,output,origins);
         } finally {
             glDisable(GL_RASTERIZER_DISCARD);
@@ -136,9 +137,34 @@ public final class TerrainStorageTest {
                 new SectionMesh.Partition(stable,new int[]{0,1}));
     }
 
+    private static void verifyCandidate(TerrainArena arena,Counters stats,int output,int origins) {
+        int layer = Layer.TRANSLUCENT.ordinal();
+        var current = arena.upload(split(mesh(1),SectionMesh.EMPTY),null,-20,0,0);
+        arena.flush();
+        var old = current.primary(layer);
+        long vertices = stats.vertexUploads;
+        var aborted = arena.upload(split(null,SectionMesh.EMPTY),current,50,0,0);
+        arena.flush();
+        verifySorted(output,origins,old,new int[]{1,1},new int[]{1,0});
+        verifySorted(output,origins,aborted.primary(layer),new int[]{1,1},new int[]{0,1});
+        if (vertices!=stats.vertexUploads || arena.sort(current,-20,0,0))
+            throw new AssertionError("Abandoned candidate mutated the published order or copied vertices");
+        arena.retire(aborted);
+        arena.collect();
+        glFinish();
+        arena.collect();
+        verifySorted(output,origins,old,new int[]{1,1},new int[]{1,0});
+        arena.retire(current);
+        arena.collect();
+        glFinish();
+        arena.collect();
+    }
+
     private static void verifyBoundary(TerrainArena arena,Counters stats,int output,int origins) {
         var initial=arena.upload(split(mesh(1),mesh(9)),null,-20,0,0);
         arena.flush();
+        if (arena.storage().vertexLive()!=mesh(1).bytes()+mesh(9).bytes())
+            throw new AssertionError("Merged water reserved duplicate interior vertices on the same page");
         long before=stats.vertexUploads;
         var stable=initial.secondary(0);
         var edge=mesh(13);

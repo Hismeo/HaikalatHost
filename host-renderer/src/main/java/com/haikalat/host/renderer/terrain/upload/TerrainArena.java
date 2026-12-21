@@ -11,6 +11,8 @@ import com.haikalat.host.renderer.terrain.upload.PageStream.Allocation;
 import com.kaleblangley.haikalat.backend.sync.GpuFence;
 import com.kaleblangley.haikalat.gpu.resource.ResourceRetirementQueue;
 import java.util.ArrayList;
+import java.util.function.Supplier;
+import static com.haikalat.host.renderer.terrain.lifecycle.TerrainFailures.*;
 
 /** Terrain vertex ranges are local to a page. Only transparent surfaces require CPU index updates. */
 public final class TerrainArena implements SectionUploader, AutoCloseable {
@@ -41,8 +43,8 @@ public final class TerrainArena implements SectionUploader, AutoCloseable {
                 for (int i = 0; i < Layer.COUNT; i++) if (mesh.compact(i) && mesh.drawCounts()[i] != 0) tails |= 1<<i;
             }
             this.positionTails = tails;
-            this.bounds = mesh.bounds();
-            if (bounds!=null && order!=null && interior!=null && interior.order!=null) {
+            this.bounds = mesh.bounds()==null && interior!=null ? interior.bounds : mesh.bounds();
+            if (mesh.bounds()!=null && order!=null && interior!=null && interior.order!=null && interior.bounds!=null) {
                 var other=interior.bounds;
                 bounds.minX=Math.min(bounds.minX,other.minX);
                 bounds.minY=Math.min(bounds.minY,other.minY);
@@ -82,13 +84,50 @@ public final class TerrainArena implements SectionUploader, AutoCloseable {
 
         public int first(int layer) { return layer == SORTED ? firstIndex : 0; }
 
-        private void release() {
-            if (--references>0) return;
-            if (references<0) throw new IllegalStateException("Double retirement of terrain allocation");
-            if (interior!=null) interior.release();
-            if (packed != null) packed.release();
-            if (fixed != null) fixed.release();
-            if (sorted != null) sorted.release();
+        public boolean needsSort(float x,float y,float z) {
+            return order!=null && order.moved(x,y,z);
+        }
+
+        private Throwable release(Throwable failure) {
+            if (--references>0) return failure;
+            if (references<0) return append(failure,new IllegalStateException("Double retirement of terrain allocation"));
+            if (interior!=null) failure=interior.release(failure);
+            failure=releaseRange(failure,packed);
+            failure=releaseRange(failure,fixed);
+            return releaseRange(failure,sorted);
+        }
+    }
+
+    private static Throwable releaseRange(Throwable failure,Allocation range) {
+        if (range!=null) {
+            try {
+                range.release();
+            } catch (RuntimeException | Error error) {
+                return append(failure,error);
+            }
+        }
+        return failure;
+    }
+
+    /** An upload can fail after switching pages or issuing a GPU copy, before
+     * a Slice exists. Its disjoint reservations need the very same fence. */
+    private static final class Retirements implements AutoCloseable {
+        final ArrayList<Slice> slices = new ArrayList<>();
+        ArrayList<Allocation> partial;
+
+        void abandon(Allocation range) {
+            if (range==null) return;
+            if (partial==null) partial=new ArrayList<>(3);
+            partial.add(range);
+        }
+
+        int size() { return slices.size()+(partial==null ? 0 : partial.size()); }
+
+        @Override public void close() {
+            Throwable failure=null;
+            for (Slice s : slices) failure=s.release(failure);
+            if (partial!=null) for (Allocation a : partial) failure=releaseRange(failure,a);
+            rethrow(failure);
         }
     }
 
@@ -96,19 +135,26 @@ public final class TerrainArena implements SectionUploader, AutoCloseable {
     private final PageStream fixed, packed, sorted;
     private final TerrainTransfer transfer;
     private final Counters counters;
+    private final Supplier<GpuFence> insert;
     private final ResourceRetirementQueue<AutoCloseable> retired = new ResourceRetirementQueue<>(
             this::fence, () -> {}, () -> {});
-    private ArrayList<Slice> pendingFree = new ArrayList<>();
+    private Retirements pendingFree = new Retirements();
+    private boolean closed;
     private int largest;
     private long generation;
 
     public TerrainArena(Counters counters, boolean compact) { this(counters,compact,false); }
 
     public TerrainArena(Counters counters,boolean compact,boolean stageVertices) {
+        this(counters,compact,stageVertices,GpuFence::insert);
+    }
+
+    TerrainArena(Counters counters,boolean compact,boolean stageVertices,Supplier<GpuFence> insert) {
         this.counters=counters;
+        this.insert=insert;
         // The prevalent fixed format gets the ring. The exceptional format and
         // translucent order updates remain independent and cannot split its runs.
-        transfer=stageVertices ? new TerrainTransfer(counters) : null;
+        transfer=stageVertices ? new TerrainTransfer(counters,insert) : null;
         fixed=new PageStream(counters,shared,false,compact ? null : transfer);
         packed=compact ? new PageStream(counters,shared,true,transfer) : null;
         sorted=new PageStream(counters,null,false,null);
@@ -121,7 +167,7 @@ public final class TerrainArena implements SectionUploader, AutoCloseable {
         long reserved = (a.reserved()+b.reserved()) * 4 * VertexFormat.BYTES + p.reserved() * 4 * VertexFormat.COMPACT_BYTES;
         long live = (a.live()+b.live()) * 4 * VertexFormat.BYTES + p.live() * 4 * VertexFormat.COMPACT_BYTES;
         return new TerrainStorage(reserved, live, b.reserved() * 24 + shared.bytes() + a.faceStorage() + p.faceStorage(),
-                b.live() * 24 + shared.bytes() + a.faceLive() + p.faceLive(), counters.vertexUploads, counters.indexUploads,
+                b.indexLive() * 24 + shared.bytes() + a.faceLive() + p.faceLive(), counters.vertexUploads, counters.indexUploads,
                 counters.vertexWrites, counters.indexWrites, counters.fenceIssued, counters.fenceComplete,
                 retired.size(), counters.indexedDraws, counters.drawGroups, counters.submitted,
                 counters.callbacks, counters.handoffs);
@@ -134,7 +180,7 @@ public final class TerrainArena implements SectionUploader, AutoCloseable {
         if (split!=null) {
             if (split.interior()!=null) {
                 if (split.interior().bytes()!=0)
-                    interior=allocate(split.interior(),null,null,dx,dy,dz);
+                    interior=allocate(split.interior(),null,null,true,dx,dy,dz);
             } else if (previous!=null && previous.interior!=null) {
                 interior=previous.interior;
                 interior.references++;
@@ -142,14 +188,15 @@ public final class TerrainArena implements SectionUploader, AutoCloseable {
         }
         if (mesh.bytes()==0 && interior==null) return null;
         try {
-            return allocate(mesh,previous,interior,dx,dy,dz);
+            return allocate(mesh,previous,interior,false,dx,dy,dz);
         } catch (RuntimeException | Error failure) {
-            if (interior!=null) interior.release();
+            if (interior!=null) pendingFree.slices.add(interior);
             throw failure;
         }
     }
 
-    private Slice allocate(SectionMesh mesh, Slice previous, Slice interior, float dx, float dy, float dz) {
+    private Slice allocate(SectionMesh mesh, Slice previous, Slice interior, boolean positionsOnly,
+                           float dx, float dy, float dz) {
         int[] water = mesh.layers()[SORTED];
         int transparent = mesh.quads(SORTED);
         int ordinary = 0, compact = 0, packedDraws = 0;
@@ -161,18 +208,16 @@ public final class TerrainArena implements SectionUploader, AutoCloseable {
             } else ordinary += mesh.quads(i);
         }
         if (compact != 0 && packed == null) throw new IllegalStateException("Packed terrain stream is disabled");
-        Allocation stable = transparent==0 || interior==null ? null : interior.sorted;
-        int sortedCount = transparent + (stable==null ? 0 : stable.quads());
-        if (transparent==0 && interior!=null && interior.order!=null) sort(interior,dx,dy,dz);
+        Allocation stable = interior==null ? null : interior.sorted;
         Allocation a = fixed.reserve(ordinary, previous == null ? null : previous.fixed);
         Allocation b = null, p = null;
         try {
-            b = sorted.reserve(sortedCount, stable!=null ? stable : previous==null ? null : previous.sorted);
+            b = sorted.reserve(transparent,previous==null ? null : previous.sorted,stable,positionsOnly);
             if (compact != 0) p = packed.reserve(compact, previous == null ? null : previous.packed);
             TranslucentOrder order = null;
+            int base = b == null ? 0 : b.firstVertex();
             if (stable!=null) {
-                // Reserve all indices but normally write only the border vertices. If page
-                // pressure separates them, keep the draw local with a GPU-side copy.
+                // Both ranges must be addressable from one VAO, including an empty border.
                 int first = stable.firstVertex();
                 if (stable.page()!=b.page()) {
                     int stride=VertexFormat.BYTES;
@@ -180,33 +225,40 @@ public final class TerrainArena implements SectionUploader, AutoCloseable {
                     TerrainTransfer.copy(stable.page().vertices,(long)stable.firstVertex()*stride,
                             b.page().vertices,(long)first*stride,4L*stable.quads()*stride);
                 }
-                order=new TranslucentOrder(interior.order,first,water,b.firstVertex(),mesh.partition().waterBefore());
+                if (transparent==0) {
+                    base=first;
+                    order=new TranslucentOrder(interior.order);
+                } else {
+                    base=0;
+                    order=new TranslucentOrder(interior.order,first,water,b.firstVertex(),mesh.partition().waterBefore());
+                }
             } else if (transparent!=0) order=new TranslucentOrder(water);
-            if (order != null) order.update(dx, dy, dz);
             var slice = new Slice(mesh, a, p, b, order, ++generation, interior);
+            if (b != null) {
+                if (transparent != 0) sorted.append(water);
+                if (!positionsOnly) {
+                    slice.count[SORTED] = b.indexQuads()*6;
+                    slice.base[SORTED] = base;
+                    order.update(dx,dy,dz);
+                    sorted.order(order);
+                }
+            }
             int shortVertex = p == null ? 0 : p.firstVertex();
             int vertex = a == null ? 0 : a.firstVertex();
             for (int i = 0; i < Layer.COUNT; i++) {
                 int[] data = mesh.layers()[i];
-                if (data.length == 0) continue;
+                if (i == SORTED || data.length == 0) continue;
                 int quads = mesh.quads(i);
                 slice.count[i] = quads * 6;
-                if (i == SORTED) {
-                    slice.count[i] = sortedCount*6;
-                    slice.base[i] = stable==null ? b.firstVertex() : 0;
-                    sorted.append(data);
-                    sorted.order(order);
+                largest = Math.max(largest, quads);
+                if (mesh.compact(i)) {
+                    slice.base[i] = shortVertex;
+                    packed.append(data);
+                    shortVertex += mesh.reservedQuads(i) * 4;
                 } else {
-                    largest = Math.max(largest, quads);
-                    if (mesh.compact(i)) {
-                        slice.base[i] = shortVertex;
-                        packed.append(data);
-                        shortVertex += mesh.reservedQuads(i) * 4;
-                    } else {
-                        slice.base[i] = vertex;
-                        fixed.append(data, quads * 4 * SectionMesh.WORDS);
-                        vertex += quads * 4;
-                    }
+                    slice.base[i] = vertex;
+                    fixed.append(data, quads * 4 * SectionMesh.WORDS);
+                    vertex += quads * 4;
                 }
             }
             counters.packedQuads += packedDraws;
@@ -214,9 +266,9 @@ public final class TerrainArena implements SectionUploader, AutoCloseable {
             counters.terrainQuads += (long)ordinary + packedDraws + transparent;
             return slice;
         } catch (RuntimeException | Error error) {
-            if (a != null) a.release();
-            if (b != null) b.release();
-            if (p != null) p.release();
+            pendingFree.abandon(a);
+            pendingFree.abandon(b);
+            pendingFree.abandon(p);
             throw error;
         }
     }
@@ -236,33 +288,37 @@ public final class TerrainArena implements SectionUploader, AutoCloseable {
             counters.indexUploads += shared.bytes();
             counters.indexWrites++;
         }
-        try {
-            fixed.flush();
-            if (packed!=null) packed.flush();
-        } finally {
-            if (transfer!=null) transfer.endBatch();
-        }
+        fixed.flush();
+        if (packed!=null) packed.flush();
+        // The failure path calls discardPending(), which fences any earlier copies.
+        if (transfer!=null) transfer.endBatch();
         sorted.flush();
     }
 
     public boolean sort(Slice slice, float x, float y, float z) {
         slice=slice.primary(SORTED);
         if (slice == null || slice.order == null || !slice.order.moved(x,y,z) || !slice.order.update(x, y, z)) return false;
-        sorted.resort(slice.sorted, slice.order, slice.count[SORTED]);
+        try {
+            sorted.resort(slice.sorted, slice.order, slice.count[SORTED]);
+        } catch (RuntimeException | Error failure) {
+            slice.order.invalidate();
+            throw failure;
+        }
         return true;
     }
 
     @Override public void retire(Slice mesh) {
         if (mesh == null || mesh.retired) return;
+        pendingFree.slices.add(mesh);
         mesh.retired = true;
-        pendingFree.add(mesh);
     }
 
     public void collect() {
-        if (!pendingFree.isEmpty()) {
+        if (pendingFree.size()!=0) {
             var batch = pendingFree;
-            pendingFree = new ArrayList<>();
-            retired.retire(() -> batch.forEach(Slice::release), true);
+            pendingFree = new Retirements();
+            // The queue already owns the batch if completion capture throws.
+            retired.retire(batch,true);
         }
         retired.collect(false);
         fixed.collect();
@@ -273,7 +329,7 @@ public final class TerrainArena implements SectionUploader, AutoCloseable {
     public int pending() { return retired.size() + pendingFree.size(); }
 
     private ResourceRetirementQueue.Completion fence() {
-        GpuFence f = GpuFence.insert();
+        GpuFence f = insert.get();
         counters.fenceIssued++;
         return new ResourceRetirementQueue.Completion() {
             public boolean isComplete() { return f.isSignaled(); }
@@ -288,15 +344,18 @@ public final class TerrainArena implements SectionUploader, AutoCloseable {
     }
 
     @Override public void close() {
-        collect();
-        retired.collect(true);
-        if (retired.size() != 0 || retired.unknownSize() != 0 || counters.fenceIssued != counters.fenceComplete) {
-            throw new IllegalStateException("Incomplete GPU retirement");
-        }
-        if (transfer!=null) transfer.close();
-        fixed.close();
-        if (packed != null) packed.close();
-        sorted.close();
-        shared.close();
+        if (closed) return;
+        Throwable failure=attempt(null,this::collect);
+        failure=attempt(failure,()->retired.collect(true));
+        if (pending()!=0 || counters.fenceIssued!=counters.fenceComplete)
+            failure=append(failure,new IllegalStateException("Incomplete GPU retirement"));
+        // Keep outstanding completion handles alive for a retry in this context.
+        if (pending()>retired.unknownSize()) rethrow(failure);
+        closed=true;
+        if (transfer!=null) failure=attempt(failure,transfer::close);
+        failure=attempt(failure,fixed::close);
+        if (packed!=null) failure=attempt(failure,packed::close);
+        failure=attempt(failure,sorted::close);
+        rethrow(attempt(failure,shared::close));
     }
 }

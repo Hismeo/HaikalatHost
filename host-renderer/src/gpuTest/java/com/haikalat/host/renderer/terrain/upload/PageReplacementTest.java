@@ -1,10 +1,146 @@
 package com.haikalat.host.renderer.terrain.upload;
 
 import com.haikalat.host.renderer.diagnostics.Counters;
+import com.haikalat.host.renderer.api.asset.Layer;
 import com.haikalat.host.renderer.resource.mesh.QuadIndices;
+import com.haikalat.host.renderer.terrain.mesh.SectionMesh;
+import com.kaleblangley.haikalat.backend.sync.GpuFence;
 import static org.lwjgl.opengl.GL46C.*;
 
 public final class PageReplacementTest {
+    private static final int WATER = Layer.TRANSLUCENT.ordinal();
+    private static final int QUAD = SectionMesh.WORDS*4;
+
+    private static void checkFailedTransfer() {
+        var stats = new Counters();
+        var injected = new IllegalStateException("First capture failed");
+        int[] attempts = {0};
+        try (var target = com.kaleblangley.haikalat.backend.buffer.GlBuffer.staticVertexBuffer();
+             var transfer = new TerrainTransfer(stats,()->{
+                 if (attempts[0]++ == 0) throw injected;
+                 return GpuFence.insert();
+             })) {
+            target.allocateDynamicStorage(16);
+            transfer.acquire(1).put(41);
+            transfer.submit(target,0);
+            try {
+                transfer.finish();
+                throw new AssertionError("Expected capture failure");
+            } catch (IllegalStateException error) {
+                if (error!=injected) throw error;
+            }
+            try {
+                transfer.acquire(1);
+                throw new AssertionError("Reused a slot without a fence");
+            } catch (IllegalStateException expected) {
+                // No token was recorded. A second finish must cover the earlier copy.
+            }
+            transfer.finish();
+            transfer.acquire(1).put(42);
+            transfer.submit(target,4);
+            int[] result = new int[2];
+            glGetNamedBufferSubData(target.id(),0,result);
+            if (result[0]!=41 || result[1]!=42) throw new AssertionError("Overwrote in-flight data");
+        }
+        if (attempts[0]!=3 || stats.transferIssued!=2 || stats.transferComplete!=2)
+            throw new AssertionError("Lost upload completion after failed capture");
+    }
+
+    private static SectionMesh water(int... positions) {
+        int[][] layers = SectionMesh.EMPTY.layers().clone();
+        layers[WATER]=new int[positions.length*QUAD];
+        for (int i=0; i<positions.length; i++) for (int v=0; v<4; v++)
+            layers[WATER][i*QUAD+v*SectionMesh.WORDS]=Float.floatToRawIntBits(positions[i]);
+        return new SectionMesh(layers,SectionMesh.OPEN,SectionMesh.NO_ENTITIES,SectionMesh.NO_ENTITIES,
+                layers[WATER].length*4);
+    }
+
+    private static SectionMesh split(SectionMesh interior,SectionMesh edge) {
+        return new SectionMesh(edge.layers(),edge.connectivity(),edge.local(),edge.global(),
+                edge.bytes()+(interior==null ? 0 : interior.bytes()),0,null,edge.drawCounts(),
+                new SectionMesh.Partition(interior,new int[]{1}));
+    }
+
+    private static void verifyWater(TerrainArena.Slice slice,int... expected) {
+        var draw=slice.primary(WATER);
+        var page=draw.page(WATER);
+        int[] indices=new int[draw.count[WATER]], word=new int[1];
+        glGetNamedBufferSubData(page.indices.id(),4L*draw.first(WATER),indices);
+        if (indices.length!=expected.length*6) throw new AssertionError("Wrong number of indices");
+        for (int i=0;i<expected.length;i++) {
+            long vertex=draw.base[WATER]+indices[6*i];
+            glGetNamedBufferSubData(page.vertices.id(),vertex*SectionMesh.WORDS*4,word);
+            if (Float.intBitsToFloat(word[0])!=expected[i]) throw new AssertionError("Wrong vertex at "+i);
+        }
+    }
+
+    private static void checkWaterMigration() {
+        var stats=new Counters();
+        var injected=new IllegalStateException("First retirement failed");
+        int[] attempts={0};
+        try (var arena=new TerrainArena(stats,false,false,()->{
+            if (attempts[0]++==0) throw injected;
+            return GpuFence.insert();
+        })) {
+            var original=arena.upload(split(water(1,4),SectionMesh.EMPTY),null,-10,0,0);
+            var page=original.page(WATER);
+            // Exhaust indices only, before flushing the original vertices. A migration
+            // must flush the source first, and position the copied range after the edge.
+            try (var filler=page.indexSpace.tryAllocate(page.indexSpace.capacity()-2)) {
+                if (filler==null) throw new AssertionError("Unexpected index reservation");
+                var edge=arena.upload(split(null,water(2)),original,-10,0,0);
+                var empty=arena.upload(split(null,SectionMesh.EMPTY),original,10,0,0);
+                arena.flush();
+                if (edge.page(WATER)==page || empty.page(WATER)==page || arena.storage().vertexLive()!=7L*QUAD*4
+                        || stats.vertexUploads!=3L*QUAD*4 || arena.storage().indexLive()!=7L*24)
+                    throw new AssertionError("Wrong water copy or occupancy");
+                verifyWater(original,4,1);
+                verifyWater(edge,4,2,1);
+                verifyWater(empty,1,4);
+
+                // Fail the CPU append after another cross-page GPU copy has been issued.
+                var bad=water(3);
+                int[] counts=new int[Layer.COUNT];
+                counts[Layer.SOLID.ordinal()]=2;
+                bad.layers()[Layer.SOLID.ordinal()]=new int[QUAD];
+                bad=new SectionMesh(bad.layers(),bad.connectivity(),bad.local(),bad.global(),bad.bytes()+QUAD*8,
+                        0,null,counts);
+                try {
+                    arena.upload(split(null,bad),original,0,0,0);
+                    throw new AssertionError("Expected short vertex array");
+                } catch (IndexOutOfBoundsException expected) {
+                    arena.discardPending();
+                }
+                long held=12L*QUAD*4;
+                if (arena.storage().vertexLive()!=held) throw new AssertionError("Reused a submitted range");
+                try {
+                    arena.collect();
+                    throw new AssertionError("Expected retirement failure");
+                } catch (IllegalStateException error) {
+                    if (error!=injected) throw error;
+                }
+                if (arena.pending()!=1 || arena.storage().vertexLive()!=held)
+                    throw new AssertionError("Failed capture lost ownership");
+                arena.collect();
+                glFinish();
+                arena.collect();
+                if (arena.pending()!=0 || arena.storage().vertexLive()!=7L*QUAD*4)
+                    throw new AssertionError("Retirement retry missed a range");
+                verifyWater(original,4,1);
+                verifyWater(edge,4,2,1);
+                verifyWater(empty,1,4);
+                arena.retire(edge);
+                arena.retire(original);
+                arena.retire(empty);
+            }
+            arena.collect();
+            glFinish();
+            arena.collect();
+            if (arena.storage().vertexLive()!=0 || page.liveIndexQuads!=0 || stats.fenceComplete!=2
+                    || stats.fenceIssued!=2 || glGetError()!=GL_NO_ERROR) throw new AssertionError("Water retirement");
+        }
+    }
+
     private static void checkCopies() {
         var counters=new Counters();
         try (var target=com.kaleblangley.haikalat.backend.buffer.GlBuffer.staticVertexBuffer();
@@ -70,6 +206,9 @@ public final class PageReplacementTest {
 
     /** Simulate a full first page without allocating or uploading a giant CPU mesh. */
     public static void run() {
+        checkFailedTransfer();
+        checkWaterMigration();
+        System.out.println("PASS water page migration, aborted upload ranges and failed fence capture recovery");
         checkCopies();
         checkTransferBatches();
         var stats = new Counters();

@@ -6,6 +6,8 @@ import com.kaleblangley.haikalat.backend.sync.GpuFence;
 import com.kaleblangley.haikalat.gpu.memory.FrameRingLayout;
 import com.kaleblangley.haikalat.gpu.sync.SlotCompletionTracker;
 import java.nio.IntBuffer;
+import java.util.function.Supplier;
+import static com.haikalat.host.renderer.terrain.lifecycle.TerrainFailures.*;
 import static org.lwjgl.opengl.GL46C.glCopyNamedBufferSubData;
 
 /** A small coherent upload ring, separate from the much larger GPU-resident
@@ -24,8 +26,12 @@ final class TerrainTransfer implements AutoCloseable {
     private boolean busy,failed,closed;
 
     TerrainTransfer(Counters counters) {
+        this(counters,GpuFence::insert);
+    }
+
+    TerrainTransfer(Counters counters,Supplier<GpuFence> insert) {
         this.counters=counters;
-        fences=new SlotCompletionTracker<>(2,GpuFence::insert,
+        fences=new SlotCompletionTracker<>(2,insert,
                 (f,t)->t==0 ? f.isSignaled() : f.waitFor(t),this::completed);
         try {
             staging.allocatePersistentCoherentWrite(layout.storageBytes());
@@ -65,9 +71,10 @@ final class TerrainTransfer implements AutoCloseable {
         IntBuffer source=windows[slot];
         long bytes=(long)(source.position()-cursor)*Integer.BYTES;
         long from=layout.slotOffsetBytes(slot)+(long)cursor*Integer.BYTES;
+        // A throwing submission may already have reached the driver.
+        cursor=source.position();
         // Core copyTo only copies a prefix. Both ends here are sub-allocations.
         copy(staging,from,destination,offset,bytes);
-        cursor=source.position();
         counters.transferCopies++;
         counters.transferBytes+=bytes;
         counters.transferPeak=Math.max(counters.transferPeak,(long)cursor*Integer.BYTES);
@@ -86,7 +93,7 @@ final class TerrainTransfer implements AutoCloseable {
     }
 
     static void copy(GlBuffer source,long from,GlBuffer destination,long offset,long bytes) {
-        if (bytes<=0 || offset<0 || offset>destination.sizeBytes()-bytes)
+        if (bytes<=0 || from<0 || from>source.sizeBytes()-bytes || offset<0 || offset>destination.sizeBytes()-bytes)
             throw new IllegalArgumentException("Invalid terrain transfer range");
         glCopyNamedBufferSubData(source.id(),destination.id(),from,offset,bytes);
     }
@@ -101,33 +108,37 @@ final class TerrainTransfer implements AutoCloseable {
     void finish() {
         busy=false;
         if (slot<0) return;
-        int used=slot;
+        if (cursor!=0) {
+            // Core cannot record an unsuccessful insertion. Keep ownership until
+            // a later finish in this context actually captures the submitted work.
+            failed=true;
+            fences.capture(slot);
+            counters.transferIssued++;
+            next=slot^1;
+            failed=false;
+            cursor=0;
+        }
         slot=-1;
-        if (cursor==0) return;
-        cursor=0;
-        // A failed insertion makes both slots unavailable until the resource is torn down.
-        failed=true;
-        fences.capture(used);
-        counters.transferIssued++;
-        next=used^1;
-        failed=false;
     }
 
     @Override public void close() {
         if (closed) return;
         closed=true;
-        try {
-            finish();
-            for (int i=0;i<2;i++) {
+        Throwable failure=attempt(null,this::finish);
+        for (int i=0;i<2;i++) {
+            try {
                 if (!fences.awaitReusable(i,2_000_000_000L))
                     throw new IllegalStateException("Timed out draining terrain upload slot "+i);
+            } catch (RuntimeException | Error error) {
+                failure=append(failure,error);
             }
-            staging.unmap();
-        } finally {
-            fences.discard(0);
-            fences.discard(1);
-            if (overflow!=null) overflow.close();
-            staging.close();
         }
+        if (failure==null) failure=attempt(null,()->{
+            if (!staging.unmap()) throw new IllegalStateException("Invalid terrain upload mapping");
+        });
+        failure=attempt(failure,()->fences.discard(0));
+        failure=attempt(failure,()->fences.discard(1));
+        if (overflow!=null) failure=attempt(failure,overflow::close);
+        rethrow(attempt(failure,staging::close));
     }
 }

@@ -27,6 +27,13 @@ public final class TranslucentOrder {
         for (int i = 0; i < count; i++) center(words,i,i);
     }
 
+    /** A borderless replacement can share immutable centers, never the live permutation. */
+    public TranslucentOrder(TranslucentOrder interior) {
+        centers = interior.centers;
+        vertex = interior.vertex;
+        order = new int[interior.order.length];
+    }
+
     /** One transparent draw sorts both ranges together. Preserve the original
      * logical order for equal distances, independent of physical page addresses. */
     public TranslucentOrder(TranslucentOrder interior, int first, int[] edge, int edgeFirst, int[] before) {
@@ -67,20 +74,26 @@ public final class TranslucentOrder {
     private static int cell(float value) { return (int)Math.floor(value)>>4; }
 
     public boolean update(float x, float y, float z) {
-        eyeX=x;
-        eyeY=y;
-        eyeZ=z;
         Scratch scratch = SCRATCH.get();
         if (scratch.distances.length < order.length) scratch.distances = new float[order.length];
         for (int i = 0; i < order.length; i++) {
             float dx = centers[3*i]-x, dy = centers[3*i+1]-y, dz = centers[3*i+2]-z;
             scratch.distances[i] = dx*dx + dy*dy + dz*dz;
         }
-        if (valid && QuadPermutation.stillOrdered(scratch.distances,order)) return false;
-        scratch.sorter.sort(scratch.distances, order);
-        valid = true;
-        return true;
+        boolean changed = !valid || !QuadPermutation.stillOrdered(scratch.distances,order);
+        if (changed) {
+            valid = false;
+            scratch.sorter.sort(scratch.distances, order);
+            valid = true;
+        }
+        eyeX=x;
+        eyeY=y;
+        eyeZ=z;
+        return changed;
     }
+
+    /** A failed index write must be retried even for a stationary camera. */
+    public void invalidate() { valid = false; }
 
     public void write(IntBuffer dest) {
         if (!valid) throw new IllegalStateException("Order has not been computed");
