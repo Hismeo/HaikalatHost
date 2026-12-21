@@ -50,6 +50,27 @@ class DebugGuardTest {
         assertFalse(DebugGuard.rewrite(node));
     }
 
+    @Test void eachMonitorRequiresItsOwnStageAndTheLiveEnabledFlag() {
+        for (boolean particles : List.of(true,false)) {
+            var node = monitor();
+            if (!particles) node.name = "net/neoforged/neoforge/client/BlockEntityRenderBoundsDebugRenderer";
+            var code = node.methods.getFirst().instructions;
+            var flag = (FieldInsnNode)code.getFirst();
+            flag.owner = node.name;
+            var stage = (FieldInsnNode)code.get(4);
+            stage.name = particles ? "AFTER_BLOCK_ENTITIES" : "AFTER_PARTICLES";
+            assertFalse(DebugGuard.rewrite(node));
+            stage.name = particles ? "AFTER_PARTICLES" : "AFTER_BLOCK_ENTITIES";
+            flag.name = "other";
+            assertFalse(DebugGuard.rewrite(node));
+            flag.name = "enabled";
+            assertTrue(DebugGuard.rewrite(node));
+            assertSame(flag,code.getFirst());
+            assertEquals(IFEQ,code.get(1).getOpcode());
+            assertSame(code.get(6),((JumpInsnNode)code.get(1)).label);
+        }
+    }
+
     @Test void changedEntryOrWrongBranchOrAnotherSubscriberIsNotPatched() {
         var changed = monitor();
         changed.methods.getFirst().instructions.insert(new MethodInsnNode(INVOKESTATIC,"test","sideEffect","()V",false));
