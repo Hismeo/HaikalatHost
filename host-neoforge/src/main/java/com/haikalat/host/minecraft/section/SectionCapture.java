@@ -20,6 +20,7 @@ import it.unimi.dsi.fastutil.longs.Long2ObjectOpenHashMap;
 public final class SectionCapture implements BorderInput {
     private static final Direction[] DIRECTIONS = Direction.values();
     private final CaptureColumns columns;
+    private final ExtraGeometry.Capture geometry;
     private final ExtraGeometry.AirDispatch airEvents;
     private final ModelDataManager modelData;
     private final boolean sectionData;
@@ -40,6 +41,7 @@ public final class SectionCapture implements BorderInput {
         this.level=level;
         this.airEvents=airEvents;
         columns = new CaptureColumns(level.getChunkSource());
+        geometry = new ExtraGeometry.Capture(level);
         modelData = level.getModelDataManager();
         sectionData = modelData.getClass() == ModelDataManager.class;
         bottom = level.getMinSection();
@@ -103,7 +105,7 @@ public final class SectionCapture implements BorderInput {
     }
 
     @Override public View capture(int x, int y, int z) {
-        var extra = ExtraGeometry.capture(level,SectionPos.of(x,y,z));
+        var extra = geometry.capture(SectionPos.of(x,y,z));
         var origin = columns.get(x,z);
         LevelChunk center = origin.chunk;
         if (center == null || (extra == null && center.isSectionEmpty(y))) return null;
@@ -159,10 +161,14 @@ public final class SectionCapture implements BorderInput {
                 section == null ? null : section.getBiomes(),snapshots.copy(block),sky,flat,column.auxiliary(),models);
     }
 
-    @Override public void invalidateColumn(int x,int z) { columns.invalidate(x,z); }
+    @Override public void invalidateColumn(int x,int z) {
+        columns.invalidate(x,z);
+        geometry.clear();
+    }
 
     @Override public void endCapture() {
         capturing = false;
         columns.finish();
+        geometry.clear();
     }
 }

@@ -26,6 +26,7 @@ import net.neoforged.neoforge.client.textures.FluidSpriteCache;
 
 import java.util.Arrays;
 import java.util.IdentityHashMap;
+import java.util.RandomAccess;
 
 /** A lazily decoded neighborhood. All per-cell caches are reused by the worker. */
 final class SectionData implements BorderInput.View {
@@ -270,8 +271,12 @@ final class SectionData implements BorderInput.View {
                 var quads = model.getQuads(state,dir,random,data,type);
                 if (quads.isEmpty()) continue;
                 if (dir != null && !cache.occlusion.visible(world,state,pos,dir,i+NORMALS[face].step)) continue;
-                for (int q=0; q<quads.size(); q++) {
-                    var quad = quads.get(q);
+                // Composite models can return a view that scans child lists for both
+                // size() and get(). Avoid allocating iterators for tiny or indexed lists.
+                int count = quads.size();
+                var cursor = count > 8 && !(quads instanceof RandomAccess) ? quads.iterator() : null;
+                for (int q=0; q<count; q++) {
+                    var quad = cursor == null ? quads.get(q) : cursor.next();
                     int tint = quad.isTinted() ? Assets.rgba(colors.getColor(state,world,pos,quad.getTintIndex()) | 0xff000000) : -1;
                     var normal = quad.getDirection();
                     output.quad(layer,Assets.face(normal),quad.getVertices(),tint,world.getShade(normal,quad.isShade()),
