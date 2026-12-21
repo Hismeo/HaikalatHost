@@ -9,7 +9,9 @@ import com.haikalat.host.renderer.api.input.Cell.Face;
 import com.haikalat.host.renderer.api.input.SectionInput.ModelSink;
 import com.haikalat.host.renderer.api.input.SectionInput.VertexSink;
 import com.haikalat.host.renderer.terrain.Inputs;
+import java.util.Arrays;
 import java.util.HashSet;
+import java.util.Random;
 import java.util.Set;
 import org.junit.jupiter.api.Test;
 import static org.junit.jupiter.api.Assertions.*;
@@ -213,6 +215,122 @@ class BorderMeshTest {
                 previous = next;
             }
         }
+    }
+
+    @Test void oneChangedLayerDoesNotCopyItsUnchangedSiblingOrMutateEarlierRepairs() {
+        class Mixed extends Inputs.Empty implements BorderInput.View {
+            int faces, calls;
+            final int[] raw = new int[32];
+            public int missingColumns() { return EAST|NORTH; }
+            public int flags(int i) { return i==EDGE || i==CENTER || i==TOP ? Cell.MODEL : Cell.AIR; }
+            public void quads(int i,int mask,ModelSink out) {
+                calls++;
+                out.quad(Layer.CUTOUT_MIPPED,Face.UP,raw,-1,1,false,0,0,0);
+                int n = i==EDGE ? faces : 1;
+                for (int j=0;j<n;j++) out.quad(Layer.TRIPWIRE,Face.UP,raw,-1,1,false,0,0,0);
+            }
+        }
+        var b = new SectionBuilder();
+        var v = new Mixed();
+        var previous = new BorderMesh(EAST|NORTH);
+        b.build(v,0,0,0,()->false,null,0,previous);
+        int leaves = Layer.CUTOUT_MIPPED.ordinal(), wire = Layer.TRIPWIRE.ordinal();
+        for (int n:new int[]{1,20_000,0,3,3}) {
+            var next = new BorderMesh(EAST|NORTH);
+            int[] old = previous.layers[wire].clone();
+            v.faces = n;
+            v.calls = 0;
+            var patch = b.build(v,0,0,0,()->false,previous,EAST,next);
+            assertEquals(1,v.calls);
+            assertSame(previous.layers[leaves],next.layers[leaves]);
+            assertSame(next.layers[leaves],patch.layers()[leaves]);
+            assertArrayEquals(old,previous.layers[wire]);
+            assertEquals(old.length==(n+2)*BorderMesh.QUAD,patch.unchanged());
+            assertArrayEquals(b.build(v,0,0,0,()->false).layers()[wire],patch.layers()[wire]);
+            previous = next;
+        }
+    }
+
+    @Test void randomSparseRepairsMatchFullWordsIncludingAnchorsAndExtensions() {
+        int south = BorderInput.column(0,1);
+        int[] arrivals = {EAST,CORNER,NORTH,south};
+        var layers = new Layer[]{Layer.CUTOUT_MIPPED,Layer.CUTOUT,Layer.TRIPWIRE,Layer.TRANSLUCENT};
+        class Strip extends Inputs.Empty implements BorderInput.View {
+            final int seed, missing;
+            final int[] raw = new int[32];
+            final Set<Integer> visits = new HashSet<>();
+            int dependency, extras;
+            Strip(int seed,int missing) { this.seed=seed; this.missing=missing; }
+            public int missingColumns() { return missing; }
+            public int flags(int cell) { return Cell.y(cell)==3 ? Cell.MODEL : Cell.AIR; }
+            public int takeDependencies() { int mask=dependency; dependency=0; return mask; }
+            public void quads(int cell,int faces,ModelSink out) {
+                assertTrue(visits.add(cell));
+                int id = seed ^ cell*0x45d9f3b;
+                // One tint lookup starts depending on north only after east arrives.
+                dependency = (id&7)==0 ? ((missing&EAST)!=0 ? EAST : NORTH) : 0;
+                int mask = missing & (BorderInput.footprint(Cell.x(cell),Cell.z(cell),1)|dependency);
+                for (var layer:layers) {
+                    int key = Integer.rotateRight(id,layer.ordinal()*3) + mask*7;
+                    for (int j=0;j<(key&3);j++) {
+                        for (int k=3;k<32;k+=8) raw[k] = key+j;
+                        out.quad(layer,Face.UP,raw,-1,1,false,0,0,0);
+                    }
+                }
+            }
+            public void extras(VertexSink out) {
+                extras++;
+                if ((seed&missing)!=0) for (var layer:layers)
+                    for (int i=0;i<4;i++) out.vertex(layer,1,2,3,seed,0,0,0);
+            }
+        }
+        var random = new Random(0x56dec);
+        var builder = new SectionBuilder(false,true,new MeshExchange(2));
+        var reference = new SectionBuilder();
+        for (int trial=0;trial<24;trial++) {
+            int seed = random.nextInt(), missing = EAST|CORNER|NORTH|south;
+            for (int i=arrivals.length-1;i>0;i--) {
+                int j=random.nextInt(i+1), t=arrivals[i]; arrivals[i]=arrivals[j]; arrivals[j]=t;
+            }
+            var previous = new BorderMesh(missing);
+            var first = builder.build(new Strip(seed,missing),0,0,0,()->false,null,0,previous);
+            var stable = first.partition().interior().layers()[BorderMesh.WATER];
+            for (int arriving:arrivals) {
+                missing &= ~arriving;
+                var expected = new HashSet<Integer>();
+                for (int at=0;at<previous.size;at+=BorderMesh.STRIDE)
+                    if ((previous.spans[at+1]&arriving)!=0) expected.add(previous.spans[at]);
+                var view = new Strip(seed,missing);
+                var next = missing==0 ? null : new BorderMesh(missing);
+                var patch = builder.build(view,0,0,0,()->false,previous,arriving,next);
+                assertEquals(expected,view.visits);
+                assertEquals(1,view.extras);
+                var full = reference.build(new Strip(seed,missing),0,0,0,()->false);
+                assertEquals(full.bytes(),patch.bytes()+first.partition().interior().bytes());
+                for (var layer:layers) {
+                    int i=layer.ordinal();
+                    int[] actual=patch.layers()[i];
+                    if (i==BorderMesh.WATER) actual=interleave(stable,actual,patch.partition().waterBefore());
+                    assertArrayEquals(full.layers()[i],actual);
+                }
+                previous = next;
+            }
+        }
+    }
+
+    private static int[] interleave(int[] stable,int[] edge,int[] anchors) {
+        int[] all = Arrays.copyOf(edge,edge.length+stable.length);
+        int p=0, q=0;
+        for (int anchor:anchors) {
+            int end=anchor*BorderMesh.QUAD;
+            System.arraycopy(stable,p,all,p+q,end-p);
+            p=end;
+            System.arraycopy(edge,q,all,p+q,BorderMesh.QUAD);
+            q+=BorderMesh.QUAD;
+        }
+        System.arraycopy(stable,p,all,p+q,stable.length-p);
+        System.arraycopy(edge,q,all,stable.length+q,edge.length-q);
+        return all;
     }
 
     @Test void transparentTiesKeepTheOrderAcrossDisjointPhysicalRanges() {

@@ -25,22 +25,18 @@ public final class BorderMesh {
         this.missing = missing;
     }
 
-    // Compare only cells actually rebuilt. Equal per-cell lengths also preserve the
-    // position of every transparent quad relative to the unchanged interior.
-    boolean matches(int at, int[][] words, int[] start, int[] end) {
-        for (int i=0; i<layers.length; i++) {
-            int p = at + 2 + 2*i;
-            if (!Arrays.equals(layers[i],spans[p],spans[p+1],words[i],start[i],end[i])) return false;
-        }
-        return true;
+    // A repair keeps every cell (including resolved and empty ones) in traversal order.
+    // Only dependency masks and offsets in layers with different output need updating.
+    void inherit(BorderMesh previous) {
+        spans = previous.spans.clone();
+        size = previous.size;
+        connectivity = previous.connectivity;
+        local = previous.local;
+        global = previous.global;
     }
 
     void record(int cell, int dependencies, int[] start, int[] end) {
-        if ((missing & dependencies) != 0) append(cell,dependencies,start,end,0);
-    }
-
-    // Resolved cells remain in the border allocation until the next full rebuild.
-    void append(int cell, int dependencies, int[] start, int[] end, int waterBefore) {
+        if ((missing & dependencies) == 0) return;
         if (size == spans.length) spans = Arrays.copyOf(spans,size * 2);
         spans[size++] = cell;
         spans[size++] = dependencies & missing;
@@ -48,7 +44,41 @@ public final class BorderMesh {
             spans[size++] = start[i];
             spans[size++] = end[i];
         }
-        spans[size++] = waterBefore;
+        spans[size++] = 0;
+    }
+
+    /** Each edit row holds the changed layer bits followed by the cumulative end
+     * of each replacement in scratch. Copy whole runs between those replacements. */
+    int[] merge(int layer,int[] edits,int[] scratch,int length,BorderMesh next,int firstEdit,int lastEdit) {
+        int[] original = layers[layer];
+        // When a large suffix survives intact, initialize the allocation with one
+        // aligned bulk copy. At most a quarter of its words will be overwritten.
+        int skip=original.length-length;
+        int tail=original.length-spans[lastEdit+3+2*layer];
+        boolean seeded=skip>=0 && tail>=length-(length>>>2);
+        int[] merged = length==0 ? SectionMesh.NO_VERTICES
+                : seeded ? Arrays.copyOfRange(original,skip,original.length) : new int[length];
+        int old=0, fresh=0, out=0;
+        // Only a retained border needs offsets for cells between edits.
+        for (int at=firstEdit; at<size; at=next!=null ? at+STRIDE
+                : at==lastEdit ? size : edits[at+1+Layer.COUNT+layer]) {
+            int p=at+2+2*layer;
+            int first=spans[p], end=spans[p+1];
+            if (next!=null) next.spans[p]=first+(out-old);
+            if ((edits[at] & (1<<layer))!=0) {
+                int stable=first-old;
+                if (stable>0) System.arraycopy(original,old,merged,out,stable);
+                out+=stable;
+                int count=edits[at+1+layer]-fresh;
+                if (count>0) System.arraycopy(scratch,fresh,merged,out,count);
+                out+=count;
+                fresh+=count;
+                old=end;
+            }
+            if (next!=null) next.spans[p+1]=end+(out-old);
+        }
+        if (!seeded && old<original.length) System.arraycopy(original,old,merged,out,original.length-old);
+        return merged;
     }
 
     /** Partition once, before compact encoding. Compact position tails are relative to
@@ -85,14 +115,12 @@ public final class BorderMesh {
         }
     }
 
-    int[] seal(int[][] words, int[] used, long connectivity, long[] local, long[] global) {
+    int[] seal(long connectivity, long[] local, long[] global) {
         this.connectivity = connectivity;
         this.local = local;
         this.global = global;
         int[] scratch = spans;
         spans = size == 0 ? SectionMesh.NO_VERTICES : Arrays.copyOf(scratch,size);
-        for (int i = 0; i < Layer.COUNT; i++)
-            if (layers[i]==null) layers[i] = used[i] == 0 ? SectionMesh.NO_VERTICES : Arrays.copyOf(words[i],used[i]);
         return scratch;
     }
 }

@@ -29,6 +29,25 @@ public final class BuildPreset implements BenchmarkPreset.WithInput {
         return new Build(new DataInputStream(input),variant);
     }
 
+    private static BitSet[] samples(DataInputStream data,int count) throws IOException {
+        var selected = new BitSet[Math.min(count,128)];
+        // skip() would bypass the digest of the input consumed by this fork.
+        byte[] unused = new byte[512];
+        int consumed = 0;
+        for (int i=0; i<selected.length; i++) {
+            int at = (int)((2L*i+1)*count/(2*selected.length));
+            while (consumed < at) {
+                data.readFully(unused);
+                consumed++;
+            }
+            selected[i] = Hks.read(data);
+            consumed = at+1;
+        }
+        for (; consumed<count; consumed++) data.readFully(unused);
+        if (data.read()!=-1) throw new IOException("Trailing data");
+        return selected;
+    }
+
     private static final class Build implements Workload {
         private final SectionBuilder builder;
         private final boolean compact;
@@ -47,20 +66,12 @@ public final class BuildPreset implements BenchmarkPreset.WithInput {
             pending = window ? new SectionMesh[32] : null;
             builder = new SectionBuilder(compact,false,exchange);
             int count = Hks.count(data);
-            sample = new Volume[Math.min(count,128)];
+            var masks = samples(data,count);
+            sample = new Volume[masks.length];
             int[] queue = new int[4096];
             long hash = 1, bytes = 0;
-            int consumed = 0;
-            // HKLBenchmark hashes the stream actually consumed by each fork. skip() bypasses that digest.
-            byte[] unused = new byte[512];
             for (int i=0; i<sample.length; i++) {
-                int at = (int)((2L*i+1)*count/(2*sample.length));
-                while (consumed < at) {
-                    data.readFully(unused);
-                    consumed++;
-                }
-                BitSet mask = Hks.read(data);
-                consumed = at+1;
+                BitSet mask = masks[i];
                 var volume = sample[i] = border ? BorderVolume.create(mask) : new Volume(mask,cube);
                 if (cube && !border) verifyCube(mask,volume);
                 int size = volume.referenceBytes();
@@ -68,8 +79,7 @@ public final class BuildPreset implements BenchmarkPreset.WithInput {
                 long visibility = mask.cardinality()<256 ? SectionMesh.OPEN : Hks.reference(mask,queue);
                 hash = checksum(hash,size,visibility);
             }
-            for (; consumed<count; consumed++) data.readFully(unused);
-            if (data.read()!=-1 || bytes==0) throw new IOException("Trailing data or empty sample");
+            if (bytes==0) throw new IOException("Empty sample");
             expected = hash;
             System.out.println("HKS1 sections="+count+" sample="+sample.length+" bytes="+(compact ? bytes/7*5 : bytes)
                     +" checksum="+hash);
@@ -120,6 +130,80 @@ public final class BuildPreset implements BenchmarkPreset.WithInput {
 
         @Override public void validate(long result) {
             if (result!=expected) throw new AssertionError("Face count or visibility mismatch");
+        }
+    }
+
+    /** Time only the replacement of an existing border. Keep the original build,
+     * complete rebuild and vertex comparison outside the timed loop. */
+    public static final class Repairs implements BenchmarkPreset.WithInput {
+        @Override public String id() { return "host-repair"; }
+        @Override public List<String> variants() { return List.of("default","changed","solid"); }
+
+        @Override public Workload open(String variant, InputStream input) throws IOException {
+            if (!variants().contains(variant)) throw new IllegalArgumentException(variant);
+            var data = new DataInputStream(input);
+            var masks = samples(data,Hks.count(data));
+            var layer = variant.equals("solid") ? Layer.SOLID : Layer.CUTOUT_MIPPED;
+            var sample = new Repair[masks.length];
+            var builder = new SectionBuilder();
+            long expected = 1;
+            int changed = 0;
+            for (int i=0;i<sample.length;i++) {
+                var view = sample[i] = new Repair(masks[i],layer);
+                var first = builder.build(view,0,0,0,()->false,null,0,view.saved);
+                view.missing = 0;
+                if (variant.equals("changed")) view.hideOneFace(masks[i]);
+                var patch = view.repair(builder);
+                if (!patch.unchanged()) changed++;
+                var full = builder.build(view,0,0,0,()->false);
+                var interior = first.partition().interior();
+                var reference = layer==Layer.SOLID ? first : interior.bytes()==0 ? full : SectionMesh.EMPTY;
+                if (!Arrays.deepEquals(reference.layers(),patch.layers()) || patch.unchanged()!=(view.hidden<0)
+                        || patch.bytes()+interior.bytes()!=full.bytes() || patch.connectivity()!=full.connectivity())
+                    throw new AssertionError("Border mismatch at sample "+i);
+                expected = checksum(expected,patch);
+            }
+            System.out.println("HKS1 repairs="+sample.length+" layer="+layer+" changed="+changed+" checksum="+expected);
+            long reference = expected;
+            return new Workload() {
+                @Override public long execute() {
+                    long hash = 1;
+                    for (var view:sample) hash = checksum(hash,view.repair(builder));
+                    return hash;
+                }
+                @Override public void validate(long result) {
+                    if (result!=reference) throw new AssertionError("Repair count or geometry mismatch");
+                }
+            };
+        }
+
+        private static long checksum(long hash,SectionMesh patch) {
+            return Build.checksum(hash,patch.bytes(),patch.connectivity())*31+(patch.unchanged()?1:0);
+        }
+    }
+
+    private static final class Repair extends Volume implements BorderInput.View {
+        final BorderMesh saved = new BorderMesh(BorderInput.column(1,0));
+        final Layer layer;
+        int missing = saved.missing, hidden = -1;
+        Repair(BitSet mask,Layer layer) { super(mask,true); this.layer=layer; }
+        @Override public int missingColumns() { return missing; }
+        void hideOneFace(BitSet mask) {
+            for (int i=15;i<4096;i+=16) if (mask.get(i)) {
+                hidden = Cell.index(15,i>>8,(i>>4)&15);
+                return;
+            }
+        }
+        @Override public void quads(int cell,int mask,SectionInput.ModelSink sink) {
+            if (cell==hidden) mask &= ~Face.EAST.bit;
+            for (int bits=mask; bits!=0; bits&=bits-1) {
+                int side=Integer.numberOfTrailingZeros(bits);
+                var face = Volume.FACES[side];
+                sink.cube(layer,face,Volume.CUBE[side],-1,.8f,true,face,Volume.CORNERS[side]);
+            }
+        }
+        SectionMesh repair(SectionBuilder builder) {
+            return builder.build(this,0,0,0,()->false,saved,saved.missing,null);
         }
     }
 

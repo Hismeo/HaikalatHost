@@ -14,6 +14,7 @@ import static java.lang.Float.intBitsToFloat;
 
 /** Worker-local scratch. No worker ever touches the section table or any GPU resource. */
 public final class SectionBuilder implements SectionInput.ModelSink, SectionInput.VertexSink {
+    private static final int MAX_RETAINED_WORDS = 524288;
     private final SectionRows rows = new SectionRows();
     // A small border must not displace the full-size buffers borrowed from MeshExchange.
     private final int[][] body = new int[Layer.COUNT][1024], repair = new int[Layer.COUNT][1024];
@@ -22,6 +23,8 @@ public final class SectionBuilder implements SectionInput.ModelSink, SectionInpu
     private int[] ranges = new int[BorderMesh.STRIDE * 16];
     private final int[] used = new int[Layer.COUNT];
     private final int[] before = new int[Layer.COUNT];
+    private final int[] delta = new int[Layer.COUNT];
+    private final int[] firstEdit = new int[Layer.COUNT], lastEdit = new int[Layer.COUNT];
     private final it.unimi.dsi.fastutil.ints.IntArrayList waterBefore = new it.unimi.dsi.fastutil.ints.IntArrayList();
     private final int[] preferred = new int[Layer.COUNT];
     private final SectionFlood flood = new SectionFlood();
@@ -58,7 +61,7 @@ public final class SectionBuilder implements SectionInput.ModelSink, SectionInpu
         global.clear();
         waterBefore.clear();
         words = previous == null ? body : repair;
-        if (next != null) next.spans = ranges;
+        if (next != null && previous == null) next.spans = ranges;
         data = snapshot;
         try {
             long connectivity;
@@ -81,7 +84,7 @@ public final class SectionBuilder implements SectionInput.ModelSink, SectionInpu
                 SectionMesh interior = null;
                 if (previous == null) {
                     next.separate(words,used);
-                    interior = finish(connectivity,locals,globals,null,null);
+                    interior = finish(connectivity,locals,globals,null);
                     // Each sealed layer has exact length. An extension's first appended
                     // vertex grows its local view without mutating the retained border.
                     words = edge;
@@ -91,15 +94,8 @@ public final class SectionBuilder implements SectionInput.ModelSink, SectionInpu
                     }
                     for (int at=0; at<next.size; at+=BorderMesh.STRIDE)
                         waterThrough(next.spans[at+3+2*BorderMesh.WATER],next.spans[at+BorderMesh.STRIDE-1]);
-                }
-                if (next != null) {
-                    if (previous != null && unchanged) {
-                        // Only dependencies changed. The raw vertex arrays are immutable,
-                        // even if this snapshot later appends extra geometry.
-                        System.arraycopy(previous.layers,0,next.layers,0,next.layers.length);
-                    }
-                    ranges = next.seal(words,used,connectivity,locals,globals);
-                }
+                    ranges = next.seal(connectivity,locals,globals);
+                } else if (next != null) System.arraycopy(edge,0,next.layers,0,edge.length);
                 // Extra vertices are not part of the saved border. Always call the extension,
                 // and replace the allocation if either version had any extra geometry.
                 System.arraycopy(used,0,before,0,used.length);
@@ -109,10 +105,13 @@ public final class SectionBuilder implements SectionInput.ModelSink, SectionInpu
                 partition = new SectionMesh.Partition(interior,waterBefore.isEmpty()
                         ? SectionMesh.NO_VERTICES : waterBefore.toIntArray(),previous != null && unchanged && !extra);
             } else data.extras(this);
-            BorderMesh sealed = partition != null && partition.unchanged() ? previous : next;
-            return finish(connectivity,locals,globals,partition,sealed);
+            return finish(connectivity,locals,globals,partition);
         } finally {
             if (words == edge) Arrays.fill(edge,null);
+            if (previous != null) {
+                for (int i=0;i<repair.length;i++)
+                    if (repair[i].length>MAX_RETAINED_WORDS) repair[i]=new int[1024];
+            }
             if (next != null && next.spans == ranges) next.spans = null;
             data = null;
             snapshot.afterBuild();
@@ -123,8 +122,7 @@ public final class SectionBuilder implements SectionInput.ModelSink, SectionInpu
         for (int i=waterBefore.size();i<words/BorderMesh.QUAD;i++) waterBefore.add(anchor);
     }
 
-    private SectionMesh finish(long connectivity, long[] locals, long[] globals, SectionMesh.Partition partition,
-                               BorderMesh sealed) {
+    private SectionMesh finish(long connectivity, long[] locals, long[] globals, SectionMesh.Partition partition) {
         int[][] layers = new int[Layer.COUNT][];
         int size = 0, mask = 0;
         int[] drawCounts = null;
@@ -145,10 +143,10 @@ public final class SectionBuilder implements SectionInput.ModelSink, SectionInpu
                     drawCounts[i] = vertices / 4;
                 }
             }
-            if (packed == null && sealed != null && sealed.layers[i].length == used[i]) {
+            if (packed == null && words == edge && edge[i].length == used[i]) {
                 // Exact arrays are read-only. No draw-count override means the exchange
                 // cannot recycle an array that a later repair still needs.
-                layers[i] = sealed.layers[i];
+                layers[i] = edge[i];
             } else if (packed == null && words == body && exchange != null && exchange.transferable(i,used[i],words[i].length)) {
                 if (drawCounts == null) drawCounts = new int[Layer.COUNT];
                 drawCounts[i] = used[i] / (4 * SectionMesh.WORDS);
@@ -162,8 +160,8 @@ public final class SectionBuilder implements SectionInput.ModelSink, SectionInpu
             }
             size += (packed == null ? used[i] : packed.length) * Integer.BYTES;
             // A single very large mod mesh must not disable exchanges on all later jobs.
-            if (words != edge && (words[i].length > 524288 ||
-                    words == body && exchange!=null && exchange.shouldTrim(i,used[i],words[i].length)))
+            if (words == body && (words[i].length > MAX_RETAINED_WORDS ||
+                    exchange!=null && exchange.shouldTrim(i,used[i],words[i].length)))
                 words[i] = new int[1024];
         }
         if (partition!=null && partition.interior()!=null) size+=partition.interior().bytes();
@@ -205,23 +203,25 @@ public final class SectionBuilder implements SectionInput.ModelSink, SectionInpu
 
     private boolean patch(BorderMesh previous, int changes, BorderMesh next, BooleanSupplier cancelled) {
         ((BorderInput.View)data).beginPatch();
-        unchanged = !previous.hasExtras;
+        if (next!=null) next.inherit(previous);
+        // Reuse the full build's span scratch as a per-cell edit list. Only
+        // changed layers retain emitted words. Matching cells rewind immediately.
+        if (ranges.length<previous.size) {
+            // Preserve the full builder's power-of-two cell capacity (at most 4096).
+            int cells = Integer.highestOneBit(previous.size/BorderMesh.STRIDE-1)<<1;
+            ranges = new int[cells*BorderMesh.STRIDE];
+        }
+        Arrays.fill(before,0);
+        Arrays.fill(delta,0);
+        int changed = 0;
         int[] spans = previous.spans;
         for (int at = 0; at < previous.size; at += BorderMesh.STRIDE) {
             if (cancelled.getAsBoolean()) return false;
             cell = spans[at];
             int dependencies = spans[at+1];
             int anchor = spans[at+BorderMesh.STRIDE-1];
-            boolean rebuild = (dependencies & changes) != 0;
-            for (int i=0; i<used.length; i++) {
-                int p = at+2+2*i;
-                // Ordered layers keep stable runs between the sparse cell ranges.
-                int start = at == 0 ? 0 : spans[p+1-BorderMesh.STRIDE];
-                if (start != spans[p]) copy(previous,i,start,spans[p]);
-                before[i] = used[i];
-                if (!rebuild) copy(previous,i,spans[p],spans[p+1]);
-            }
-            if (rebuild) {
+            int mask = 0;
+            if ((dependencies & changes) != 0) {
                 x=Cell.x(cell);
                 y=Cell.y(cell);
                 z=Cell.z(cell);
@@ -229,30 +229,38 @@ public final class SectionBuilder implements SectionInput.ModelSink, SectionInpu
                 int faces = (flags & Cell.SOLID) == 0 ? 63 : SectionRows.candidates(data,cell);
                 if (faces != 0 || (flags & Cell.DIRECTIONAL) == 0 || (flags & (Cell.FLUID|Cell.BLOCK_ENTITY)) != 0)
                     emit(flags,faces);
-                if (unchanged) unchanged = previous.matches(at,words,before,used);
+                for (int i=0; i<used.length; i++) {
+                    int p=at+2+2*i;
+                    int first=spans[p], end=spans[p+1];
+                    if (first==end && before[i]==used[i]) continue;
+                    if (Arrays.equals(previous.layers[i],first,end,repair[i],before[i],used[i])) {
+                        used[i]=before[i];
+                    } else {
+                        mask |= 1<<i;
+                        // Link edits per layer in the unused half of each scratch row.
+                        if ((changed & (1<<i))==0) firstEdit[i]=at;
+                        else ranges[lastEdit[i]+1+Layer.COUNT+i]=at;
+                        lastEdit[i]=at;
+                        delta[i] += (used[i]-before[i])-(end-first);
+                        ranges[at+1+i]=before[i]=used[i];
+                    }
+                }
                 if (next != null)
                     dependencies = BorderInput.footprint(x,z,1) | ((BorderInput.View)data).takeDependencies();
             }
-            waterThrough(used[BorderMesh.WATER],anchor);
-            if (next != null) next.append(cell,dependencies,before,used,anchor);
+            ranges[at]=mask;
+            changed |= mask;
+            waterThrough(spans[at+3+2*BorderMesh.WATER]+delta[BorderMesh.WATER],anchor);
+            if (next!=null) next.spans[at+1]=dependencies & next.missing;
         }
-        if (previous.size != 0) {
-            int last = previous.size - BorderMesh.STRIDE;
-            for (int i=0; i<used.length; i++) copy(previous,i,spans[last+3+2*i],previous.layers[i].length);
+        unchanged = changed==0 && !previous.hasExtras;
+        words = edge;
+        for (int i=0; i<used.length; i++) {
+            used[i] = previous.layers[i].length+delta[i];
+            edge[i] = (changed & (1<<i))==0 ? previous.layers[i]
+                    : previous.merge(i,ranges,repair[i],used[i],next,firstEdit[i],lastEdit[i]);
         }
         return true;
-    }
-
-    private void copy(BorderMesh previous, int layer, int first, int end) {
-        int length = end - first;
-        if (length == 0) return;
-        int start = used[layer];
-        if (words[layer].length < start+length) {
-            int capacity = Math.max(start+length,Math.max(previous.layers[layer].length,words[layer].length*2));
-            words[layer] = Arrays.copyOf(words[layer],capacity);
-        }
-        System.arraycopy(previous.layers[layer],first,words[layer],start,length);
-        used[layer] += length;
     }
 
     @Override public void cube(Layer layer,Face normal,int[] raw,int tint,float shade,boolean smooth,
