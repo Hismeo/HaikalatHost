@@ -49,6 +49,7 @@ public final class IndirectGraphTest {
                 0,0,false,false);
         int vao=glCreateVertexArrays(), indices=glCreateBuffers(), previous=glCreateBuffers();
         int fbo=glCreateFramebuffers(), color=glCreateTextures(GL_TEXTURE_2D);
+        int query=glGenQueries();
         try (var graph = new WorldGraph(frames,counters,options);
              var compute=ShaderProgram.fromComputeSource(COMPUTE);
              var paint=ShaderProgram.fromSources(VERTEX,FRAGMENT);
@@ -97,7 +98,10 @@ public final class IndirectGraphTest {
                                             IndexedDraw.IndexType.UINT32,table,0L,1,20);
                         }
                     });
+                    glBeginQuery(GL_TIME_ELAPSED,query);
                     graph.submit();
+                    requireFrameQuery(query,"indirect");
+                    glEndQuery(GL_TIME_ELAPSED);
                 } finally {
                     graph.end();
                     frames.end();
@@ -110,7 +114,10 @@ public final class IndirectGraphTest {
             }
             if (counters.worldPlans!=2 || counters.indirectPasses!=8 || counters.indirectUpdates!=4
                     || counters.submitted!=8) throw new AssertionError("Unexpected graph plan or submission count");
+            checkFrameQuery(graph,frames,view,query);
         } finally {
+            if (glGetQueryi(GL_TIME_ELAPSED,GL_CURRENT_QUERY)==query) glEndQuery(GL_TIME_ELAPSED);
+            glDeleteQueries(query);
             glBindBufferBase(GL_SHADER_STORAGE_BUFFER,1,0);
             glBindBuffer(GL_DRAW_INDIRECT_BUFFER,0);
             frames.close();
@@ -121,6 +128,62 @@ public final class IndirectGraphTest {
             glDeleteBuffers(previous);
         }
         System.out.println("PASS graph-owned compute to MDI transition, sealed pages, cached draws and target rebinding");
+    }
+
+    /** The client may own GL_TIME_ELAPSED from before the world clear through the final blit. */
+    private static void checkFrameQuery(WorldGraph graph, FrameCoordinator frames, FrameInput view, int query) {
+        var slots=Slot.values();
+        var surfaces=new Target[slots.length];
+        var targets=new Targets() {
+            @Override public Target find(Slot slot) { return surfaces[slot.ordinal()]; }
+            @Override public boolean separateTransparency() { return true; }
+            @Override public boolean outlines() { return true; }
+        };
+        try {
+            for (var slot:slots) {
+                int fbo=glCreateFramebuffers(), color=glCreateTextures(GL_TEXTURE_2D), depth=glCreateTextures(GL_TEXTURE_2D);
+                surfaces[slot.ordinal()]=new Target(fbo,color,depth,1,1,1);
+                glTextureStorage2D(color,1,GL_RGBA8,1,1);
+                glTextureStorage2D(depth,1,GL_DEPTH_COMPONENT24,1,1);
+                glNamedFramebufferTexture(fbo,GL_COLOR_ATTACHMENT0,color,0);
+                glNamedFramebufferTexture(fbo,GL_DEPTH_ATTACHMENT,depth,0);
+            }
+            // Exercise both a new plan and its cached playback.
+            for (int i=0;i<2;i++) {
+                glBeginQuery(GL_TIME_ELAPSED,query);
+                requireFrameQuery(query,"begin");
+                if (!frames.begin(targets)) throw new AssertionError("Missing composite target");
+                graph.begin(view,targets,i);
+                try {
+                    for (var slot:slots) graph.clear(slot,0,0,0,0);
+                    graph.submit();
+                    requireFrameQuery(query,"world");
+                    graph.composite(true);
+                    requireFrameQuery(query,"outline");
+                    graph.composite(false);
+                    requireFrameQuery(query,"transparency");
+                } finally {
+                    graph.end();
+                    frames.end();
+                }
+                glEndQuery(GL_TIME_ELAPSED);
+                requireFrameQuery(0,"end");
+            }
+        } finally {
+            for (var t:surfaces) if (t!=null) {
+                glDeleteFramebuffers(t.framebuffer());
+                glDeleteTextures(t.color());
+                glDeleteTextures(t.depth());
+            }
+        }
+        System.out.println("PASS client frame query across world, outline and transparency graphs");
+    }
+
+    private static void requireFrameQuery(int expected,String stage) {
+        int active=glGetQueryi(GL_TIME_ELAPSED,GL_CURRENT_QUERY);
+        int error=glGetError();
+        if (active!=expected || error!=GL_NO_ERROR)
+            throw new AssertionError(stage+" expected frame query "+expected+", active="+active+", GL error="+error);
     }
 
     private static void rejectReentry(Runnable action) {

@@ -36,7 +36,7 @@ public final class CompositePlan implements AutoCloseable {
         var dest=targets.require(inputs[0]);
         int width=dest.width(), height=dest.height();
         output=PresentationTarget.borrowed(dest.framebuffer(),null,null,width,height,dest.generation());
-        graph=new RenderGraph(width,height);
+        graph=RenderGraph.withoutGpuTiming(width,height);
         graph.importPresentationTarget("output",output);
         var pass=graph.addPass(outline?"edge":"sort_layers").createColor("composed",GL_RGBA8).noClear();
         for (int i=0; i<inputs.length; i++) {

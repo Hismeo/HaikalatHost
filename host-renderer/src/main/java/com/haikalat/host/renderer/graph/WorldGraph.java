@@ -481,11 +481,12 @@ public final class WorldGraph implements AutoCloseable {
         final Slot[] slots = new Slot[segment.usedSpans];
         final String[] stages = new String[segment.usedSpans];
         final Access[] accesses = new Access[segment.usedSpans];
-        private int draws, updates;
+        private int indirectPasses, updates;
         final PresentationTarget[] bindings = new PresentationTarget[segment.usedSpans];
 
         Plan(PresentationTarget main) {
-            graph = new RenderGraph(main.width(), main.height());
+            // The client can own a single elapsed-time query across all world submissions.
+            graph = RenderGraph.withoutGpuTiming(main.width(), main.height());
             String dependency = null;
             try {
                 for (int i = 0; i < slots.length; i++) {
@@ -514,7 +515,7 @@ public final class WorldGraph implements AutoCloseable {
                     var builder = graph.addPass(name).writeToPresentationTarget(targetName).noClear();
                     if (access != Access.GRAPHICS) {
                         builder.readsIndirectBuffer(commands);
-                        draws++;
+                        indirectPasses++;
                     }
                     if (dependency != null) builder.dependsOn(dependency);
                     builder.execute((resources, cmd) -> pipe.recordInto(submitted().spans.get(index).target, cmd));
@@ -557,7 +558,7 @@ public final class WorldGraph implements AutoCloseable {
             } finally {
                 recording = null;
             }
-            counts.indirectPasses += draws;
+            counts.indirectPasses += indirectPasses;
             counts.indirectUpdates += updates;
         }
 
@@ -656,7 +657,11 @@ public final class WorldGraph implements AutoCloseable {
                 if (particles!=null) particles.upload(stream);
                 if (weather!=null) weather.upload(stream);
                 device.invalidateState();
-                plan(main).execute(main, segment);
+                var submission = plan(main);
+                submission.execute(main, segment);
+                // Untimed graphs no longer poll GL queries after playback. Send clears and
+                // terrain work to the driver once per batch, before the next external handoff.
+                if (submission.indirectPasses > 0 || segment.clearsAttachments) glFlush();
                 for (int i = 0; i < segment.culling.size(); i++) segment.culling.get(i).submitted();
                 counts.submitted++;
                 counts.trace.submit(segment.spans.getFirst().name, segment.spans.get(segment.usedSpans-1).name, segment.usedSpans, segment.work.size());

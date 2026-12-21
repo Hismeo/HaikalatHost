@@ -1,6 +1,6 @@
 # Active entries must match the Core types referenced by Host bytecode.
 # Host's audited v0.29.2 surface, including types inferred from return values and lambdas.
-# Matches learnopengl/docs/architecture/public-api/ at a86a5bce524dba2d5c9d5596f0bdacba0bc14933.
+# Matches learnopengl/docs/architecture/public-api/ at 13d3d1234723f8fd01d692fdefdd01a07a57e65f.
 advanced com.kaleblangley.haikalat.backend.GlCapabilityContract
 advanced com.kaleblangley.haikalat.backend.GlException
 advanced com.kaleblangley.haikalat.backend.RenderFormat

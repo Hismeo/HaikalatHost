@@ -1,7 +1,7 @@
 import java.util.zip.ZipFile
 
 final String coreVersion = '0.29.2'
-final String coreRevision = 'a86a5bce524dba2d5c9d5596f0bdacba0bc14933'
+final String coreRevision = '13d3d1234723f8fd01d692fdefdd01a07a57e65f'
 // An extracted distribution is independent of any adjacent developer checkouts.
 final File packagedCore = file("vendor/haikalat-${coreVersion}.jar")
 final File coreSource = file(providers.gradleProperty('haikalatSourceDir')
