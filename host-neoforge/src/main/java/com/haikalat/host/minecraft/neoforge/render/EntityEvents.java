@@ -1,6 +1,7 @@
 package com.haikalat.host.minecraft.neoforge.render;
 
 import com.haikalat.host.minecraft.access.EntityAccess;
+import com.haikalat.host.minecraft.neoforge.stage.StageDelivery;
 import com.haikalat.host.minecraft.model.WorldFont;
 import com.haikalat.host.renderer.api.input.EntityBatch.State;
 import com.mojang.blaze3d.vertex.PoseStack;
@@ -46,6 +47,13 @@ public final class EntityEvents {
                 (PlayerRenderer)renderer,s.tick,pose,output,s.light));
     }
 
+    @SuppressWarnings({"rawtypes","unchecked"})
+    public boolean finishHidden(LivingEntity e, LivingEntityRenderer renderer, State s, PoseStack pose, MultiBufferSource output) {
+        if (playerAccepted || ((EntityAccess)renderer).host$name(e)) return false;
+        return StageDelivery.postEmptyLiving(new RenderNameTagEvent(e,e.getDisplayName(),renderer,pose,output,s.light,s.tick),
+                new RenderLivingEvent.Post(e,renderer,s.tick,pose,output,s.light));
+    }
+
     public boolean framed(ItemFrame frame,ItemFrameRenderer<?> renderer,PoseStack pose,
                           MultiBufferSource output,int light) {
         return !NeoForge.EVENT_BUS.post(new RenderItemInFrameEvent(frame,renderer,pose,output,light)).isCanceled();
@@ -63,6 +71,6 @@ public final class EntityEvents {
         var content=e instanceof ItemFrame frame ? frame.getItem().getHoverName() : event.getContent();
         s.nameOffset="deadmau5".equals(content.getString())?-10:0;
         s.discrete=e.isDiscrete();
-        font.name(content.getVisualOrderText(),s.name);
+        font.name(content,s.name);
     }
 }

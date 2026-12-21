@@ -150,6 +150,14 @@ public interface EntityBatch {
     /** Fills visible-row state. Position, pitch, yaw and tick were already interpolated by the renderer. */
     void sample(State state);
     boolean beginLiving(State state, Matrix4f pose);
+    /** Opt in only for ordinary bodies. Animation, layers and all events still run. */
+    default boolean canHideBody() { return false; }
+    /** Only return a body when every active layer has a known bound and no external draw is involved. */
+    default Model boundedBody(State state) { return null; }
+    /** Optional second mesh in the same pose, valid only after a successful boundedBody call. */
+    default Model boundedLayer() { return null; }
+    /** True consumes both the empty name and post events. False consumes neither. */
+    default boolean finishHidden(State state) { return false; }
     Model animate(State state, Motion motion);
     void layers(State state, Motion motion, Matrix4fc pose, Layers sink);
     void extension(State state, Matrix4fc pose);

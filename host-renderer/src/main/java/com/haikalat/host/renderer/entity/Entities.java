@@ -135,14 +135,14 @@ public final class Entities implements Visitor, Layers {
             try { batch.extension(s,base); }
             finally { gateway.returned(); }
         } else {
-            boolean accepted=true;
+            boolean accepted=true, finished=false;
             if (s.kind==Kind.LIVING) {
                 accepted=batch.beginLiving(s,base);
                 gateway.returned();
             }
             if (accepted) {
                 switch (s.kind) {
-                    case LIVING -> living(s);
+                    case LIVING -> finished=living(s,row);
                     case DROPPED -> items.dropped(s.item,base,target,s.light,s.outline);
                     case THROWN -> {
                         if (row.age>=2 || base.m30()*base.m30()+base.m31()*base.m31()+base.m32()*base.m32()>=12.25f) {
@@ -178,12 +178,12 @@ public final class Entities implements Visitor, Layers {
                     geometry.batch(Slot.MAIN,Style.MODEL,0,draw.fog());
                     leash.emit(s.tether,s.light,base);
                 }
-                if (s.kind!=Kind.FRAME) {
+                if (s.kind!=Kind.FRAME && !finished) {
                     batch.name(s,base);
                     effects.name(s,frame,base);
                 }
             }
-            if (s.kind==Kind.LIVING) batch.endLiving(s,accepted);
+            if (s.kind==Kind.LIVING && !finished) batch.endLiving(s,accepted);
             gateway.returned();
         }
         double x=row.x-frame.x(), y=row.y-frame.y(), z=row.z-frame.z();
@@ -193,15 +193,30 @@ public final class Entities implements Visitor, Layers {
         if (s.shadowRadius>0) effects.shadow(batch,s,frame,(float)(falloff*s.shadowStrength));
     }
 
-    private void living(State s) {
+    private boolean living(State s, Row row) {
+        int x=(int)Math.floor(row.x)>>4, y=(int)Math.floor(row.y)>>4, z=(int)Math.floor(row.z)>>4;
+        boolean blocked=!s.hidden && frame.smartCulling() && !frame.debug() && EntityVisibility.ordinary(row,s)
+                && terrain.collector().occluded(frame,x,y,z) && batch.canHideBody() && terrain.drained();
+        if (blocked) {
+            Model unposed=batch.boundedBody(s);
+            if (unposed!=null && EntityVisibility.contained(row,unposed,batch.boundedLayer(),base,frame,x,y,z,s)
+                    && batch.finishHidden(s)) {
+                stats.occludedBodies++;
+                stats.skippedBodyPoses++;
+                return true;
+            }
+        }
         BodyPose.motion(s,motion);
         BodyPose.apply(s,motion,base,pose,bodyTurn);
         var model=batch.animate(s,motion);
-        if (!s.hidden || s.ghost || s.outline!=0) {
+        if (blocked && terrain.drained() && EntityVisibility.contained(row,model,pose,frame,x,y,z)) {
+            stats.occludedBodies++;
+        } else if (!s.hidden || s.ghost || s.outline!=0) {
             Layer body=s.ghost ? Layer.TRANSPARENT : s.rig==Rig.PLAYER ? Layer.SKIN : Layer.OPAQUE;
             material(model,s.texture,body,s.ghost ? (s.bodyTint&0xffffff)|0x26000000 : s.bodyTint);
         }
         if (!s.spectator) batch.layers(s,motion,pose,this);
+        return false;
     }
 
     @Override public void material(Model model,int texture,Layer layer,int tint) {

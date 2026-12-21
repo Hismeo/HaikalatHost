@@ -10,6 +10,7 @@ import com.haikalat.host.minecraft.model.Models;
 import com.haikalat.host.minecraft.model.WorldFont;
 import com.haikalat.host.minecraft.scene.PackedLight;
 import com.haikalat.host.minecraft.neoforge.render.EntityEvents;
+import com.haikalat.host.minecraft.neoforge.stage.StageDelivery;
 import com.haikalat.host.renderer.api.asset.Model;
 import com.haikalat.host.renderer.api.asset.Sprite;
 import com.haikalat.host.renderer.api.input.EntityBatch;
@@ -18,6 +19,9 @@ import net.minecraft.client.Camera;
 import net.minecraft.client.DeltaTracker;
 import net.minecraft.client.Minecraft;
 import net.minecraft.client.model.EntityModel;
+import net.minecraft.client.model.CowModel;
+import net.minecraft.client.model.PigModel;
+import net.minecraft.client.model.SheepModel;
 import net.minecraft.client.model.PlayerModel;
 import net.minecraft.client.model.WaterPatchModel;
 import net.minecraft.client.multiplayer.ClientLevel;
@@ -39,6 +43,15 @@ import net.minecraft.world.entity.item.PrimedTnt;
 import net.minecraft.world.entity.ExperienceOrb;
 import net.minecraft.world.entity.Leashable;
 import net.minecraft.world.entity.LivingEntity;
+import net.minecraft.world.entity.animal.Chicken;
+import net.minecraft.world.entity.animal.Cow;
+import net.minecraft.world.entity.animal.Cod;
+import net.minecraft.world.entity.animal.IronGolem;
+import net.minecraft.world.entity.animal.Pig;
+import net.minecraft.world.entity.animal.Salmon;
+import net.minecraft.world.entity.animal.Sheep;
+import net.minecraft.world.entity.animal.Squid;
+import net.minecraft.world.entity.monster.Creeper;
 import net.minecraft.world.entity.decoration.Painting;
 import net.minecraft.world.entity.decoration.PaintingVariant;
 import net.minecraft.world.entity.item.ItemEntity;
@@ -411,6 +424,42 @@ public final class EntityInput implements EntityBatch {
             s.texture=texture(renderer.getTextureLocation(entity));
         }
         return ok;
+    }
+
+    @Override public boolean canHideBody() {
+        return policy==VisibilityRules.STANDARD && !entity.noCulling && !entity.hasCustomName()
+                && !entity.isPassenger() && !entity.isVehicle() && entity!=game.crosshairPickEntity;
+    }
+
+    static boolean boundedRig(Rig rig, Class<?> type, Class<?> renderer, Class<?> model) {
+        // Models resolves every other rig from one exact class. These rigs also back layer meshes.
+        return switch (rig) {
+            case QUADRUPED -> type==Cow.class && renderer==CowRenderer.class && model==CowModel.class
+                    || type==Pig.class && renderer==PigRenderer.class && model==PigModel.class;
+            case CHICKEN -> type==Chicken.class && renderer==ChickenRenderer.class;
+            case SHEEP -> type==Sheep.class && renderer==SheepRenderer.class && model==SheepModel.class;
+            case GOLEM -> type==IronGolem.class && renderer==IronGolemRenderer.class;
+            case CREEPER -> type==Creeper.class && renderer==CreeperRenderer.class;
+            case COD -> type==Cod.class && renderer==CodRenderer.class;
+            case SALMON -> type==Salmon.class && renderer==SalmonRenderer.class;
+            case SQUID -> type==Squid.class && renderer==SquidRenderer.class;
+            default -> false;
+        };
+    }
+
+    @Override public Model boundedBody(State s) {
+        if (!boundedRig(s.rig,entity.getClass(),renderer.getClass(),model.getClass()) || StageDelivery.observesLiving()
+                || !layers.bounded((LivingEntity)entity,(LivingEntityRenderer)renderer,s)) return null;
+        model.attackTime=s.attack;
+        model.riding=s.sitting;
+        model.young=s.young;
+        return models.sample(model);
+    }
+
+    @Override public Model boundedLayer() { return layers.bound; }
+
+    @Override public boolean finishHidden(State s) {
+        return events.finishHidden((LivingEntity)entity,(LivingEntityRenderer)renderer,s,pose,output);
     }
 
     @Override public Model animate(State s, Motion m) {

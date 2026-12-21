@@ -11,6 +11,7 @@ import com.haikalat.host.renderer.composite.CompositePlan;
 import com.haikalat.host.renderer.graph.pipeline.Recorder;
 import com.haikalat.host.renderer.graph.pipeline.IndirectWork;
 import com.haikalat.host.renderer.graph.pipeline.MaterialRuns;
+import com.haikalat.host.renderer.graph.pipeline.OutlineRuns;
 import com.haikalat.host.renderer.graph.submit.GraphicsState;
 import com.haikalat.host.renderer.graph.target.TargetSet;
 import com.haikalat.host.renderer.model.GlyphPlayback;
@@ -71,6 +72,7 @@ public final class WorldGraph implements AutoCloseable {
     private String stage;
     private boolean shared, modelsPrepared;
     private final MaterialRuns runs = new MaterialRuns();
+    private final OutlineRuns masks = new OutlineRuns();
 
     public WorldGraph(FrameCoordinator frames, Counters counts, RenderOptions options) {
         this.streamMode = options.stream();
@@ -174,19 +176,51 @@ public final class WorldGraph implements AutoCloseable {
             Slot slot = batch.slot;
             if (runFog != batch.fog) {
                 flushRuns();
+                flushMasks();
                 runFog = batch.fog;
+            }
+            if (slot == Slot.OUTLINE) {
+                // Keep the existing material ordering on MAIN, including shadow boundaries.
+                flushRuns();
+                if (!targets.outlines()) {
+                    if (batch.resident) models.omit(batch.first,batch.length);
+                    continue;
+                }
+                if (masks.defer(i,batch.style,batch.gpuTexture,targets)) continue;
+                flushMasks();
+            } else if (masks.size() != 0 && !masks.independent(slot,batch.style,batch.gpuTexture,segment.light)) {
+                flushRuns();
+                flushMasks();
             }
             if (slot == Slot.MAIN && !batch.style.fan() && runs.add(i, batch.style, batch.texture, batch.overlay)) continue;
             flushRuns();
-            if (slot == Slot.OUTLINE && !targets.outlines()) {
-                if (batch.resident) models.omit(batch.first,batch.length);
-                continue;
-            }
             if (slot == Slot.ITEMS && !targets.separateTransparency()) slot = Slot.MAIN;
             if (batch.resident) orderResident(batch);
             append(slot, 2, batch);
         }
         flushRuns();
+        flushMasks();
+    }
+
+    private void flushMasks() {
+        if (masks.size() == 0) return;
+        for (int i = 0; i < masks.size(); i++) {
+            Dynamic batch = segment.blocks.get(masks.block(i));
+            if (batch.resident) orderResident(batch);
+            appendShared(batch);
+        }
+        masks.clear();
+    }
+
+    private void appendShared(Dynamic batch) {
+        // Deferring a mask may expose consecutive draws on either target. Join only the
+        // command spans, keeping every indirect command's own base instance and draw order.
+        if (masks.size() != 0 && batch.resident && !segment.work.isEmpty()
+                && segment.work.getLast() instanceof Dynamic previous && previous.slot == batch.slot
+                && batch.follows(previous) && previous.texture == batch.texture && previous.gpuTexture == batch.gpuTexture
+                && previous.overlay == batch.overlay && previous.indexOffset + previous.indexCount == batch.indexOffset) {
+            previous.indexCount += batch.indexCount;
+        } else append(batch.slot,2,batch);
     }
 
     private void orderResident(Dynamic batch) {
@@ -218,7 +252,7 @@ public final class WorldGraph implements AutoCloseable {
                     } while (i >= 0 && !segment.blocks.get(i).resident);
                     head.indexCount = stream.indexCount() - head.indexOffset;
                 } else i = runs.next(i);
-                append(Slot.MAIN, 2, head);
+                appendShared(head);
             }
         }
         runs.clear();
@@ -679,6 +713,7 @@ public final class WorldGraph implements AutoCloseable {
     private void clearCommands() {
         segment.sealed = false;
         runs.clear();
+        masks.clear();
         segment.culling.clear();
         segment.storageBindings = 0;
         segment.clearsAttachments = false;

@@ -2,12 +2,15 @@ package com.haikalat.host.renderer.graph;
 
 import com.haikalat.host.renderer.api.input.FrameInput;
 import com.haikalat.host.renderer.api.input.RenderOptions;
+import com.haikalat.host.renderer.api.asset.Geometry;
+import com.haikalat.host.renderer.api.event.Fog;
 import com.haikalat.host.renderer.api.interop.Target;
 import com.haikalat.host.renderer.api.interop.Target.Slot;
 import com.haikalat.host.renderer.api.interop.Targets;
 import com.haikalat.host.renderer.diagnostics.Counters;
 import com.haikalat.host.renderer.graph.pipeline.Recorder;
 import com.haikalat.host.renderer.runtime.FrameCoordinator;
+import com.haikalat.host.renderer.resource.material.Style;
 import com.kaleblangley.haikalat.backend.buffer.GlBuffer;
 import com.kaleblangley.haikalat.backend.shader.ShaderProgram;
 import com.kaleblangley.haikalat.core.command.CommandBuffer;
@@ -148,6 +151,7 @@ public final class IndirectGraphTest {
                 glNamedFramebufferTexture(fbo,GL_COLOR_ATTACHMENT0,color,0);
                 glNamedFramebufferTexture(fbo,GL_DEPTH_ATTACHMENT,depth,0);
             }
+            checkOutlines(frames,view,targets);
             // Exercise both a new plan and its cached playback.
             for (int i=0;i<2;i++) {
                 glBeginQuery(GL_TIME_ELAPSED,query);
@@ -177,6 +181,47 @@ public final class IndirectGraphTest {
             }
         }
         System.out.println("PASS client frame query across world, outline and transparency graphs");
+    }
+
+    /** Overlapping quads expose both changed order and incorrect indirection after mask batching. */
+    private static void checkOutlines(FrameCoordinator frames, FrameInput view, Targets targets) {
+        var counters = new Counters(1);
+        var options = new RenderOptions(new RenderOptions.Terrain(1,false,false,false),true,
+                RenderOptions.Stream.ORPHAN,true,0);
+        var quad = new Geometry(new float[]{0,1,0, -1,-1,0,0,0, 1,-1,0,1,0, 1,1,0,1,1, -1,1,0,0,1});
+        var pose = new Matrix4f();
+        try (var graph = new WorldGraph(frames,counters,options)) {
+            if (!frames.begin(targets)) throw new AssertionError("Missing outline targets");
+            graph.begin(view,targets,0);
+            try {
+                graph.stage("ENTITIES");
+                graph.clear(Slot.MAIN,0,0,0,0);
+                graph.clear(Slot.OUTLINE,0,0,0,0);
+                graph.beginShared();
+                var geometry = graph.geometry();
+                for (int i = 0; i < 32; i++) {
+                    geometry.batch(Slot.MAIN,Style.MODEL,0,Fog.NONE);
+                    if (!geometry.model(quad,null,pose,null,i == 31 ? 0xff0000ff : -1,0,false))
+                        throw new AssertionError("No model geometry");
+                    geometry.batch(Slot.OUTLINE,Style.OUTLINE,0,Fog.NONE);
+                    if (!geometry.model(quad,null,pose,null,i == 31 ? 0xff00ff00 : -1,0,false))
+                        throw new AssertionError("No mask geometry");
+                }
+                graph.endShared();
+                graph.submit();
+                if (!counters.trace.report().contains("passes=2 records=2") || counters.modelGroups != 2)
+                    throw new AssertionError(counters.trace.report());
+                int[] pixel = new int[1];
+                glGetTextureImage(targets.require(Slot.MAIN).color(),0,GL_RGBA,GL_UNSIGNED_BYTE,pixel);
+                if (pixel[0] != 0xff0000ff) throw new AssertionError("Main order: "+Integer.toHexString(pixel[0]));
+                glGetTextureImage(targets.require(Slot.OUTLINE).color(),0,GL_RGBA,GL_UNSIGNED_BYTE,pixel);
+                if (pixel[0] != 0xff00ff00) throw new AssertionError("Mask order: "+Integer.toHexString(pixel[0]));
+            } finally {
+                graph.end();
+                frames.end();
+            }
+        }
+        System.out.println("PASS 32 interleaved rigid bodies and masks, 2 passes, stable color order");
     }
 
     private static void requireFrameQuery(int expected,String stage) {

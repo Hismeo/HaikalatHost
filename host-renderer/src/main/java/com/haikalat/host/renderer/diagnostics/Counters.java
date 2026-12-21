@@ -56,6 +56,8 @@ public final class Counters {
     public long handoffBytes;
     public long atlasUploads, atlasInstances, unlitInstances;
     public long modelUploads, modelInstances, modelVertices, modelGroups, modelBytes, modelFallbacks;
+    public long occludedBodies;
+    public long skippedBodyPoses;
     public int renderedEntities, culledEntities;
 
     public void begin() {
@@ -124,6 +126,8 @@ public final class Counters {
                 + " weatherInstances=" + weatherInstances + " weatherBytes=" + weatherBytes + " weatherGroups=" + weatherGroups
                 + " atlasUploads=" + atlasUploads + " atlasInstances=" + atlasInstances
                 + " modelGroups=" + modelGroups + " modelBytes=" + modelBytes + " modelFallbacks=" + modelFallbacks
+                + " occludedBodies=" + occludedBodies
+                + " skippedBodyPoses=" + skippedBodyPoses
                 + " reusedEditRows=" + reusedEditRows
                 + " interiorCaptures=" + interiorCaptures
                 + " partialCaptures=" + partialCaptures + " skippedCaptureParts=" + skippedCaptureParts

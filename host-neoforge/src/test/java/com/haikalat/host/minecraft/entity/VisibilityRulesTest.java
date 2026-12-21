@@ -5,6 +5,14 @@ import net.minecraft.client.renderer.culling.Frustum;
 import net.minecraft.client.renderer.entity.EntityRenderer;
 import net.minecraft.client.renderer.entity.GuardianRenderer;
 import net.minecraft.client.renderer.entity.ItemEntityRenderer;
+import net.minecraft.client.renderer.entity.PigRenderer;
+import net.minecraft.client.model.PigModel;
+import net.minecraft.client.model.CowModel;
+import net.minecraft.client.model.SheepModel;
+import net.minecraft.client.renderer.entity.SheepRenderer;
+import net.minecraft.world.entity.animal.Pig;
+import net.minecraft.world.entity.animal.Sheep;
+import com.haikalat.host.renderer.api.input.EntityBatch.Rig;
 import net.minecraft.world.entity.Entity;
 import net.minecraft.world.entity.decoration.ArmorStand;
 import net.minecraft.world.entity.monster.Guardian;
@@ -17,6 +25,16 @@ import java.lang.invoke.MethodType;
 import static org.junit.jupiter.api.Assertions.*;
 
 public class VisibilityRulesTest {
+    @Test void skippedPosesRequireAnExactEntityRendererAndRig() {
+        assertTrue(EntityInput.boundedRig(Rig.QUADRUPED,Pig.class,PigRenderer.class,PigModel.class));
+        assertTrue(EntityInput.boundedRig(Rig.SHEEP,Sheep.class,SheepRenderer.class,SheepModel.class));
+        assertFalse(EntityInput.boundedRig(Rig.SHEEP,Pig.class,SheepRenderer.class,SheepModel.class));
+        assertFalse(EntityInput.boundedRig(Rig.QUADRUPED,Pig.class,SheepRenderer.class,PigModel.class));
+        assertFalse(EntityInput.boundedRig(Rig.QUADRUPED,Pig.class,PigRenderer.class,CowModel.class));
+        assertFalse(EntityInput.boundedRig(Rig.CUSTOM,Pig.class,PigRenderer.class,PigModel.class));
+        assertFalse(EntityInput.boundedRig(Rig.SHEEP,Sheep.class,Custom.class,SheepModel.class));
+    }
+
     public static class Base<T> {
         public boolean check(T input) { throw new AssertionError("visibility method invoked"); }
     }

@@ -15,7 +15,6 @@ import net.minecraft.client.renderer.LevelRenderer;
 import net.minecraft.client.renderer.RenderBuffers;
 import net.minecraft.core.BlockPos;
 import net.minecraft.core.Direction;
-import net.minecraft.network.chat.Component;
 import net.minecraft.world.level.block.Block;
 import net.minecraft.world.level.block.RenderShape;
 import net.minecraft.world.level.levelgen.SingleThreadedRandomSource;
@@ -112,7 +111,7 @@ public final class OverlayData implements OverlayInput {
                 var marker=entry.getValue();
                 if (marker.removeAtTime<now) { entries.remove(); continue; }
                 var pos=entry.getKey();
-                font.shape(Component.literal(marker.text).getVisualOrderText(),0xffffff,label);
+                font.marker(marker.text,label);
                 sink.marker(pos.getX(),pos.getY(),pos.getZ(),Assets.rgba(marker.color),label);
             }
         }

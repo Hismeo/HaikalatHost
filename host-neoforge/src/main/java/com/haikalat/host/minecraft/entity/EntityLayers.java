@@ -10,6 +10,11 @@ import com.haikalat.host.minecraft.model.VillageTextures;
 import net.minecraft.client.model.VillagerModel;
 import net.minecraft.world.entity.npc.Villager;
 import com.haikalat.host.renderer.api.asset.ItemMesh;
+import com.haikalat.host.renderer.api.asset.Model;
+import net.minecraft.client.model.PigModel;
+import net.minecraft.client.model.SheepFurModel;
+import net.minecraft.world.entity.Crackiness;
+import net.minecraft.world.entity.animal.Pig;
 import com.haikalat.host.renderer.api.input.EntityBatch.*;
 import net.minecraft.client.Minecraft;
 import net.minecraft.client.model.EntityModel;
@@ -63,6 +68,7 @@ final class EntityLayers {
     private final DrawCoverage.Category coverage, animations;
     private final Wings glider=new Wings();
     private final VillageTextures village;
+    Model bound;
 
     EntityLayers(Minecraft game, TextureKeys textures,Models models,Items items,BlockFigures figures,DrawCoverage.Category coverage,DrawCoverage.Category animations) {
         this.animations=animations;
@@ -73,6 +79,40 @@ final class EntityLayers {
         this.textures = textures;
         this.models=models;
         this.items=items;
+    }
+
+    /** Only exact built-in layers with no draw or one bounded model can skip the pose.
+     * Every additional or replaced layer keeps the normal game-layer traversal. */
+    boolean bounded(LivingEntity entity, LivingEntityRenderer renderer, State s) {
+        bound=null;
+        for (int i=0;i<renderer.layers.size();i++) {
+            var layer=renderer.layers.get(i);
+            Class<?> type=layer.getClass();
+            EntityModel extra;
+            if (type==SaddleLayer.class && entity instanceof Pig pig) {
+                if (!pig.isSaddled()) continue;
+                extra=((SaddleLayer)layer).model;
+                if (extra.getClass()!=PigModel.class) return false;
+            } else if (type==SheepFurLayer.class && entity instanceof Sheep sheep) {
+                if (sheep.isSheared()) continue;
+                extra=((SheepFurLayer)layer).model;
+                if (extra.getClass()!=SheepFurModel.class) return false;
+            } else if (type==CreeperPowerLayer.class && entity instanceof Creeper creeper && !creeper.isPowered()) {
+                continue;
+            } else if (type==IronGolemCrackinessLayer.class && entity instanceof IronGolem golem
+                    && golem.getCrackiness()==Crackiness.Level.NONE) {
+                continue;
+            } else if (type==IronGolemFlowerLayer.class && entity instanceof IronGolem golem && golem.getOfferFlowerTick()==0) {
+                continue;
+            } else return false;
+            if (bound!=null || models.rig(extra)!=s.rig) return false;
+            // Match the age group that copyPropertiesTo would select for this particular entity.
+            boolean young=extra.young;
+            extra.young=s.young;
+            try { bound=models.sample(extra); }
+            finally { extra.young=young; }
+        }
+        return true;
     }
 
     void visit(LivingEntity e,LivingEntityRenderer renderer,MultiBufferSource buffers,State state,Motion m,
