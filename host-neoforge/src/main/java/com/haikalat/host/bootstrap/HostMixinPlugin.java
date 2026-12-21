@@ -12,8 +12,10 @@ import java.util.Set;
 /** Install the world and optional client-frame hooks only when the renderer is eligible. */
 public final class HostMixinPlugin implements IMixinConfigPlugin {
     private static final String FRAME_MIXINS = ".mixin.frame.";
+    private static final String STAGE_GUARD = ".PlatformStageMixin";
     private boolean enabled;
     private boolean geckoWorld;
+    private Set<String> otherTargets = Set.of();
 
     @Override public void onLoad(String pkg) {
         if (!HostOptions.ENABLED) return;
@@ -31,10 +33,13 @@ public final class HostMixinPlugin implements IMixinConfigPlugin {
 
     @Override public String getRefMapperConfig() { return null; }
     @Override public boolean shouldApplyMixin(String target, String mixin) {
-        return enabled && (HostOptions.FULL_FRAME || !mixin.contains(FRAME_MIXINS));
+        return enabled && (HostOptions.FULL_FRAME || !mixin.contains(FRAME_MIXINS))
+                && (!mixin.endsWith(STAGE_GUARD) || PlatformStageGuard.enabled());
     }
 
-    @Override public void acceptTargets(Set<String> own, Set<String> other) {}
+    @Override public void acceptTargets(Set<String> own, Set<String> other) {
+        otherTargets = Set.copyOf(other);
+    }
     @Override public List<String> getMixins() { return List.of(); }
     @Override public void preApply(String name, ClassNode node, String mixin, IMixinInfo info) {
         if (mixin.endsWith(".LevelRendererMixin")) WorldRendererGuard.verify(node,geckoWorld);
@@ -42,6 +47,10 @@ public final class HostMixinPlugin implements IMixinConfigPlugin {
 
     @Override public void postApply(String name, ClassNode node, String mixin, IMixinInfo info) {
         if (mixin.endsWith(".LevelRendererMixin")) WorldRendererGuard.checkInjections(node);
-        if (mixin.contains(FRAME_MIXINS)) FrameGuard.install(node);
+        if (mixin.endsWith(".GuiGraphicsMixin")) GuiGuard.install(node, otherTargets);
+        else if (mixin.contains(FRAME_MIXINS)) FrameGuard.install(node);
+        if (mixin.endsWith(STAGE_GUARD) && !otherTargets.contains(name) && !otherTargets.contains(node.name)) {
+            PlatformStageGuard.install(node);
+        }
     }
 }

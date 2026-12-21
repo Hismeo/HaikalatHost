@@ -5,6 +5,7 @@ import com.haikalat.host.renderer.api.interop.Target.Slot;
 import com.haikalat.host.renderer.api.interop.Targets;
 import com.haikalat.host.renderer.resource.material.Programs;
 import com.kaleblangley.haikalat.backend.RenderFormat;
+import com.kaleblangley.haikalat.backend.texture.Sampler;
 import com.kaleblangley.haikalat.core.command.CommandBuffer;
 import com.kaleblangley.haikalat.core.device.GlRenderDevice;
 import com.kaleblangley.haikalat.core.graph.RenderGraph;
@@ -22,6 +23,7 @@ public final class CompositePlan implements AutoCloseable {
     private final boolean outline;
     private RenderGraph graph;
     private PresentationTarget output;
+    private Sampler linear;
 
     public CompositePlan(boolean outline,Programs programs,int vao) {
         this.outline=outline;
@@ -33,6 +35,7 @@ public final class CompositePlan implements AutoCloseable {
 
     private void configure(Targets targets) {
         if (graph!=null) graph.close();
+        if (outline && linear==null) linear=Sampler.linearClampToEdge();
         var dest=targets.require(inputs[0]);
         int width=dest.width(), height=dest.height();
         output=PresentationTarget.borrowed(dest.framebuffer(),null,null,width,height,dest.generation());
@@ -106,7 +109,8 @@ public final class CompositePlan implements AutoCloseable {
     }
     private void blur(CommandBuffer cmd,int source,int horizontal) {
         raster(cmd,"blur");
-        cmd.setUniformInt(programs.get("composite/blur"),"Horizontal",horizontal).bindTexture(0,source).drawArrays(GL_TRIANGLES,0,3);
+        cmd.setUniformInt(programs.get("composite/blur"),"Horizontal",horizontal)
+                .bindTexture(0,source).bindSampler(0,linear).drawArrays(GL_TRIANGLES,0,3).bindSampler(0,null);
     }
 
     public void execute(Targets targets,GlRenderDevice device) {
@@ -121,6 +125,8 @@ public final class CompositePlan implements AutoCloseable {
 
     @Override public void close() {
         if (graph!=null) graph.close();
+        if (linear!=null) linear.close();
+        linear=null;
         graph=null;
         output=null;
     }

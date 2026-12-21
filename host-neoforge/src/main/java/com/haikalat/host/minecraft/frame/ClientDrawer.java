@@ -2,10 +2,12 @@ package com.haikalat.host.minecraft.frame;
 
 import com.haikalat.host.bootstrap.FrameGuard;
 import com.haikalat.host.minecraft.blaze3d.ViewState;
+import com.haikalat.host.minecraft.neoforge.stage.StageDelivery;
 import com.haikalat.host.renderer.api.frame.FrameData.*;
 import com.haikalat.host.renderer.api.frame.FrameDrawer;
 import com.haikalat.host.renderer.api.frame.FrameWindow;
 import com.haikalat.host.renderer.api.input.WorldInput;
+import com.mojang.blaze3d.pipeline.MainTarget;
 import com.mojang.blaze3d.platform.Lighting;
 import com.mojang.blaze3d.systems.RenderSystem;
 import com.mojang.blaze3d.systems.TimerQuery;
@@ -30,6 +32,7 @@ import net.neoforged.neoforge.common.NeoForge;
 import org.joml.Matrix4f;
 
 import java.nio.IntBuffer;
+import java.util.ArrayList;
 
 import static org.lwjgl.opengl.GL11C.GL_COLOR_BUFFER_BIT;
 import static org.lwjgl.opengl.GL11C.GL_DEPTH_BUFFER_BIT;
@@ -41,6 +44,7 @@ final class ClientDrawer implements FrameDrawer {
     private final FrameValues values;
     private final Minecraft client;
     private final FrameTarget target;
+    private final GuiLayout layout;
     private final ClientWindow window;
     private final MultiBufferSource.BufferSource buffers;
     private GuiGraphics graphics;
@@ -53,6 +57,7 @@ final class ClientDrawer implements FrameDrawer {
     ClientDrawer(FrameValues values) {
         this.values = values;
         client = values.client;
+        layout = new GuiLayout(client);
         buffers = client.renderBuffers().bufferSource();
         target = new FrameTarget(client);
         window = new ClientWindow(client.getWindow());
@@ -196,6 +201,7 @@ final class ClientDrawer implements FrameDrawer {
         RenderSystem.applyModelViewMatrix();
         Lighting.setupFor3DItems();
         graphics = new GuiGraphics(client, buffers);
+        if (graphics instanceof GuiAccess access) access.host$layout(layout);
     }
 
     @Override public void beginHud(Hud hud, float partial) {
@@ -217,10 +223,9 @@ final class ClientDrawer implements FrameDrawer {
 
     @Override public boolean layerEvent(int index) {
         var layer = values.layer;
-        boolean cancelled = NeoForge.EVENT_BUS.post(new RenderGuiLayerEvent.Pre(graphics, values.delta,
-                layer.name(), layer.layer())).isCanceled();
-        target.resumeUi();
-        return !cancelled;
+        var event = new RenderGuiLayerEvent.Pre(graphics, values.delta, layer.name(), layer.layer());
+        postLayer(event);
+        return !event.isCanceled();
     }
 
     @Override public void layer(int index) {
@@ -230,7 +235,15 @@ final class ClientDrawer implements FrameDrawer {
 
     @Override public void afterLayer(int index) {
         var layer = values.layer;
-        NeoForge.EVENT_BUS.post(new RenderGuiLayerEvent.Post(graphics, values.delta, layer.name(), layer.layer()));
+        postLayer(new RenderGuiLayerEvent.Post(graphics, values.delta, layer.name(), layer.layer()));
+    }
+
+    private void postLayer(RenderGuiLayerEvent event) {
+        // HUD pre, layer draws and actual listeners each restore the target. Between
+        // them the stock layer list and pose stack don't issue graphics commands.
+        if (values.layers.getClass() == ArrayList.class && client.getMainRenderTarget().getClass() == MainTarget.class
+                && StageDelivery.postEmptyLayer(event)) return;
+        NeoForge.EVENT_BUS.post(event);
         target.resumeUi();
     }
 
@@ -387,6 +400,7 @@ final class ClientDrawer implements FrameDrawer {
 
     @Override public void release() {
         finishPose();
+        if (graphics instanceof GuiAccess access) access.host$layout(null);
         graphics = null;
         profiler = null;
         levelProfile = false;

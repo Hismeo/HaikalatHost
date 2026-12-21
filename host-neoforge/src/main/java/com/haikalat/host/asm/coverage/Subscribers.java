@@ -1,6 +1,7 @@
 package com.haikalat.host.asm.coverage;
 
 import com.haikalat.host.asm.bridge.Covered;
+import com.haikalat.host.bootstrap.PlatformStageGuard;
 import java.lang.reflect.Method;
 import java.io.IOException;
 import java.security.MessageDigest;
@@ -37,12 +38,13 @@ public final class Subscribers {
         }
     }
 
-    public static boolean[] proof(EventListener[] ordered, Map<?, List<EventListener>> registered) {
+    public static boolean[] proof(EventListener[] ordered, Map<?, List<EventListener>> registered, boolean platformOnly) {
         var linked = Collections.newSetFromMap(new IdentityHashMap<EventListener, Boolean>());
         registered.forEach((key, handlers) -> {
             Class<?> owner = key instanceof Class<?> type ? type
                     : key instanceof Method method ? method.getDeclaringClass() : null;
             if (owner == null || owner.getClassLoader() != Covered.class.getClassLoader()
+                    || platformOnly && !PlatformStageGuard.monitor(owner.getName())
                     || !transformed(owner)) return;
             synchronized (handlers) {
                 for (var handler : handlers) {

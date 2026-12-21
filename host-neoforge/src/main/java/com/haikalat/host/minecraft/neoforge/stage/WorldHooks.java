@@ -72,7 +72,9 @@ public final class WorldHooks implements StageHooks {
         this.sky=sky;
     }
 
-    public ExtraGeometry.AirDispatch airDispatch() { return delivery==null ? null : delivery::finishAir; }
+    public ExtraGeometry.AirDispatch airDispatch() {
+        return delivery != null && delivery.handlesAir() ? delivery::finishAir : null;
+    }
 
     public static RenderLevelStageEvent.Stage stage(Stage s) {
         return switch (s) {
