@@ -8,6 +8,18 @@ import com.haikalat.host.renderer.api.input.Cell.Face;
 public interface SectionInput {
     enum Change { LOAD, UNLOAD, DIRTY, URGENT, LIGHT, VISIBILITY }
 
+    /** Optional guarantee for incremental camera movement. Within the intersection of
+     * two windows from the same storage, changes arrive through LOAD / UNLOAD.
+     * Use a fresh opaque token for storage replacement, never a game object. */
+    record ColumnWindow(int x, int z, int radius, Storage storage) {
+        public static final class Storage {}
+        public boolean covers(int cx, int cz, int extent) {
+            int room = radius - extent;
+            return Math.abs(x-cx) <= room && Math.abs(z-cz) <= room;
+        }
+    }
+    default ColumnWindow columnWindow() { return null; }
+
     boolean loaded(int x, int z);
     /** A set bit means the cells in this section are known to be air. Geometry extensions are still gathered. */
     default long knownAir(int x, int z, int bottom, int count) { return 0; }
@@ -23,6 +35,8 @@ public interface SectionInput {
     default void invalidateColumn(int x, int z) {}
     /** Null means no blocks and no extra geometry. Gather extensions before deciding. */
     Snapshot capture(int x, int y, int z);
+    /** Optional faster capture for a player change. It must expose the same geometry inputs. */
+    default Snapshot captureEdit(int x,int y,int z) { return capture(x,y,z); }
     void endCapture();
 
     interface Snapshot {

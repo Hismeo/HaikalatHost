@@ -205,7 +205,157 @@ public final class PageReplacementTest {
     }
 
     /** Simulate a full first page without allocating or uploading a giant CPU mesh. */
+    private static void checkFragmentedPage() {
+        try (var shared=new QuadIndices(); var stream=new PageStream(new Counters(),shared,false)) {
+            int quarter=1<<16;
+            var left=stream.reserve(quarter,null);
+            var mid=stream.reserve(quarter,left);
+            var right=stream.reserve(quarter,left);
+            var last=stream.reserve(quarter,left);
+            var page=left.page();
+            left.release();
+            right.release();
+            var large=stream.reserve(quarter+1,mid);
+            if (large.page()==page || page.vertexMiss!=quarter+1) throw new AssertionError("Expected fragmented page");
+            var larger=stream.reserve(quarter+2,mid);
+            if (larger.page()==page || page.vertexMiss!=quarter+1) throw new AssertionError("Repeated first-fit scan");
+            mid.release();
+            var joined=stream.reserve(quarter*2,last);
+            if (joined.page()!=page) throw new AssertionError("Miss retained across coalescing");
+            joined.release();
+            large.release();
+            larger.release();
+            last.release();
+        }
+    }
+
+    private static void checkBurstRetirement() {
+        var stats=new Counters();
+        try (var arena=new TerrainArena(stats,false)) {
+            int count=TerrainArena.RELEASE_BATCH*3+7;
+            for (int i=0;i<count;i++) arena.retire(arena.upload(water(i),null,0,0,0));
+            arena.flush();
+            arena.collect();
+            glFinish();
+            arena.collect();
+            int remaining=arena.pending();
+            if (remaining<7 || remaining>count-TerrainArena.RELEASE_BATCH ||
+                    arena.storage().vertexLive()!=remaining*QUAD*4L || stats.fenceIssued!=stats.fenceComplete)
+                throw new AssertionError("Completed burst not paced: "+remaining);
+            arena.collect();
+            if (arena.pending()!=remaining-TerrainArena.RELEASE_BATCH)
+                throw new AssertionError("Expected a single release allowance");
+            // Close must release the remaining ranges even without another frame.
+        }
+    }
+
+    private static SectionMesh cube(int value,boolean compact) {
+        int i=Layer.SOLID.ordinal();
+        int[][] layers=SectionMesh.EMPTY.layers().clone();
+        layers[i]=new int[64*4*(compact ? com.haikalat.host.renderer.terrain.mesh.CompactVertices.WORDS : SectionMesh.WORDS)];
+        layers[i][135]=value;
+        return new SectionMesh(layers,SectionMesh.OPEN,SectionMesh.NO_ENTITIES,SectionMesh.NO_ENTITIES,
+                layers[i].length*Integer.BYTES,compact ? 1<<i : 0,null);
+    }
+
+    private static void checkEdit(boolean compact, boolean staging) {
+        var stats=new Counters();
+        int solid=Layer.SOLID.ordinal();
+        try (var arena=new TerrainArena(stats,compact,staging)) {
+            var live=arena.upload(cube(1,compact),null,0,0,0);
+            arena.flush();
+            int[] values={2,3,4,3,5};
+            for (int value:values) {
+                var next=arena.uploadEdit(cube(value,compact),live,0,0,0);
+                if (live.base[solid]==next.base[solid]) throw new AssertionError("Edited a live slice");
+                arena.flush();
+                int[] actual=new int[cube(value,compact).layers()[solid].length];
+                glGetNamedBufferSubData(next.page(solid).vertices.id(),
+                        (long)next.base[solid]*actual.length/64,actual);
+                if (!java.util.Arrays.equals(actual,cube(value,compact).layers()[solid]))
+                    throw new AssertionError("Retired image patch mismatch");
+                arena.retire(live);
+                arena.collect();
+                glFinish();
+                arena.collect();
+                live=next;
+            }
+            int bytes=cube(1,compact).bytes();
+            if (stats.editUnchanged!=1 || stats.editPatches!=2 || stats.editSavedBytes!=3L*bytes-8
+                    || stats.vertexUploads!=3L*bytes+8)
+                throw new AssertionError("Expected two one-word writes and one unchanged spare");
+            arena.retire(live);
+            arena.collect();
+            glFinish();
+            arena.collect();
+            if (arena.storage().vertexLive()!=0) throw new AssertionError("Retained an unloaded edit");
+        }
+    }
+
+    private static SectionMesh mixed(int value,boolean compact) {
+        int cut=Layer.CUTOUT.ordinal(), solid=Layer.SOLID.ordinal(), other=Layer.CUTOUT_MIPPED.ordinal();
+        int stride=compact ? com.haikalat.host.renderer.terrain.mesh.CompactVertices.WORDS : SectionMesh.WORDS;
+        int split=value%3;
+        int[][] layers=water(value,20).layers();
+        int[] counts=new int[Layer.COUNT];
+        layers[solid]=new int[(64+split)*4*stride];
+        layers[solid][135]=value;
+        layers[cut]=new int[(8-split)*4*stride];
+        layers[cut][0]=3;
+        layers[other]=new int[3*QUAD];
+        counts[other]=2; // Borrowed capacity is not an extra quad.
+        layers[other][1]=value*100;
+        layers[other][2*QUAD]=0x123456;
+        return new SectionMesh(layers,SectionMesh.OPEN,SectionMesh.NO_ENTITIES,SectionMesh.NO_ENTITIES,
+                (72*4*stride+4*QUAD)*4,compact ? (1<<solid)|(1<<cut) : 0,null,counts);
+    }
+
+    private static void checkMixedEdit(boolean compact) {
+        var stats=new Counters();
+        try (var arena=new TerrainArena(stats,compact,true)) {
+            var live=arena.upload(mixed(1,compact),null,-10,0,0);
+            arena.flush();
+            for (int v:new int[]{2,3,4,3,6,7}) {
+                var mesh=mixed(v,compact);
+                var next=arena.uploadEdit(mesh,live,-10,0,0);
+                arena.flush();
+                for (int i=0;i<Layer.COUNT;i++) {
+                    if (i==WATER || mesh.quads(i)==0) continue;
+                    if (next.count[i]!=mesh.quads(i)*6) throw new AssertionError("Stale layer count");
+                    int stride=mesh.compact(i) ? com.haikalat.host.renderer.terrain.mesh.CompactVertices.WORDS : SectionMesh.WORDS;
+                    int[] actual=new int[mesh.quads(i)*4*stride];
+                    glGetNamedBufferSubData(next.page(i).vertices.id(),4L*next.base[i]*stride,actual);
+                    if (!java.util.Arrays.equals(actual,0,actual.length,mesh.layers()[i],0,actual.length))
+                        throw new AssertionError("Bad mixed edit layer "+i+" frame "+v);
+                }
+                verifyWater(next,20,v);
+                arena.sort(next,40,0,0);
+                verifyWater(next,v,20);
+                arena.retire(live);
+                arena.collect();
+                glFinish();
+                arena.collect();
+                live=next;
+            }
+            if (stats.mixedEditReuses!=4 || stats.mixedEditSavedBytes<=0 || stats.editUnchanged!=1)
+                throw new AssertionError("Missing mixed reuse");
+            arena.retire(live);
+            arena.collect();
+            glFinish();
+            arena.collect();
+            if (arena.storage().vertexLive()!=0) throw new AssertionError("Leaked mixed stream");
+        }
+    }
+
     public static void run() {
+        checkMixedEdit(false);
+        checkMixedEdit(true);
+        System.out.println("PASS mixed stream, moving layer boundaries, borrowed capacity and sorted water");
+        checkEdit(false,false);
+        checkEdit(true,true);
+        System.out.println("PASS fenced edit reuse, exact one-word and zero-byte updates");
+        checkFragmentedPage();
+        checkBurstRetirement();
         checkFailedTransfer();
         checkWaterMigration();
         System.out.println("PASS water page migration, aborted upload ranges and failed fence capture recovery");

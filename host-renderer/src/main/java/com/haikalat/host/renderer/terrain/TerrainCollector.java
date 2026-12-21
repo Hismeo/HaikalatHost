@@ -22,7 +22,7 @@ public final class TerrainCollector {
     private final SectionChanges.Sink apply = this::apply;
     private SectionChanges incoming = new SectionChanges(), reading = new SectionChanges();
     private SectionInput capture;
-    private boolean unloadedDuringCapture, needsAdmission;
+    private boolean unloadedDuringCapture, needsAdmission, selected;
 
     TerrainCollector(SectionStore store, VisibleSections visible, BuildScheduler scheduler, Counters counters) {
         this.store = store;
@@ -42,7 +42,7 @@ public final class TerrainCollector {
         if (capture != null && kind != LIGHT && kind != VISIBILITY) capture.invalidateColumn(x, z);
         switch (kind) {
             case LOAD -> {
-                store.loaded(x, z);
+                if (store.loaded(x, z) && capture != null) unloadedDuringCapture = true;
                 scheduler.loaded(x, z);
             }
             case UNLOAD -> {
@@ -61,6 +61,7 @@ public final class TerrainCollector {
     /** Move CPU traversal ahead of the first graphics query. In-flight meshes can change
      * connectivity at beginUpload, so leave that case to the normal selection point. */
     public void prepare(FrameInput frame, SectionInput source, Frustum frustum) {
+        selected = false;
         drain();
         store.synchronize(frame, source);
         frustum.update(frame);
@@ -84,7 +85,16 @@ public final class TerrainCollector {
     }
 
     public boolean select(FrameInput frame, Frustum frustum) {
-        return visible.update(store, frame, frustum);
+        boolean changed = visible.update(store, frame, frustum);
+        selected = true;
+        return changed;
+    }
+
+    /** Only valid for geometry known to fit entirely inside the requested section. */
+    public boolean occluded(FrameInput frame, int x, int y, int z) {
+        var target = store.find(x,y,z);
+        return target != null && target.row < 0 && target.alive && target.compiled && !target.dirty
+                && selected && !pending() && visible.blocked(store,target,frame);
     }
 
     public boolean capture(FrameInput frame, SectionInput source, boolean reordered, Frustum frustum) {

@@ -85,6 +85,25 @@ final class TableUpdateTest {
                 }
             }
             if (stats.tablePatches!=1 || stats.patchedRows!=1) throw new AssertionError("Expected one border patch");
+            // Dropping the tail of the first page must not shift the compact page's
+            // GPU-filtered interior. Reinserting the tail only needs one new command.
+            var tail=visible.get(visible.size()-1);
+            long before=stats.tableBytes;
+            int commandBuffer=buffer(batch,"commands");
+            long compactOffset=(long)visible.size()*32;
+            glNamedBufferSubData(commandBuffer,compactOffset,new int[]{0});
+            replace(arena,store,tail,Layer.SOLID,0);
+            arena.flush();
+            batch.prepare(FRAME,visible,stats);
+            if (stats.tableBytes!=before) throw new AssertionError("Moved the second page on shrink");
+            replace(arena,store,tail,Layer.SOLID,1);
+            arena.flush();
+            batch.prepare(FRAME,visible,stats);
+            int[] last=new int[16];
+            glGetNamedBufferSubData(commandBuffer,compactOffset-32,last);
+            if (stats.tableBytes-before!=44 || last[6]!=(int)tail.mesh.generation
+                    || last[8]!=0 || last[14]!=(int)interior)
+                throw new AssertionError("Replaced a filtered interior when filling a gap");
             // The compact page now appears first. Both cached page indices are stale.
             var first = visible.get(0);
             store.publish(first,body,arena.upload(body,first.mesh,0,0,0));
@@ -138,6 +157,20 @@ final class TableUpdateTest {
             if (stats.tableRebuilds!=1 || stats.tableRemaps!=1 || stats.tablePatches!=1
                     || stats.retainedTableRows!=retained) throw new AssertionError("Structural edit");
             verify(batch,visible,layer,compute,stride,compute ? 0 : -1);
+            if (layer==Layer.SOLID && !compute) {
+                long before=stats.tableBytes;
+                replace(arena,store,visible.get(0),layer,0);
+                arena.flush();
+                batch.prepare(FRAME,visible,stats);
+                if (stats.tableBytes!=before || stats.retainedTableRows!=retained+23)
+                    throw new AssertionError("Repacked the page after dropping the first row");
+                verify(batch,visible,layer,false,stride,-1,1);
+                replace(arena,store,visible.get(0),layer,2);
+                arena.flush();
+                batch.prepare(FRAME,visible,stats);
+                if (stats.tableBytes-before!=stride*4+12) throw new AssertionError("Reinserted more than the head");
+                verify(batch,visible,layer,false,stride,-1);
+            }
             store.clear();
         }
         if (glGetError()!=GL_NO_ERROR) throw new AssertionError("GL error updating terrain tables");
@@ -166,11 +199,16 @@ final class TableUpdateTest {
 
     private static void verify(TerrainBatch batch, VisibleSections visible, Layer layer, boolean compute,
                                int stride, int hidden) {
+        verify(batch,visible,layer,compute,stride,hidden,0);
+    }
+
+    private static void verify(TerrainBatch batch, VisibleSections visible, Layer layer, boolean compute,
+                               int stride, int hidden, int first) {
         int size = visible.layer(layer).cardinality();
         int[] commands = new int[size*stride];
         float[] origins = new float[size*3], bounds = new float[size*8];
-        glGetNamedBufferSubData(buffer(batch,"commands"),0,commands);
-        glGetNamedBufferSubData(buffer(batch,"origins"),0,origins);
+        glGetNamedBufferSubData(buffer(batch,"commands"),4L*stride*first,commands);
+        glGetNamedBufferSubData(buffer(batch,"origins"),12L*first,origins);
         if (compute) glGetNamedBufferSubData(buffer(batch,"bounds"),0,bounds);
         int l = layer.ordinal(), slot=0;
         for (int i=0;i<visible.size();i++) {
@@ -179,7 +217,7 @@ final class TableUpdateTest {
             if (m==null) continue;
             int p=slot*stride;
             if (commands[p]!=m.count[l] || commands[p+1]!=(slot==hidden ? 0 : 1)
-                    || commands[p+2]!=m.first(l) || commands[p+3]!=m.base[l] || commands[p+4]!=slot
+                    || commands[p+2]!=m.first(l) || commands[p+3]!=m.base[l] || commands[p+4]!=slot+first
                     || origins[slot*3]!=s.x*16 || origins[slot*3+2]!=s.z*16
                     || (stride==8 && (commands[p+5]!=m.count[l] || commands[p+6]!=(int)m.generation
                         || commands[p+7]!=(int)(m.generation>>>32)))

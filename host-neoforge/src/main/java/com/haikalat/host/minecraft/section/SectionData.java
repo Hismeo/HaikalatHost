@@ -8,6 +8,7 @@ import com.haikalat.host.renderer.api.asset.Sprite;
 import com.haikalat.host.renderer.api.input.Cell;
 import com.haikalat.host.renderer.api.input.Cell.Face;
 import com.haikalat.host.renderer.api.input.BorderInput;
+import com.haikalat.host.renderer.api.input.EditInput;
 import com.haikalat.host.renderer.api.input.SectionInput.*;
 import it.unimi.dsi.fastutil.longs.LongOpenHashSet;
 import net.minecraft.client.color.block.BlockColors;
@@ -29,7 +30,7 @@ import java.util.IdentityHashMap;
 import java.util.RandomAccess;
 
 /** A lazily decoded neighborhood. All per-cell caches are reused by the worker. */
-final class SectionData implements BorderInput.View {
+final class SectionData implements BorderInput.View, EditInput {
     // The 21.1.215 model renderer repeats the first edge, 21.1.267 uses the matching edge.
     private static final boolean FIRST_EDGE = "21.1.215".equals(
             net.neoforged.fml.loading.FMLLoader.versionInfo().neoForgeVersion());
@@ -45,6 +46,7 @@ final class SectionData implements BorderInput.View {
         final boolean staticShape;
         int flags = -1;
         FixedModelSet fixed;
+        int editMaterial;
 
         Traits(BlockState state) {
             staticShape = state.getClass() == BlockState.class && !state.getBlock().hasDynamicShape();
@@ -133,13 +135,16 @@ final class SectionData implements BorderInput.View {
     private final boolean ao;
     private final LongOpenHashSet globals;
     private final ExtraGeometry geometry;
-    private final Object generation;
+    private final EditInput.Generation generation;
+    private final java.util.Set<BlockState> localModels;
+    private final int capturedParts;
     private Scratch cache;
     private LayerConsumer fluids;
     private net.minecraft.world.level.material.Fluid currentFluid;
 
     SectionData(int x, int y, int z, Region world, BlockModelShaper models, BlockColors colors,
-                boolean ao, LongOpenHashSet globals, ExtraGeometry extras,Object generation) {
+                boolean ao, LongOpenHashSet globals, ExtraGeometry extras,EditInput.Generation generation,
+                java.util.Set<BlockState> localModels, int capturedParts) {
         x0=x; y0=y; z0=z;
         this.world=world;
         this.models=models;
@@ -148,6 +153,8 @@ final class SectionData implements BorderInput.View {
         this.globals=globals;
         geometry=extras;
         this.generation=generation;
+        this.localModels=localModels;
+        this.capturedParts=capturedParts;
     }
 
     private BlockPos.MutableBlockPos position(int i) {
@@ -162,6 +169,28 @@ final class SectionData implements BorderInput.View {
     }
 
     @Override public int missingColumns() { return world.missing; }
+    @Override public EditInput.Generation editGeneration() { return geometry==null ? generation : null; }
+    @Override public boolean editAmbient() { return ao; }
+    @Override public boolean interiorOnly() { return capturedParts==1; }
+    @Override public int capturedParts() { return capturedParts; }
+
+    // Only previously evaluated, untinted vanilla models can skip emission. Never
+    // load a model, probe mod callbacks, or cache a position-dependent material.
+    @Override public int editSample(int cell) {
+        BlockState state=world.stateAt(cell);
+        int material;
+        if (state==Blocks.AIR.defaultBlockState()) material=1;
+        else if (state==Blocks.CAVE_AIR.defaultBlockState()) material=2;
+        else if (state==Blocks.VOID_AIR.defaultBlockState()) material=3;
+        else {
+            var traits=cache.known.get(state);
+            if (traits==null || traits.editMaterial<=0) return -1;
+            material=traits.editMaterial;
+        }
+        // The two light nibbles occupy bits 4..7 and 20..23.
+        return (material<<8) | world.packedLight(cell,0);
+    }
+
     @Override public int takeDependencies() { return world.takeDependencies(); }
     @Override public void beginPatch() { begin(false); }
 
@@ -247,6 +276,10 @@ final class SectionData implements BorderInput.View {
                 (fixed=FixedModelSet.bake(state,model,random,DIRECTIONS,4096-cache.variants))!=null) {
             cache.variants+=fixed.size();
             traits.model(fixed);
+            if (traits.staticShape) {
+                traits.editMaterial=EditMaterials.id(state,fixed);
+                if (traits.editMaterial>0) localModels.add(state);
+            }
             emit(fixed,state,i,candidates,output);
             return;
         }

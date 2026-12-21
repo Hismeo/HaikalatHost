@@ -18,6 +18,9 @@ public final class TerrainPage implements AutoCloseable {
     private final int[] arrays = new int[Layer.COUNT*2];
     private FaceStorage faces;
     int liveQuads, liveIndexQuads;
+    // Allocations can only shrink the largest gap. A failed first-fit search
+    // excludes every equal or larger request until the next release.
+    int vertexMiss=Integer.MAX_VALUE, indexMiss=Integer.MAX_VALUE;
     private int groupHint;
 
     public int groupHint() { return groupHint; }

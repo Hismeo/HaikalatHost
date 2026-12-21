@@ -41,10 +41,11 @@ public final class TranslucentRows {
         entered.remove(s);
     }
 
-    public void begin(FrameInput frame, boolean reordered) {
+    public void begin(FrameInput frame) {
         double dx=frame.x()-eyeX, dy=frame.y()-eyeY, dz=frame.z()-eyeZ;
-        // A pure turn preserves distances. Continue outstanding work without restarting the sweep.
-        boolean refresh = dx*dx+dy*dy+dz*dz > 1 || reordered && (dx!=0 || dy!=0 || dz!=0);
+        // Reordering does not change distances. Accumulate motion just as for a straight
+        // walk. The entered set handles rows that missed earlier camera steps.
+        boolean refresh = dx*dx+dy*dy+dz*dz > 1;
         if (refresh) {
             eyeX=frame.x(); eyeY=frame.y(); eyeZ=frame.z();
         }

@@ -38,7 +38,7 @@ public final class TerrainBatch implements AutoCloseable {
     private final int[] edits = new int[LayerChanges.MAX_PATCHES];
     private final ResidentRows resident = new ResidentRows();
     private final TableRanges ranges=new TableRanges();
-    private int used, size, x, y, z;
+    private int used, size, span, x, y, z;
     private boolean positionTails;
     private ByteBuffer scratch = MemoryUtil.memAlloc(8192);
     private long version = -1;
@@ -48,7 +48,7 @@ public final class TerrainBatch implements AutoCloseable {
         TerrainPage page;
         TerrainPage.FaceStorage output;
         boolean narrow, tails;
-        int vao, first, count;
+        int vao, first, count, previousCount;
         private int[] rows;
 
         // Opaque commands are stable within each page. No retired mesh or section
@@ -74,7 +74,8 @@ public final class TerrainBatch implements AutoCloseable {
         g.page = page;
         g.tails = false;
         g.narrow = faces != null;
-        g.first = first;
+        if (first >= 0) g.first = first; // Opaque groups keep the old offset as a placement hint.
+        g.previousCount = g.count;
         g.count = 0;
         return g;
     }
@@ -204,6 +205,7 @@ public final class TerrainBatch implements AutoCloseable {
             }
         }
         resident.begin(size, keep);
+        span = size;
         if (groupOf.length < size) groupOf = new Group[resident.capacity()];
         int capacity = Math.multiplyExact(resident.capacity(), stride + 12 + (bounds == null ? 0 : 32));
         if (scratch.capacity() < capacity) scratch = MemoryUtil.memRealloc(scratch,capacity);
@@ -230,6 +232,20 @@ public final class TerrainBatch implements AutoCloseable {
             int next = 0;
             for (int i = 0; i < used; i++) {
                 Group g = groups[i];
+                // The optional frustum compute pass indexes a dense table. Face filtering
+                // and MDI instead consume each page's exact [first, first + count) range.
+                if (bounds == null) {
+                    int spare=resident.capacity()-span, shift=g.previousCount-g.count;
+                    int start;
+                    if (g.previousCount!=0 && shift!=0 && g.first+shift>=next) {
+                        int key=g.rows[Math.max(0,-shift)];
+                        Slice mesh=list.get(key<0 ? ~key : key).mesh;
+                        Slice overlap=key<0 ? mesh.secondary(material) : mesh.primary(material);
+                        start=resident.align(next,g.first,spare,shift,overlap.generation,g.narrow);
+                    } else start=resident.pageStart(next,g.first,spare);
+                    span += start-next;
+                    next = start;
+                }
                 g.first = next;
                 for (int j = 0; j < g.count; j++) {
                     int key = g.rows[j];
@@ -251,14 +267,14 @@ public final class TerrainBatch implements AutoCloseable {
             g.vao=g.page.array(layer.ordinal(),origins.id(),g.output);
         }
         int count = resident.plan(ranges);
-        if (count == size) {
+        if (count == span) {
             // Orphan on a complete replacement. Capacity is independent of the
             // live row count so growth within this page does not move other arrays.
             int limit = resident.capacity();
             commands.allocate((long)limit*stride);
             origins.allocate((long)limit*12);
             if (bounds != null) bounds.allocate((long)limit*32);
-            transfer(0,size,true);
+            transfer(0,span,true);
             if (faces != null) faces.uploaded();
             if (bounds != null) visibility.uploaded();
             stats.tableRebuilds++;
@@ -273,10 +289,21 @@ public final class TerrainBatch implements AutoCloseable {
             // A shorter, otherwise identical table only changes the MDI draw count.
             stats.tableRemaps++;
             stats.retainedTableRows += size-count;
+            // A coalesced transfer can straddle a gap. Its bytes count, but it
+            // didn't replace a live draw in that gap.
+            if (span != size && count > 0) {
+                for (int i=1;i<used;i++) {
+                    int from=groups[i-1].first+groups[i-1].count, to=groups[i].first;
+                    if (from==to) continue;
+                    for (int j=0;j<ranges.size();j++) {
+                        stats.retainedTableRows += Math.max(0,Math.min(to,ranges.end(j))-Math.max(from,ranges.start(j)));
+                    }
+                }
+            }
         }
         if (bounds != null) draws = new GpuIndexedDrawCuller.Draws(commands,0L,size,stride);
         stats.tableBytes += (long)count * (stride + 12 + (bounds == null ? 0 : 32));
-        resident.commit(size);
+        resident.commit(span);
     }
 
     static boolean narrowIndices(int count) {
@@ -293,7 +320,7 @@ public final class TerrainBatch implements AutoCloseable {
         if (index < used && groups[index].page == page) g = groups[index];
         else {
             page.groupHint(used);
-            g = group(page,0);
+            g = group(page,-1);
         }
         if (g.narrow && !narrowIndices(mesh.count[material])) g.narrow=false;
         g.append(row);
@@ -359,7 +386,7 @@ public final class TerrainBatch implements AutoCloseable {
                 .setUniformVec3(program, "EyeCell", faces.eyeCell)
                 .setUniformInt(program, "AllowCulling", faces.filtered() ? 1 : 0);
         boolean partial=faces.partialCount()>0;
-        if (!partial) ranges.full(size);
+        if (!partial) ranges.full(span);
         else if (faces.remapped()) stats.faceRemapUpdates++;
         else stats.facePatchUpdates++;
         for (int i=0;i<used;i++) {

@@ -17,6 +17,7 @@
     "access.AgeablePartsMixin",
     "access.ParticleQueuesMixin",
     "access.QuadAccessMixin",
+    "update.BlockEntityRevisionMixin",
     "update.ClientMetricsMixin"
   ],
   "injectors": {

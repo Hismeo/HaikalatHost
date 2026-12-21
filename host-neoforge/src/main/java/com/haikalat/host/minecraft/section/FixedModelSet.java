@@ -55,6 +55,11 @@ final class FixedModelSet {
 
     int size() { return variants.length; }
 
+    boolean local() {
+        for (var variant:variants) if (!variant.local()) return false;
+        return true;
+    }
+
     boolean intersects(int candidates) { return (available & (candidates | 64)) != 0; }
 
     FixedBlockModel select(BlockState state,BlockPos pos,RandomSource random) {

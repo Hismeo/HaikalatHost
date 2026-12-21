@@ -1,5 +1,6 @@
 package com.haikalat.host.renderer.terrain.section;
 
+import com.haikalat.host.renderer.api.asset.Layer;
 import com.haikalat.host.renderer.api.input.Cell.Face;
 import com.haikalat.host.renderer.terrain.mesh.BorderMesh;
 import com.haikalat.host.renderer.terrain.mesh.SectionMesh;
@@ -33,6 +34,7 @@ public final class Section {
     public long connectivity;
     public long[] local = SectionMesh.NO_ENTITIES, global = SectionMesh.NO_ENTITIES;
     public Slice mesh;
+    private int layerMask;
     // A new snapshot can be in flight while its missing columns arrive.
     public BorderMesh border;
     public int awaitingColumns, borderChanges;
@@ -81,6 +83,18 @@ public final class Section {
         this.row = row;
         if (changed && alive && compiled && flags != null) flags.set(y, row >= 0);
     }
+
+    /** Membership belongs to a published mesh, not to its changing traversal row. */
+    void installMesh(Slice next) {
+        int mask=0;
+        if (next!=null) for (int i=0;i<Layer.COUNT;i++) {
+            if (next.present(i)) mask|=1<<i;
+        }
+        mesh=next;
+        layerMask=mask;
+    }
+
+    public int layerMask() { return layerMask; }
 
     public double distance(double eyeX, double eyeY, double eyeZ) {
         double a = (x*16+8) - eyeX, b = (y*16+8) - eyeY, c = (z*16+8) - eyeZ;
@@ -171,7 +185,7 @@ public final class Section {
         // ticket must not retain that column or any of the remaining world.
         west = east = north = south = down = up = null;
         clearBorder();
-        mesh = null;
+        installMesh(null);
         row = -1;
     }
 }

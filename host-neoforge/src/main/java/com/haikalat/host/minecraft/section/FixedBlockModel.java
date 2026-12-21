@@ -34,6 +34,13 @@ final class FixedBlockModel {
 
     int available() { return available; }
 
+    boolean local() {
+        if (layers.length!=1 || layers[0]==Layer.TRIPWIRE) return false;
+        for (var group:faces) if (group!=null)
+            for (var q:group.quads) if (q.color>=0) return false;
+        return true;
+    }
+
     static boolean staticParts(MultiPartBakedModel model) {
         // This includes the default child that delegates the AO decision, even when
         // its selector does not match. Never try a dynamic child to see if it is stable.

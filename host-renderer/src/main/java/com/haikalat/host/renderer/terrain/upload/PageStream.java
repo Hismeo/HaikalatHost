@@ -19,10 +19,12 @@ final class PageStream implements AutoCloseable {
         void release() {
             if (range != null) {
                 range.close();
+                page.vertexMiss=Integer.MAX_VALUE;
                 page.liveQuads -= quads;
             }
             if (order != null) {
                 order.close();
+                page.indexMiss=Integer.MAX_VALUE;
                 page.liveIndexQuads -= indexQuads;
             }
         }
@@ -75,6 +77,7 @@ final class PageStream implements AutoCloseable {
             TerrainPage page = i < 0 ? preferred : pages.get(i);
             if (i >= 0 && page == preferred) continue;
             int quads = stable != null && stable.page == page ? verticesToWrite : total;
+            if (quads>=page.vertexMiss || indexQuads>=page.indexMiss) continue;
             // A replacement needs a second live allocation until its predecessor's fence.
             // Leave <1% on fixed pages for these edits. Skip full pages without walking their holes.
             if (page.liveQuads != 0) {
@@ -84,12 +87,16 @@ final class PageStream implements AutoCloseable {
             }
             if (indexQuads > page.space.capacity() - page.liveIndexQuads) continue;
             var range = quads == 0 ? null : page.space.tryAllocate(quads);
-            if (quads != 0 && range == null) continue;
+            if (quads != 0 && range == null) {
+                page.vertexMiss=quads;
+                continue;
+            }
             BufferArena.Allocation order = null;
             try {
                 if (indexQuads != 0) {
                     order = page.indexSpace.tryAllocate(indexQuads);
                     if (order == null) {
+                        page.indexMiss=indexQuads;
                         if (range != null) range.close();
                         continue;
                     }
@@ -132,6 +139,33 @@ final class PageStream implements AutoCloseable {
 
     void append(int[] data) { vertices.put(data); }
     void append(int[] data, int words) { vertices.put(data,0,words); }
+
+    /** One coalesced change to a range whose previous GPU reader has completed. */
+    void patch(Allocation range, int[] data, int from, int end) {
+        if (from==end) return;
+        if (from<0 || from>end || end>range.quads*wordsPerQuad)
+            throw new IllegalArgumentException("Patch outside allocation");
+        flush();
+        long offset=((long)range.range.offset()*wordsPerQuad+from)*Integer.BYTES;
+        int length=end-from;
+        var target=range.page.vertices;
+        var mapped=transfer==null ? null : transfer.acquire(length);
+        if (mapped!=null) {
+            mapped.put(data,from,length);
+            transfer.submit(target,offset);
+        } else {
+            scratch=ensure(scratch,length);
+            try {
+                scratch.clear().put(data,from,length).flip();
+                if (transfer!=null) transfer.spill(scratch,target,offset);
+                else target.update(offset,scratch);
+            } finally {
+                vertices=scratch.clear();
+            }
+        }
+        counters.vertexUploads+=(long)length*Integer.BYTES;
+        counters.vertexWrites++;
+    }
     void order(TranslucentOrder order) { order.write(indices); }
 
     void flush() {

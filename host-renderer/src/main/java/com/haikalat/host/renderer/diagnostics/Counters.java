@@ -41,6 +41,9 @@ public final class Counters {
     public long indexUpdates, emptySections, emptyBatches, nativeBatches, retainedBatches;
     public long lightRegions, lightRows, extraAdmissions, earlyAir, earlyConnectivity;
     public long vertexUploads, indexUploads, vertexWrites, indexWrites, fenceIssued, fenceComplete;
+    public long reusedEditRows, interiorCaptures, partialCaptures, skippedCaptureParts;
+    public long mixedEditReuses, mixedEditSavedBytes;
+    public long editPatches, editUnchanged, editSavedBytes;
     public long transferCopies, transferBytes, transferPeak, transferFallbackBytes, transferBusy;
     public long transferIssued, transferComplete;
     public long visibleUpdates, traversals, indexedDraws, drawGroups, reused, translated;
@@ -121,6 +124,11 @@ public final class Counters {
                 + " weatherInstances=" + weatherInstances + " weatherBytes=" + weatherBytes + " weatherGroups=" + weatherGroups
                 + " atlasUploads=" + atlasUploads + " atlasInstances=" + atlasInstances
                 + " modelGroups=" + modelGroups + " modelBytes=" + modelBytes + " modelFallbacks=" + modelFallbacks
+                + " reusedEditRows=" + reusedEditRows
+                + " interiorCaptures=" + interiorCaptures
+                + " partialCaptures=" + partialCaptures + " skippedCaptureParts=" + skippedCaptureParts
+                + " mixedEditReuses=" + mixedEditReuses + " mixedEditSavedBytes=" + mixedEditSavedBytes
+                + " editPatches=" + editPatches + " editUnchanged=" + editUnchanged + " editSavedBytes=" + editSavedBytes
                 + " reused=" + reused + " indexUpdates=" + indexUpdates + " empty=" + emptySections + stream.report()
                 + " emptyBatches=" + emptyBatches + " nativeBatches=" + nativeBatches + " retainedBatches=" + retainedBatches
                 + queued.report("queue") + admission.report("admission") + dependencies.report("dependencies")

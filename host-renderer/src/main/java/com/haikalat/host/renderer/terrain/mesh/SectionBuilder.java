@@ -4,6 +4,7 @@ import com.haikalat.host.renderer.api.asset.Layer;
 import com.haikalat.host.renderer.api.input.BorderInput;
 import com.haikalat.host.renderer.api.input.Cell;
 import com.haikalat.host.renderer.api.input.Cell.Face;
+import com.haikalat.host.renderer.api.input.EditInput;
 import com.haikalat.host.renderer.api.input.SectionInput;
 import com.haikalat.host.renderer.terrain.visibility.flood.SectionFlood;
 import it.unimi.dsi.fastutil.longs.LongArrayList;
@@ -55,6 +56,11 @@ public final class SectionBuilder implements SectionInput.ModelSink, SectionInpu
 
     public SectionMesh build(SectionInput.Snapshot snapshot, int sx, int sy, int sz, BooleanSupplier cancelled,
                              BorderMesh previous, int changes, BorderMesh next) {
+        return build(snapshot,sx,sy,sz,cancelled,previous,changes,next,null);
+    }
+
+    public SectionMesh build(SectionInput.Snapshot snapshot, int sx, int sy, int sz, BooleanSupplier cancelled,
+                             BorderMesh previous, int changes, BorderMesh next, EditRows edits) {
         Arrays.fill(used, 0);
         lighting.reset();
         local.clear();
@@ -73,7 +79,13 @@ public final class SectionBuilder implements SectionInput.ModelSink, SectionInpu
                 globals = previous.global;
             } else {
                 int count = rows.scan(data, cancelled);
-                if (count < 0 || !buildCells(sx,sy,sz,cancelled,next)) return null;
+                if (count < 0) return null;
+                if (edits!=null) {
+                    if (next!=null) throw new IllegalStateException("Edit cache cannot own repair rows");
+                    edits.begin((EditInput)data);
+                }
+                if (!buildCells(sx,sy,sz,cancelled,next,edits)) return null;
+                if (edits!=null) edits.complete();
                 connectivity = count < SectionMesh.FLOOD_THRESHOLD ? SectionMesh.OPEN
                         : count == 4096 ? 0 : flood.resolve(rows.occupied);
                 locals = local.isEmpty() ? SectionMesh.NO_ENTITIES : local.toLongArray();
@@ -168,11 +180,29 @@ public final class SectionBuilder implements SectionInput.ModelSink, SectionInpu
         return new SectionMesh(layers,connectivity,locals,globals,size,mask,bounds,drawCounts,partition);
     }
 
-    private boolean buildCells(int sx, int sy, int sz, BooleanSupplier cancelled, BorderMesh next) {
+    private boolean buildCells(int sx, int sy, int sz, BooleanSupplier cancelled, BorderMesh next, EditRows edits) {
         for (z = 0; z < 16; z++) {
             if (cancelled.getAsBoolean()) return false;
             for (y = 0; y < 16; y++) {
-                for (int bits = rows.select(data,y,z); bits != 0; bits &= bits - 1) {
+                int bits=rows.select(data,y,z);
+                if (bits==0) continue;
+                if (edits!=null) {
+                    System.arraycopy(used,0,before,0,used.length);
+                    int mask=edits.match((EditInput)data,y,z);
+                    if (mask!=0) {
+                        int row=z*16+y, offset=0;
+                        for (;mask!=0;mask&=mask-1) {
+                            int layer=Integer.numberOfTrailingZeros(mask);
+                            int n=edits.length(row,layer);
+                            int at=reserve(layer,n/SectionMesh.WORDS);
+                            edits.copy(row,offset,words[layer],at,n);
+                            offset+=n;
+                        }
+                        edits.retain((EditInput)data,y,z,words,before,used,true);
+                        continue;
+                    }
+                }
+                for (; bits != 0; bits &= bits - 1) {
                     x = Integer.numberOfTrailingZeros(bits);
                     cell = Cell.index(x,y,z);
                     int flags = rows.flags(y,z,x);
@@ -183,6 +213,7 @@ public final class SectionBuilder implements SectionInput.ModelSink, SectionInpu
                     emit(flags,(flags & Cell.SOLID) != 0 ? rows.candidates(x) : 63);
                     if (next != null) record(next);
                 }
+                if (edits!=null) edits.retain((EditInput)data,y,z,words,before,used,false);
             }
         }
         return true;
@@ -323,9 +354,11 @@ public final class SectionBuilder implements SectionInput.ModelSink, SectionInpu
         int[] dst = words[i];
         if (end > dst.length) {
             if (words != body) words[i]=Arrays.copyOf(dst,Math.max(1024,dst.length*2));
-            else if (dst.length==0) words[i]=exchange.acquire(i,preferred[i]);
+            else if (dst.length==0) words[i]=exchange.acquire(i,Math.max(preferred[i],end));
             else if (exchange!=null && !compact) words[i]=exchange.grow(i,dst,p);
             else words[i]=Arrays.copyOf(dst,dst.length*2);
+            // A cached row can span many quads, including a borrowed undersized buffer.
+            if (words[i].length<end) words[i]=Arrays.copyOf(words[i],end);
         }
         return p;
     }

@@ -921,6 +921,34 @@ class BuildSchedulerTest {
         return rows;
     }
 
+    @Test void discardedEditsPayForDequeueWorkButNotForUploadCapacity() throws Exception {
+        var rows = edits(3);
+        var frame = Inputs.frame(1,1,1);
+        var budget = BuildScheduler.class.getDeclaredField("budget");
+        budget.setAccessible(true);
+        budget.set(scheduler,new com.kaleblangley.haikalat.gpu.transfer.UploadBudget(1,1));
+        for (int i=0; i<2; i++) scheduler.dirty(rows.get(i),true);
+        scheduler.publishEdits(frame);
+        assertEquals(2,counts.discarded);
+        assertEquals(0,counts.uploads);
+        assertEquals(1,scheduler.readyToUpload());
+        scheduler.publishEdits(frame);
+        assertEquals(1,scheduler.readyToUpload(),"A second publish must not renew the frame allowance");
+        scheduler.beginFrame(frame);
+        assertEquals(1,counts.uploads);
+        assertFalse(rows.getLast().dirty);
+    }
+
+    @Test void staleHeadDoesNotTakeFirstLargeUploadException() throws Exception {
+        var rows=completed(new UploadInput(2,1),2);
+        scheduler.dirty(rows.getFirst(),true);
+        scheduler.publishEdits(Inputs.frame(1,1,1));
+        assertEquals(1,counts.discarded);
+        assertEquals(1,counts.uploads);
+        assertTrue(staged.getFirst().bytes() > (4<<20));
+        assertFalse(rows.getLast().dirty);
+    }
+
     /** For tests of other limits, exclude class loading and GC from the time limit. */
     private void transferTime(long nanos) {
         try {

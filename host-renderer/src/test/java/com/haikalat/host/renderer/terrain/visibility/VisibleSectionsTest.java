@@ -1,16 +1,121 @@
 package com.haikalat.host.renderer.terrain.visibility;
 
 import com.haikalat.host.renderer.diagnostics.Counters;
+import com.haikalat.host.renderer.api.asset.Layer;
+import com.haikalat.host.renderer.api.input.Cell.Face;
 import com.haikalat.host.renderer.scene.Frustum;
 import com.haikalat.host.renderer.terrain.Inputs;
 import com.haikalat.host.renderer.terrain.mesh.SectionMesh;
+import com.haikalat.host.renderer.terrain.section.Section;
 import com.haikalat.host.renderer.terrain.section.SectionStore;
+import com.haikalat.host.renderer.terrain.upload.TerrainArena.Slice;
 import com.haikalat.host.renderer.terrain.visibility.flood.SectionFlood;
 import java.util.Arrays;
+import org.joml.Matrix4f;
 import org.junit.jupiter.api.Test;
 import static org.junit.jupiter.api.Assertions.*;
 
 class VisibleSectionsTest {
+    @Test void movingAndTurningKeepsExactLayerMembershipAndWaterQueueOrder() throws Exception {
+        var store=new SectionStore(s->{});
+        var source=new Inputs() { public boolean loaded(int x,int z) { return true; } };
+        store.synchronize(Inputs.frame(2,6,8),source);
+        var constructor=Slice.class.getDeclaredConstructors()[0];
+        constructor.setAccessible(true);
+        for (int x=-4;x<=4;x++) for (int z=-4;z<=4;z++) {
+            var body=(Slice)constructor.newInstance(SectionMesh.EMPTY,null,null,null,null,1L,null);
+            body.count[Layer.CUTOUT.ordinal()]=6;
+            var mesh=(Slice)constructor.newInstance(SectionMesh.EMPTY,null,null,null,null,2L,(x&1)==0?body:null);
+            mesh.count[Layer.SOLID.ordinal()]=6;
+            if ((z&3)!=1) mesh.count[Layer.TRANSLUCENT.ordinal()]=6;
+            store.publish(store.find(x,0,z),SectionMesh.EMPTY,mesh);
+        }
+        var frustum=new Frustum();
+        var list=new VisibleSections(new Counters());
+        var previous=new java.util.ArrayList<Section>();
+        var water=new java.util.BitSet();
+        var reference=new TranslucentRows(previous,water);
+        var projection=new Matrix4f().perspective(1.2f,16f/9,.05f,256);
+        int shifts=0;
+        for (int step=0;step<80;step++) {
+            var base=Inputs.frame(2+step*.1,6,8+Math.sin(step*.05));
+            var frame=base.refresh(new Matrix4f().rotateY(step*.17f),projection,base.rotation());
+            frustum.update(frame);
+            boolean changed=list.update(store,frame,frustum);
+            if (changed) shifts++;
+            // Reconstruct the original suffix behavior from slice contents, ignoring cached masks.
+            for (Section s:previous) if (s.row<0) reference.set(s,false);
+            previous.clear();
+            water.clear();
+            for (int i=0;i<list.size();i++) {
+                var s=list.get(i);
+                previous.add(s);
+                if (s.mesh!=null && s.mesh.present(Layer.TRANSLUCENT.ordinal())) {
+                    water.set(i);
+                    reference.set(s,true);
+                }
+            }
+            if (step%7==3) {
+                var s=list.get(0);
+                store.publish(s,SectionMesh.EMPTY,null);
+                reference.set(s,false);
+                water.clear(0);
+            }
+            for (Layer layer:Layer.values()) {
+                var expected=new java.util.BitSet();
+                for (int i=0;i<list.size();i++) {
+                    var mesh=list.get(i).mesh;
+                    if (mesh!=null && mesh.present(layer.ordinal())) expected.set(i);
+                }
+                assertEquals(expected,list.layer(layer));
+            }
+            reference.begin(frame);
+            list.water().begin(frame);
+            for (var s=reference.next();s!=null;s=reference.next()) {
+                assertSame(s,list.water().next());
+                reference.complete(s);
+                list.water().complete(s);
+            }
+            assertNull(list.water().next());
+            assertEquals(reference.drained(),list.water().drained());
+        }
+        assertTrue(shifts>50);
+    }
+
+    @Test void aHiddenBodyNeedsAPublishedSolidCrossingAndTheSameView() {
+        var store=new SectionStore(m -> fail());
+        var source=new Inputs() { public boolean loaded(int x,int z) { return x==0 && z>=-2 && z<=0; } };
+        var base=Inputs.frame(8,8,8);
+        var perspective=new Matrix4f().perspective(1,1,.05f,100);
+        var frame=base.refresh(base.view(),perspective,base.rotation());
+        assertNull(VisibleSections.corridor(base,0,0,-2));
+        assertNull(VisibleSections.corridor(frame,0,0,-1));
+        assertNull(VisibleSections.corridor(frame,1,0,-2));
+        assertEquals(Face.NORTH,VisibleSections.corridor(frame,0,0,-2));
+        assertEquals(Face.UP,VisibleSections.corridor(frame,0,2,0));
+        assertEquals(Face.WEST,VisibleSections.corridor(frame,-2,0,0));
+        var list=new VisibleSections(new Counters());
+        var frustum=new Frustum();
+        frustum.update(frame);
+        store.synchronize(frame,source);
+        var wall=store.find(0,0,-1);
+        var target=store.find(0,0,-2);
+        store.publish(wall,new SectionMesh(SectionMesh.EMPTY.layers(),0,new long[0],new long[0],0),null);
+        store.publish(target,SectionMesh.EMPTY,null);
+        list.update(store,frame,frustum);
+        assertFalse(list.blocked(store,target,frame));
+        list.layer(Layer.SOLID).set(wall.row);
+        assertTrue(list.blocked(store,target,frame));
+        var turn=frame.refresh(new Matrix4f().rotateY(.01f),perspective,frame.rotation());
+        assertFalse(list.blocked(store,target,turn));
+        wall.dirty=true;
+        assertFalse(list.blocked(store,target,frame));
+        wall.dirty=false;
+        store.publish(wall,SectionMesh.EMPTY,null);
+        list.update(store,frame,frustum);
+        assertFalse(list.blocked(store,target,frame));
+    }
+
     @Test void connectivityFoldMatchesEveryCombinationOfEntranceFaces() {
         var random=new java.util.Random(20261218);
         for (int iteration=0;iteration<4096;iteration++) {

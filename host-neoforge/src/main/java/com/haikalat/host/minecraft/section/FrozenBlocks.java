@@ -2,6 +2,7 @@ package com.haikalat.host.minecraft.section;
 
 import net.minecraft.util.SimpleBitStorage;
 import net.minecraft.util.ZeroBitStorage;
+import net.minecraft.world.level.block.Blocks;
 import net.minecraft.world.level.block.state.BlockState;
 import net.minecraft.world.level.chunk.HashMapPalette;
 import net.minecraft.world.level.chunk.LinearPalette;
@@ -38,6 +39,45 @@ final class FrozenBlocks {
 
     int choices() { return custom==null ? palette.length : 0; }
     BlockState choice(int index) { return palette[index]; }
+
+    private static boolean air(BlockState state) {
+        return state==Blocks.AIR.defaultBlockState() || state==Blocks.CAVE_AIR.defaultBlockState()
+                || state==Blocks.VOID_AIR.defaultBlockState();
+    }
+
+    /** Never invoke a callback to classify an unused palette entry. */
+    boolean local(java.util.Set<BlockState> verified) {
+        if (custom!=null) return false;
+        // Pane connections can leave unused states behind. Only in that case
+        // inspect the packed indices, including the partial final word.
+        long[] unknown=null;
+        for (int i=0;i<palette.length;i++) {
+            var state=palette[i];
+            if (air(state) || verified.contains(state)) continue;
+            if (bits==0) return false;
+            if (unknown==null) unknown=new long[(palette.length+63)>>>6];
+            unknown[i>>>6]|=1L<<i;
+        }
+        return unknown==null || unused(words,bits,unknown);
+    }
+
+    static boolean unused(long[] words,int bits,long[] unknown) {
+        int count=0, perWord=64/bits, mask=(1<<bits)-1;
+        for (long word:words) {
+            int end=Math.min(count+perWord,4096);
+            while (count<end) {
+                int index=(int)word&mask;
+                if ((unknown[index>>>6] & (1L<<index))!=0) return false;
+                count++;
+                word>>>=bits;
+            }
+        }
+        return true;
+    }
+
+    int footprint() {
+        return bits==0 ? CellAddress.ALL : CellAddress.footprint(i -> !air(get(i)));
+    }
 
     /** The center is scanned in full. Decode it sequentially, skipping the padding
      * at the high end of each storage word. Neighbours remain lazily addressed. */

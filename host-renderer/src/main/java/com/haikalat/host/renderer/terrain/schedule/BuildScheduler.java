@@ -1,11 +1,14 @@
 package com.haikalat.host.renderer.terrain.schedule;
 
 import com.haikalat.host.renderer.api.input.BorderInput;
+import com.haikalat.host.renderer.api.input.Cell;
+import com.haikalat.host.renderer.api.input.EditInput;
 import com.haikalat.host.renderer.api.input.FrameInput;
 import com.haikalat.host.renderer.api.input.RenderOptions;
 import com.haikalat.host.renderer.api.input.SectionInput;
 import com.haikalat.host.renderer.diagnostics.Counters;
 import com.haikalat.host.renderer.terrain.mesh.BorderMesh;
+import com.haikalat.host.renderer.terrain.mesh.EditRows;
 import com.haikalat.host.renderer.terrain.mesh.SectionBuilder;
 import com.haikalat.host.renderer.terrain.mesh.MeshExchange;
 import com.haikalat.host.renderer.terrain.mesh.SectionMesh;
@@ -29,7 +32,7 @@ import static com.haikalat.host.renderer.terrain.lifecycle.TerrainFailures.rethr
 /** The owner thread captures inputs and publishes the GPU result. Workers return immutable CPU meshes. */
 public final class BuildScheduler implements AutoCloseable {
     private record Result(Section section, long ticket, SectionMesh mesh, long captureStart, long enqueued,
-                          long started, long finished, BorderMesh next, Throwable error) {}
+                          long started, long finished, BorderMesh next, int reusedRows, Throwable error) {}
     private record Job(BuildScheduler owner, Section section, long ticket, long captureStart, long enqueued,
                        SectionInput.Snapshot snapshot, BorderMesh previous, int changes, BorderMesh next,
                        long sequence, long rank, boolean playerEdit) implements Runnable, Comparable<Job> {
@@ -50,6 +53,7 @@ public final class BuildScheduler implements AutoCloseable {
     private final ObjectLinkedOpenHashSet<Section> waiting = new ObjectLinkedOpenHashSet<>();
     private final ThreadLocal<SectionBuilder> builders;
     private final MeshExchange exchange;
+    private final EditRows.Cache editCache=new EditRows.Cache();
     private final int workers;
     private final ThreadPoolExecutor pool;
     private final SectionStore store;
@@ -60,6 +64,9 @@ public final class BuildScheduler implements AutoCloseable {
     private double buildNs = 1_000_000, bytesPerMesh = 96*1024, uploadNs = 80_000;
     private final AdmissionWindow window = new AdmissionWindow();
     private static final long UPLOAD_NS = 1_000_000L;
+    // Dequeue work includes discarded tickets and unchanged repairs. It must not
+    // consume the first real upload's byte exception or bias the upload estimator.
+    private int dequeued;
     private long transferNanos;
     private UploadBudget budget;
     private int uploaded;
@@ -165,6 +172,7 @@ public final class BuildScheduler implements AutoCloseable {
         if (publishing) throw new IllegalStateException("Nested terrain publication");
         budget=null;
         uploaded=0;
+        dequeued=0;
         uploadedBytes=transferNanos=0;
         publish(f,false);
     }
@@ -245,7 +253,14 @@ public final class BuildScheduler implements AutoCloseable {
                     if (closed || !s.alive || !air && !readyToCapture(source,s,f)) continue;
                     ticket = s.inFlight = s.revision;
                     long captureStart = System.nanoTime();
-                    var snapshot = air ? null : source.capture(s.x,s.y,s.z);
+                    var snapshot = air ? null : s.urgent && s.border==null
+                            ? source.captureEdit(s.x,s.y,s.z) : source.capture(s.x,s.y,s.z);
+                    if (snapshot instanceof EditInput edit) {
+                        int parts=edit.capturedParts();
+                        if (parts==1) counters.interiorCaptures++;
+                        if (parts>1 && parts<27) counters.partialCaptures++;
+                        counters.skippedCaptureParts+=27-parts;
+                    }
                     if (snapshot == null && capturing(s,ticket)) {
                         boolean affected = store.affectsTraversal(s,SectionMesh.OPEN);
                         if (capturing(s,ticket)) {
@@ -367,13 +382,19 @@ public final class BuildScheduler implements AutoCloseable {
         long start = System.nanoTime();
         Section s = job.section;
         try {
+            long key=Cell.section(s.x,s.y,s.z);
+            EditRows rows=job.playerEdit && job.previous==null && job.next==null
+                    && job.snapshot instanceof EditInput input && input.editGeneration()!=null
+                    ? editCache.take(key) : null;
             var mesh = builders.get().build(job.snapshot,s.x,s.y,s.z,
                     () -> closed || s.revision != job.ticket || Thread.currentThread().isInterrupted(),
-                    job.previous,job.changes,job.next);
+                    job.previous,job.changes,job.next,rows);
+            int reused=rows==null ? 0 : rows.reused();
+            if (mesh!=null && rows!=null) editCache.put(key,rows);
             long finished = System.nanoTime();
-            completed.add(new Result(s,job.ticket,mesh,job.captureStart,job.enqueued,start,finished,job.next,null));
+            completed.add(new Result(s,job.ticket,mesh,job.captureStart,job.enqueued,start,finished,job.next,reused,null));
         } catch (Throwable error) {
-            completed.add(new Result(s,job.ticket,null,0,0,0,0,null,error));
+            completed.add(new Result(s,job.ticket,null,0,0,0,0,null,0,error));
         }
     }
 
@@ -397,11 +418,14 @@ public final class BuildScheduler implements AutoCloseable {
         if (publishing) throw new IllegalStateException("Nested terrain publication");
         if (closed || transferNanos >= UPLOAD_NS || edits.isEmpty() && (editsOnly || results.isEmpty())) return;
         var budget = uploadBudget();
-        if (uploaded>=budget.maxRequests() || uploadedBytes>=budget.maxBytes()) return;
+        if (uploaded>=budget.maxRequests() || uploadedBytes>=budget.maxBytes() || dequeued>=budget.maxRequests()*2) return;
         publishing = true;
+        long start = System.nanoTime();
         try {
-            publishBatch(f,editsOnly,budget);
+            publishBatch(f,editsOnly,budget,start);
         } finally {
+            // Even a batch without any GPU writes spent render-thread time.
+            transferNanos+=System.nanoTime()-start;
             publishing = false;
         }
     }
@@ -410,13 +434,13 @@ public final class BuildScheduler implements AutoCloseable {
         return result.mesh == null || result.mesh.unchanged() ? 0 : result.mesh.bytes();
     }
 
-    private void publishBatch(FrameInput f, boolean editsOnly, UploadBudget budget) {
+    private void publishBatch(FrameInput f, boolean editsOnly, UploadBudget budget, long start) {
         int done = 0;
-        long bytes = 0, start = System.nanoTime();
+        long bytes = 0;
         boolean flushed = false;
         Throwable failure = null;
         try {
-            while (!closed && uploaded+done < budget.maxRequests()) {
+            while (!closed && uploaded+done < budget.maxRequests() && dequeued < budget.maxRequests()*2) {
                 // Only the owner removes entries. Keep the chosen queue through
                 // the budget check even if a worker finishes another edit.
                 boolean editReady = editsOnly || !edits.isEmpty();
@@ -424,9 +448,9 @@ public final class BuildScheduler implements AutoCloseable {
                 var completed = editReady && (!competing || consecutiveEdits < ReadySections.BURST) ? edits : results;
                 Result result = completed.peek();
                 if (result == null) break;
+                if (dequeued!=0 && transferNanos+System.nanoTime()-start>=UPLOAD_NS) break;
                 int size = uploadSize(result);
                 if (uploaded+done!=0) {
-                    if (transferNanos+System.nanoTime()-start>=UPLOAD_NS) break;
                     long left = budget.maxBytes()-uploadedBytes-bytes;
                     if (size>left) {
                         if (editsOnly) break;
@@ -444,6 +468,7 @@ public final class BuildScheduler implements AutoCloseable {
                     }
                 }
                 completed.remove();
+                dequeued++;
                 if (!editsOnly) consecutiveEdits = completed==edits && competing
                         ? Math.min(ReadySections.BURST,consecutiveEdits+1) : 0;
                 inFlight--;
@@ -456,8 +481,10 @@ public final class BuildScheduler implements AutoCloseable {
                 int index = done++;
                 batch[index] = result;
                 uploadStart[index] = System.nanoTime();
-                slices[index] = size == 0 && s.mesh == null ? null : arena.upload(result.mesh,s.mesh,(float)(f.x() - s.x*16),
-                        (float)(f.y() - s.y*16),(float)(f.z() - s.z*16));
+                float dx=(float)(f.x()-s.x*16), dy=(float)(f.y()-s.y*16), dz=(float)(f.z()-s.z*16);
+                slices[index] = size == 0 && s.mesh == null ? null
+                        : completed==edits ? arena.uploadEdit(result.mesh,s.mesh,dx,dy,dz)
+                        : arena.upload(result.mesh,s.mesh,dx,dy,dz);
             }
             if (done == 0) return;
             if (!closed) {
@@ -486,7 +513,6 @@ public final class BuildScheduler implements AutoCloseable {
             long cost = System.nanoTime()-start;
             uploaded+=done;
             uploadedBytes+=bytes;
-            transferNanos+=cost;
             uploadNs += (Math.min(cost/(double)done, UPLOAD_NS/4.0) - uploadNs)*.125;
             counters.uploadBatch.add(cost);
             counters.uploads += done;
@@ -586,6 +612,7 @@ public final class BuildScheduler implements AutoCloseable {
 
     private void account(Result result, long uploadStart) {
         Section s = result.section;
+        counters.reusedEditRows+=result.reusedRows;
         // Only accepted tickets contribute. The dependency interval includes retry latency.
         long firstCheck = s.blockedAt == 0 ? result.captureStart : s.blockedAt;
         counters.queued.add(result.started - s.markedAt);

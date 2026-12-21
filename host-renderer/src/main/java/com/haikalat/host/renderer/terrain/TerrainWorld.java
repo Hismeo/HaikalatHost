@@ -58,7 +58,7 @@ public final class TerrainWorld implements AutoCloseable {
         scheduler.publishEdits(frame);
         // All uploads, including late edits, own indices prepared for this eye.
         // The bounded sweep only has to revisit previously published orders.
-        sort(frame, reorder);
+        sort(frame);
         if (store.queries().publish() || reorder) {
             locals.clear();
             globals.clear();
@@ -68,9 +68,9 @@ public final class TerrainWorld implements AutoCloseable {
         ready = scheduler.drained() && visible.current(store) && visible.water().drained();
     }
 
-    private void sort(FrameInput f, boolean reorder) {
+    private void sort(FrameInput f) {
         var rows = visible.water();
-        rows.begin(f, reorder);
+        rows.begin(f);
         for (var s=rows.next(); s!=null; s=rows.next()) {
             float x=(float)(f.x()-s.x*16), y=(float)(f.y()-s.y*16), z=(float)(f.z()-s.z*16);
             if (s.mesh==null || !s.mesh.needsSort(x,y,z)) {

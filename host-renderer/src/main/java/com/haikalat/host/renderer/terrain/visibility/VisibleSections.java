@@ -74,11 +74,50 @@ public final class VisibleSections implements SectionStore.Traversal {
         return pendingFrom == Integer.MAX_VALUE && changes == store.changes() && !store.pendingArrivals();
     }
 
+    /** A missing row alone could be an unloaded path, a clipped region or a frustum rejection.
+     * In a straight column every ray to the target must cross the intermediate sections
+     * from one face to the opposite face. Require a selected, solid, closed crossing. */
+    public boolean blocked(SectionStore store, Section target, FrameInput f) {
+        if (target.visit == epoch || !smart || !f.smartCulling() || radius != f.radius() || !sameView(f)) return false;
+        Face step = corridor(f,target.x,target.y,target.z);
+        if (step == null) return false;
+        Section s = store.find(cx,cy,cz);
+        if (s == null) return false;
+        while ((s = s.adjacent(step)) != null && s != target) {
+            if (s.row < 0 || !s.alive || !s.compiled || s.dirty || s.awaitingColumns != 0) return false;
+            if ((open(s.connectivity,step.oppositeBit()) & step.bit) == 0)
+                return layer(Layer.SOLID).get(s.row);
+        }
+        return false;
+    }
+
+    static Face corridor(FrameInput f, int x, int y, int z) {
+        // Reject displaced or non-perspective eyes, including incompatible projection hooks.
+        var p = f.projection();
+        var v = f.view();
+        if (p.m23() != -1 || p.m33() != 0 || p.m30() != 0 || p.m31() != 0
+                || v.m30() != 0 || v.m31() != 0 || v.m32() != 0 || v.m33() != 1) return null;
+        int dx = x - f.sectionX(), dy = y - f.sectionY(), dz = z - f.sectionZ();
+        if (Math.abs(dx) > 1 && inside(f.y(),y) && inside(f.z(),z)) return dx > 0 ? Face.EAST : Face.WEST;
+        if (Math.abs(dy) > 1 && inside(f.x(),x) && inside(f.z(),z)) return dy > 0 ? Face.UP : Face.DOWN;
+        if (Math.abs(dz) > 1 && inside(f.x(),x) && inside(f.y(),y)) return dz > 0 ? Face.SOUTH : Face.NORTH;
+        return null;
+    }
+
+    private static boolean inside(double position, int section) {
+        double local = position - section * 16.0;
+        return local > .01 && local < 15.99;
+    }
+
+    private boolean sameView(FrameInput f) {
+        return x == f.x() && y == f.y() && z == f.z()
+                && view.equals(f.view()) && projection.equals(f.projection());
+    }
+
     /** Prepare only reachability and frustum bits. Sky callbacks still see the published rows.
      * Keep the earliest changed prefix across camera edits, new meshes and interrupted views. */
     public void prepare(SectionStore store, FrameInput f, Frustum frustum) {
-        boolean sameView = x == f.x() && y == f.y() && z == f.z()
-                && view.equals(f.view()) && projection.equals(f.projection());
+        boolean sameView = sameView(f);
         boolean moved = cx != f.sectionX() || cy != f.sectionY()
                 || cz != f.sectionZ() || radius != f.radius() || smart != f.smartCulling()
                 || smart && !lines.sameRegion(f);
@@ -158,10 +197,22 @@ public final class VisibleSections implements SectionStore.Traversal {
         }
         for (; bit >= 0; bit = selected.nextSetBit(bit+1)) {
             Section section = reachable[bit];
-            section.select(visible.size());
+            int row=visible.size();
+            boolean entering=section.row<0 || old==0;
+            section.select(row);
             visible.add(section);
-            if (section.dirty) dirty.set(section.row);
-            if (section.mesh != null || section.local.length != 0) index(section,false);
+            if (section.dirty) dirty.set(row);
+            if (section.local.length!=0) localEntities.set(row);
+            if (section.mesh==null) continue;
+            rendered.set(row);
+            // All suffix bits were cleared above. Move only populated layers.
+            // Existing water identities already have a place in the pending sweep.
+            int mask=section.layerMask();
+            for (int bits=mask;bits!=0;bits&=bits-1) layers[Integer.numberOfTrailingZeros(bits)].set(row);
+            if (entering) {
+                if ((mask & 1<<Layer.TRANSLUCENT.ordinal())!=0) water.set(section,true);
+                if (section.readyAt!=0) firstDraw.add(section);
+            }
         }
         for (int i = 0; i < layers.length; i++) {
             if (layers[i].length() > kept || (affected & 1 << i) != 0)
@@ -212,11 +263,7 @@ public final class VisibleSections implements SectionStore.Traversal {
         if (inside == s.inFrustum) return false;
         s.inFrustum = inside;
         selected.set(row, inside);
-        if (s.mesh != null) {
-            for (int layer = 0; layer < layers.length; layer++) {
-                if (s.mesh.present(layer)) changedLayers |= 1 << layer;
-            }
-        }
+        changedLayers |= s.layerMask();
         return true;
     }
 
@@ -358,22 +405,18 @@ public final class VisibleSections implements SectionStore.Traversal {
 
     @Override public void published(Section s) {
         dirty.clear(s.row);
-        if (s.mesh != null || rendered.get(s.row)) index(s,true);
-        else localEntities.set(s.row,s.local.length > 0);
-    }
-
-    private void index(Section s, boolean replacement) {
-        boolean hadWater = replacement && layer(Layer.TRANSLUCENT).get(s.row);
+        localEntities.set(s.row,s.local.length > 0);
+        if (s.mesh==null && !rendered.get(s.row)) return;
+        boolean hadWater = layer(Layer.TRANSLUCENT).get(s.row);
         rendered.set(s.row,s.mesh != null);
         for (int layer = 0; layer < layers.length; layer++) {
-            boolean present = s.mesh != null && s.mesh.present(layer);
-            if (replacement) revisions[layer].replace(s.row,layers[layer].get(s.row),present);
+            boolean present = (s.layerMask() & 1<<layer)!=0;
+            revisions[layer].replace(s.row,layers[layer].get(s.row),present);
             layers[layer].set(s.row, present);
         }
         boolean hasWater = layer(Layer.TRANSLUCENT).get(s.row);
-        if (replacement && hasWater) water.published(s);
-        else if (hadWater!=hasWater) water.set(s,hasWater);
-        localEntities.set(s.row,s.local.length > 0);
+        if (hasWater) water.published(s);
+        else if (hadWater) water.set(s,false);
         if (s.readyAt != 0 && s.mesh != null) firstDraw.add(s);
     }
 

@@ -4,6 +4,54 @@ import org.junit.jupiter.api.Test;
 import static org.junit.jupiter.api.Assertions.*;
 
 class ResidentRowsTest {
+    @Test void prefixChangesKeepOverlappingCommandsWithoutRevivingSkippedRows() {
+        var rows=new ResidentRows();
+        rows.begin(100,true);
+        for (int i=0;i<100;i++) rows.map(i,i+1,true);
+        rows.commit(100);
+        rows.begin(98,true);
+        assertEquals(0,rows.align(0,0,1,2,3,true)); // not enough room
+        assertEquals(0,rows.align(0,0,2,2,3,false)); // index type changed
+        assertEquals(0,rows.align(0,0,2,2,1,true)); // removed tail
+        assertEquals(2,rows.align(0,0,2,2,3,true));
+        for (int i=2;i<100;i++) assertFalse(rows.map(i,i+1,true));
+        assertEquals(0,rows.plan(new TableRanges()));
+        rows.commit(100);
+        rows.begin(100,true);
+        assertEquals(0,rows.align(0,2,0,-2,3,true));
+        assertTrue(rows.map(0,1,true));
+        assertTrue(rows.map(1,2,true));
+        for (int i=2;i<100;i++) assertFalse(rows.map(i,i+1,true));
+        assertEquals(2,rows.plan(new TableRanges()));
+        rows.commit(100);
+        rows.begin(98,false);
+        assertEquals(0,rows.align(0,0,2,2,3,true)); // new origin
+    }
+
+    @Test void unusedSlotsCannotResurrectOldFilteredCounts() {
+        var rows = new ResidentRows();
+        var cuts = new TableRanges();
+        rows.begin(100,true);
+        for (int i=0;i<100;i++) rows.map(i,i+1,true);
+        rows.commit(100);
+
+        rows.begin(98,true);
+        assertEquals(40,rows.pageStart(38,40,2));
+        assertEquals(38,rows.pageStart(38,40,1));
+        assertEquals(38,rows.pageStart(38,55,30));
+        for (int i=40;i<100;i++) assertFalse(rows.map(i,i+1,true));
+        assertEquals(0,rows.plan(cuts));
+        rows.commit(100);
+
+        rows.begin(100,true);
+        assertTrue(rows.map(38,39,true));
+        assertTrue(rows.map(39,40,true));
+        assertFalse(rows.map(40,41,true));
+        assertEquals(2,rows.plan(cuts));
+        rows.begin(98,true); // uncommitted transfer
+        assertEquals(38,rows.pageStart(38,40,2));
+    }
+
     @Test void sparseEditsRetainTheThreeLargestIslandsRegardlessOfVisitOrder() {
         var rows=new ResidentRows();
         var cuts=new TableRanges();

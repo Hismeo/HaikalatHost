@@ -134,7 +134,7 @@ class ResumedTraversalTest {
         for (int step=0; step*TranslucentRows.MAX_ROWS<visible.size(); step++) {
             java.util.Collections.rotate(visible,3);
             visible.forEach(s -> rows.set(s,true));
-            rows.begin(frame,true);
+            rows.begin(frame);
             int visited=0;
             for (var s=rows.next(); s!=null; s=rows.next()) {
                 assertTrue(seen.add(s));
@@ -144,10 +144,27 @@ class ResumedTraversalTest {
             assertTrue(visited<=TranslucentRows.MAX_ROWS);
         }
         assertEquals(visible.size(),seen.size());
-        rows.begin(frame,true);
+        rows.begin(frame);
         assertTrue(rows.drained());
         assertNull(rows.next());
-        rows.begin(Inputs.frame(4,2,2),false);
+        // Turning while walking must not invalidate every surviving row for each
+        // sub-block step. A section that comes back still gets its own check.
+        for (int i=1;i<=8;i++) {
+            java.util.Collections.rotate(visible,3);
+            var returning=visible.getFirst();
+            if (i==4) {
+                rows.set(returning,false);
+                rows.set(returning,true);
+            }
+            rows.begin(Inputs.frame(2+i*.125,2,2));
+            if (i==4) {
+                assertSame(returning,rows.next());
+                rows.complete(returning);
+            }
+            assertNull(rows.next());
+            assertTrue(rows.drained());
+        }
+        rows.begin(Inputs.frame(3.125,2,2));
         assertNotNull(rows.next());
     }
 
@@ -159,10 +176,10 @@ class ResumedTraversalTest {
         var visible=new java.util.ArrayList<Section>();
         var layer=new java.util.BitSet();
         var rows=new TranslucentRows(visible,layer);
-        rows.begin(frame,true);
+        rows.begin(frame);
         // These rows missed the camera move. Only the newly installed mesh is current.
         var moved=Inputs.frame(34,2,2);
-        rows.begin(moved,true);
+        rows.begin(moved);
         for (int i=0; i<view.list.size(); i++) {
             var s=view.list.get(i);
             visible.add(s);
@@ -175,19 +192,19 @@ class ResumedTraversalTest {
         var expected=new java.util.HashSet<>(visible);
         expected.remove(visible.getFirst());
         assertTrue(expected.size()>TranslucentRows.MAX_ROWS);
-        rows.begin(moved,true);
+        rows.begin(moved);
         var first=rows.next();
         assertSame(visible.get(1), first);
         assertTrue(rows.reserve(first,6));
         // Simulate a failed upload before completion.
-        rows.begin(moved,true);
+        rows.begin(moved);
         assertSame(first,rows.next());
         assertTrue(rows.reserve(first,TranslucentRows.MAX_INDICES+6));
         rows.complete(first);
         expected.remove(first);
         var second=rows.next();
         assertFalse(rows.reserve(second,6));
-        rows.begin(moved,true);
+        rows.begin(moved);
         assertSame(second,rows.next());
         for (int step=0; !rows.drained() && step<visible.size(); step++) {
             int visited=0;
@@ -198,7 +215,7 @@ class ResumedTraversalTest {
                 visited++;
             }
             assertTrue(visited>0 && visited<=TranslucentRows.MAX_ROWS);
-            rows.begin(moved,true);
+            rows.begin(moved);
         }
         assertTrue(expected.isEmpty());
         assertTrue(rows.drained());

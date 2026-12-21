@@ -1,5 +1,6 @@
 package com.haikalat.host.renderer.terrain.batch;
 
+import java.util.Arrays;
 import java.util.BitSet;
 
 /**
@@ -23,6 +24,28 @@ final class ResidentRows {
         if (grow) keys = new long[Math.max(16, Integer.highestOneBit(size-1) << 1)];
         first = end = changed = 0;
         dirty.clear();
+    }
+
+    /** Separate MDI calls need not be adjacent. A shrinking page can leave a small gap
+     * without pushing every later page down. Never grow the buffers to retain a start. */
+    int pageStart(int next, int oldStart, int spare) {
+        int gap = oldStart - next;
+        if (gap <= 0 || gap > Math.min(16,spare) || oldStart > previous) return next;
+        // Skipped commands are neither drawn nor refreshed when the eye cell changes.
+        // Force a fresh write on reuse, even if exactly the same mesh comes back.
+        Arrays.fill(keys,next,oldStart,0L);
+        return oldStart;
+    }
+
+    /** A page that lost or gained a prefix can keep its old end. Probe the first
+     * overlapping row before spending space on that placement. map still verifies
+     * every generation, including the index format, before skipping a write. */
+    int align(int next, int start, int spare, int shift, long generation, boolean narrow) {
+        int candidate=start+shift;
+        int overlap=Math.max(start,candidate);
+        if (candidate>=next && candidate-next<=Math.min(16,spare) && overlap<previous
+                && keys[overlap]==(narrow ? ~generation : generation)) start=candidate;
+        return pageStart(next,start,spare);
     }
 
     boolean map(int row, long generation, boolean narrow) {
