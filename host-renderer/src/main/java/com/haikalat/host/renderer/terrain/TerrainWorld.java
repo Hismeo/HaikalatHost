@@ -12,6 +12,7 @@ import java.util.function.Consumer;
 import com.haikalat.host.renderer.diagnostics.Counters;
 import com.haikalat.host.renderer.graph.WorldGraph;
 import com.haikalat.host.renderer.terrain.draw.TerrainDraw;
+import com.haikalat.host.renderer.terrain.lifecycle.TerrainFailures;
 import com.haikalat.host.renderer.terrain.schedule.BuildScheduler;
 import com.haikalat.host.renderer.terrain.section.SectionStore;
 import com.haikalat.host.renderer.terrain.upload.TerrainArena;
@@ -33,8 +34,6 @@ public final class TerrainWorld implements AutoCloseable {
     private boolean ready;
     private final TerrainDraw draws;
     private final Counters counters;
-    private double sortX = Double.POSITIVE_INFINITY, sortY, sortZ;
-    private int sortRow = -1;
 
     public TerrainWorld(Counters counters, RenderOptions.Terrain options) {
         this.counters = counters;
@@ -50,37 +49,40 @@ public final class TerrainWorld implements AutoCloseable {
 
     /** Complete last frame's jobs before computing visibility for this frame. */
     public void beginUpload(FrameInput frame) {
+        ready = false;
         arena.collect();
         scheduler.beginFrame(frame);
     }
 
     public void finishUpload(FrameInput frame, boolean reorder) {
-        sort(frame, reorder);
         scheduler.publishEdits(frame);
+        // All uploads, including late edits, own indices prepared for this eye.
+        // The bounded sweep only has to revisit previously published orders.
+        sort(frame, reorder);
         if (store.queries().publish() || reorder) {
             locals.clear();
             globals.clear();
             visible.blockEntities(localPosition);
             store.globalEntities(globalPosition);
         }
-        ready = scheduler.drained() && visible.current(store);
+        ready = scheduler.drained() && visible.current(store) && visible.water().drained();
     }
 
     private void sort(FrameInput f, boolean reorder) {
-        double dx=f.x()-sortX, dy=f.y()-sortY, dz=f.z()-sortZ;
-        var rows = visible.layer(Layer.TRANSLUCENT);
-        if (reorder || dx*dx+dy*dy+dz*dz > 1) {
-            sortX=f.x(); sortY=f.y(); sortZ=f.z();
-            sortRow = rows.nextSetBit(0);
-        }
-        // A continuation visits distant water even if the camera stops immediately.
-        for (int i = 0; i < 24 && sortRow >= 0; i++) {
-            var s = visible.get(sortRow);
-            if (s.mesh != null && arena.sort(s.mesh,(float)(f.x()-s.x*16),(float)(f.y()-s.y*16),(float)(f.z()-s.z*16))) {
+        var rows = visible.water();
+        rows.begin(f, reorder);
+        for (var s=rows.next(); s!=null; s=rows.next()) {
+            float x=(float)(f.x()-s.x*16), y=(float)(f.y()-s.y*16), z=(float)(f.z()-s.z*16);
+            if (s.mesh==null || !s.mesh.needsSort(x,y,z)) {
+                rows.complete(s);
+                continue;
+            }
+            if (!rows.reserve(s,s.mesh.totalIndices(Layer.TRANSLUCENT.ordinal()))) break;
+            if (arena.sort(s.mesh,x,y,z)) {
                 s.indexUpdates++;
                 counters.indexUpdates++;
             }
-            sortRow = rows.nextSetBit(sortRow+1);
+            rows.complete(s);
         }
     }
 
@@ -153,12 +155,9 @@ public final class TerrainWorld implements AutoCloseable {
     }
 
     @Override public void close() {
-        try {
-            scheduler.close();
-        } finally {
-            store.clear();
-            draws.close();
-            arena.close();
-        }
+        Throwable failure = TerrainFailures.attempt(null,scheduler::close);
+        failure = TerrainFailures.attempt(failure,store::clear);
+        failure = TerrainFailures.attempt(failure,draws::close);
+        TerrainFailures.rethrow(TerrainFailures.attempt(failure,arena::close));
     }
 }

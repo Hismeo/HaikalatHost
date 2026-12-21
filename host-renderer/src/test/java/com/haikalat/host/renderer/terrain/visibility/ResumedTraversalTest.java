@@ -41,6 +41,192 @@ class ResumedTraversalTest {
         }
     }
 
+    @Test void frustumPrefixUsesSelectedRowsAcrossMultiplePrepares() {
+        var hot = new View();
+        var reference = new View();
+        var frame = Inputs.frame(5,5,5);
+        var old = new java.util.ArrayList<Section>();
+        boolean extended=false, shortened=false;
+        for (var v : new View[]{hot,reference}) v.store.synchronize(frame,WORLD);
+        for (int edge : new int[]{43,27,28,60,27,26,12,28,43,59,11}) {
+            // The traversal includes invisible cells to the left of the camera.
+            // A sky callback can change the right plane again before consumption.
+            var intermediate = frame.refresh(frame.view(),new Matrix4f().ortho(-2,edge+3,-24,24,-64,64),frame.rotation());
+            hot.frustum.update(intermediate);
+            hot.list.prepare(hot.store,intermediate,hot.frustum);
+            var next = frame.refresh(frame.view(),new Matrix4f().ortho(-2,edge,-24,24,-64,64),frame.rotation());
+            reference.list.invalidate();
+            reference.update(next);
+            hot.update(next);
+            assertEquals(reference.list.size(),hot.list.size());
+            int kept=0;
+            while (kept<old.size() && kept<hot.list.size() && hot.list.get(kept)==old.get(kept)) kept++;
+            boolean changed=kept<old.size() || kept<hot.list.size();
+            assertEquals(changed ? kept : Integer.MAX_VALUE,hot.list.takeChangedRows());
+            if (kept>0 && old.size()<hot.list.size()) extended=true;
+            if (kept>0 && old.size()>hot.list.size()) shortened=true;
+            old.clear();
+            for (int i=0;i<reference.list.size();i++) {
+                var s=reference.list.get(i);
+                assertSame(hot.store.find(s.x,s.y,s.z),hot.list.get(i));
+                assertEquals(i,hot.list.get(i).row);
+                old.add(hot.list.get(i));
+            }
+        }
+        assertTrue(extended && shortened);
+        assertEquals(1,hot.counters.traversals);
+    }
+
+    @Test void movingWaterSweepFollowsIdentitiesAndResumesAtRest() {
+        var v=new View();
+        var frame=Inputs.frame(2,2,2);
+        v.store.synchronize(frame,WORLD);
+        v.update(frame);
+        var visible=new java.util.ArrayList<Section>();
+        for (int i=0;i<v.list.size();i++) visible.add(v.list.get(i));
+        assertTrue(visible.size()>TranslucentRows.MAX_ROWS);
+        var layer=new java.util.BitSet();
+        layer.set(0,visible.size());
+        var rows=new TranslucentRows(visible,layer);
+        var untouched=new java.util.HashSet<>(visible);
+        visible.forEach(s->rows.set(s,true));
+        for (int step=0;step<6;step++) {
+            java.util.Collections.rotate(visible,3);
+            visible.forEach(s->rows.set(s,true));
+            rows.begin(true);
+            var visited=new java.util.HashSet<Section>();
+            for (var s=rows.next();s!=null;s=rows.next()) {
+                assertTrue(visited.add(s));
+                assertTrue(rows.reserve(s,6));
+                rows.complete(s);
+                untouched.remove(s);
+            }
+            assertEquals(TranslucentRows.MAX_ROWS,visited.size());
+            assertTrue(visited.containsAll(visible.subList(0,8)));
+        }
+        assertTrue(untouched.isEmpty());
+        var old=visible.removeFirst();
+        rows.set(old,false);
+        rows.begin(false);
+        while (!rows.drained()) {
+            for (var s=rows.next();s!=null;s=rows.next()) {
+                assertNotSame(old,s);
+                rows.complete(s);
+            }
+            rows.begin(false);
+        }
+        assertNull(rows.next());
+    }
+
+    @Test void turningAtTheSameEyeFinishesTheCurrentSweepOnce() {
+        var view = new View();
+        var frame = Inputs.frame(2,2,2);
+        view.store.synchronize(frame,WORLD);
+        view.update(frame);
+        var visible = new java.util.ArrayList<Section>();
+        for (int i=0; i<view.list.size(); i++) visible.add(view.list.get(i));
+        var layer = new java.util.BitSet();
+        layer.set(0,visible.size());
+        var rows = new TranslucentRows(visible,layer);
+        visible.forEach(rows::published);
+        assertTrue(visible.size()>TranslucentRows.MAX_ROWS);
+        var seen = new java.util.HashSet<Section>();
+        for (int step=0; step*TranslucentRows.MAX_ROWS<visible.size(); step++) {
+            java.util.Collections.rotate(visible,3);
+            visible.forEach(s -> rows.set(s,true));
+            rows.begin(frame,true);
+            int visited=0;
+            for (var s=rows.next(); s!=null; s=rows.next()) {
+                assertTrue(seen.add(s));
+                rows.complete(s);
+                visited++;
+            }
+            assertTrue(visited<=TranslucentRows.MAX_ROWS);
+        }
+        assertEquals(visible.size(),seen.size());
+        rows.begin(frame,true);
+        assertTrue(rows.drained());
+        assertNull(rows.next());
+        rows.begin(Inputs.frame(4,2,2),false);
+        assertNotNull(rows.next());
+    }
+
+    @Test void waterThatReturnsAfterAMoveSharesTheBudgetAndSurvivesRetries() {
+        var view = new View();
+        var frame=Inputs.frame(2,2,2);
+        view.store.synchronize(frame,WORLD);
+        view.update(frame);
+        var visible=new java.util.ArrayList<Section>();
+        var layer=new java.util.BitSet();
+        var rows=new TranslucentRows(visible,layer);
+        rows.begin(frame,true);
+        // These rows missed the camera move. Only the newly installed mesh is current.
+        var moved=Inputs.frame(34,2,2);
+        rows.begin(moved,true);
+        for (int i=0; i<view.list.size(); i++) {
+            var s=view.list.get(i);
+            visible.add(s);
+            rows.set(s,true);
+        }
+        layer.set(0,visible.size());
+        rows.published(visible.getFirst());
+        rows.set(visible.removeLast(),false);
+        layer.clear(visible.size());
+        var expected=new java.util.HashSet<>(visible);
+        expected.remove(visible.getFirst());
+        assertTrue(expected.size()>TranslucentRows.MAX_ROWS);
+        rows.begin(moved,true);
+        var first=rows.next();
+        assertSame(visible.get(1), first);
+        assertTrue(rows.reserve(first,6));
+        // Simulate a failed upload before completion.
+        rows.begin(moved,true);
+        assertSame(first,rows.next());
+        assertTrue(rows.reserve(first,TranslucentRows.MAX_INDICES+6));
+        rows.complete(first);
+        expected.remove(first);
+        var second=rows.next();
+        assertFalse(rows.reserve(second,6));
+        rows.begin(moved,true);
+        assertSame(second,rows.next());
+        for (int step=0; !rows.drained() && step<visible.size(); step++) {
+            int visited=0;
+            for (var s=rows.next(); s!=null; s=rows.next()) {
+                assertTrue(expected.remove(s));
+                assertTrue(rows.reserve(s,6));
+                rows.complete(s);
+                visited++;
+            }
+            assertTrue(visited>0 && visited<=TranslucentRows.MAX_ROWS);
+            rows.begin(moved,true);
+        }
+        assertTrue(expected.isEmpty());
+        assertTrue(rows.drained());
+    }
+
+    @Test void waterBudgetPreservesTheNextOversizedRowAndRetriesFailedWrites() {
+        var v=new View();
+        v.store.synchronize(Inputs.frame(0,0,0),WORLD);
+        var list=java.util.List.of(v.store.find(0,0,0),v.store.find(1,0,0),v.store.find(0,0,1));
+        var rows=new TranslucentRows(list,new java.util.BitSet());
+        list.forEach(s->rows.set(s,true));
+        rows.begin(true);
+        assertTrue(rows.reserve(rows.next(),6));
+        rows.complete(list.getFirst());
+        assertFalse(rows.reserve(rows.next(),TranslucentRows.MAX_INDICES+6));
+        rows.begin(false);
+        assertSame(list.get(1),rows.next());
+        assertTrue(rows.reserve(rows.next(),TranslucentRows.MAX_INDICES+6));
+        // Simulate an exception before completion. The first row must still be retried.
+        rows.begin(true);
+        assertSame(list.get(1),rows.next());
+        assertTrue(rows.reserve(rows.next(),TranslucentRows.MAX_INDICES+6));
+        rows.complete(list.get(1));
+        assertFalse(rows.reserve(rows.next(),6));
+        rows.begin(false);
+        assertSame(list.get(2),rows.next());
+    }
+
     @Test void omittedColumnsCannotChangeSightLinesOrderOrEntrancesAfterTurning() {
         var clipped = new View();
         var whole = new View();

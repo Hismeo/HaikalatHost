@@ -25,6 +25,7 @@ public final class VisibleSections implements SectionStore.Traversal {
     private final ObjectArrayList<Section> firstDraw = new ObjectArrayList<>();
     private final ObjectArrayList<Section> visible = new ObjectArrayList<>();
     private final BitSet[] layers = new BitSet[Layer.COUNT];
+    private final TranslucentRows water;
     private final BitSet localEntities = new BitSet(), rendered = new BitSet();
     private final BitSet dirty = new BitSet();
     private final LayerChanges[] revisions = new LayerChanges[Layer.COUNT];
@@ -48,6 +49,7 @@ public final class VisibleSections implements SectionStore.Traversal {
             layers[i] = new BitSet();
             revisions[i] = new LayerChanges();
         }
+        water = new TranslucentRows(visible,layer(Layer.TRANSLUCENT));
     }
 
     public int size() { return visible.size(); }
@@ -65,6 +67,7 @@ public final class VisibleSections implements SectionStore.Traversal {
         if (section.row >= 0) dirty.set(section.row,section.dirty);
     }
     public BitSet layer(Layer layer) { return layers[layer.ordinal()]; }
+    public TranslucentRows water() { return water; }
     public LayerChanges changes(Layer layer) { return revisions[layer.ordinal()]; }
     public void invalidate() { changes = -1; }
     public boolean current(SectionStore store) {
@@ -108,8 +111,8 @@ public final class VisibleSections implements SectionStore.Traversal {
         } else if (sameView) return;
         x=f.x(); y=f.y(); z=f.z();
         view.set(f.view()); projection.set(f.projection());
-        int unchanged = sameView ? retained : 0;
-        if (recompute || select(frustum)) {
+        int unchanged = recompute ? (sameView ? retained : 0) : select(frustum);
+        if (unchanged != Integer.MAX_VALUE) {
             pendingFrom = Math.min(pendingFrom, unchanged);
             pendingLayers |= changedLayers;
         }
@@ -139,7 +142,10 @@ public final class VisibleSections implements SectionStore.Traversal {
         // invalidate departing cells. Survivors receive their new index directly below.
         for (int i = kept; i < old; i++) {
             var previous = visible.get(i);
-            if (previous.visit != epoch || !previous.inFrustum) previous.select(-1);
+            if (previous.visit != epoch || !previous.inFrustum) {
+                if (layer(Layer.TRANSLUCENT).get(i)) water.set(previous,false);
+                previous.select(-1);
+            }
         }
         visible.size(kept);
         localEntities.clear(kept,old);
@@ -174,8 +180,10 @@ public final class VisibleSections implements SectionStore.Traversal {
         if (s.inFrustum) selected.set(index);
     }
 
-    private boolean select(Frustum frustum) {
-        boolean changed = false;
+    /** First changed position in the traversal, which includes cells outside the frustum.
+     * update() converts this prefix to visible rows only after the last camera edit. */
+    private int select(Frustum frustum) {
+        int first = Integer.MAX_VALUE;
         changedLayers = 0;
         if (!anchored || !window.covers(frustum)) {
             anchored = true;
@@ -183,7 +191,7 @@ public final class VisibleSections implements SectionStore.Traversal {
             edgeCount = 0;
             for (int i = 0; i < reached; i++) {
                 var s = reachable[i];
-                changed |= selectOne(frustum, i, s);
+                if (selectOne(frustum, i, s)) first = Math.min(first,i);
                 if (window.nearEdge(s.x,s.y,s.z)) {
                     if (edgeCount == edge.length) edge = Arrays.copyOf(edge, edge.length * 2);
                     edge[edgeCount++] = i;
@@ -192,10 +200,10 @@ public final class VisibleSections implements SectionStore.Traversal {
         } else {
             for (int j = 0; j < edgeCount; j++) {
                 int i = edge[j];
-                changed |= selectOne(frustum, i, reachable[i]);
+                if (selectOne(frustum, i, reachable[i])) first = Math.min(first,i);
             }
         }
-        return changed;
+        return first;
     }
 
     private boolean selectOne(Frustum frustum, int row, Section s) {
@@ -355,12 +363,16 @@ public final class VisibleSections implements SectionStore.Traversal {
     }
 
     private void index(Section s, boolean replacement) {
+        boolean hadWater = replacement && layer(Layer.TRANSLUCENT).get(s.row);
         rendered.set(s.row,s.mesh != null);
         for (int layer = 0; layer < layers.length; layer++) {
             boolean present = s.mesh != null && s.mesh.present(layer);
             if (replacement) revisions[layer].replace(s.row,layers[layer].get(s.row),present);
             layers[layer].set(s.row, present);
         }
+        boolean hasWater = layer(Layer.TRANSLUCENT).get(s.row);
+        if (replacement && hasWater) water.published(s);
+        else if (hadWater!=hasWater) water.set(s,hasWater);
         localEntities.set(s.row,s.local.length > 0);
         if (s.readyAt != 0 && s.mesh != null) firstDraw.add(s);
     }
