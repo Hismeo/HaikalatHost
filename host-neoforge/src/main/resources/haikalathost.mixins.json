@@ -19,6 +19,8 @@
     "access.AgeablePartsMixin",
     "access.ParticleQueuesMixin",
     "access.QuadAccessMixin",
+    "access.JetpackBaseGuardMixin",
+    "access.JetpackGuardMixin",
     "update.BlockEntityRevisionMixin",
     "update.ClientMetricsMixin"
   ],

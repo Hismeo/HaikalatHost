@@ -77,6 +77,7 @@ public final class ParticleInput implements ParticleBatch {
                     if (mode == SingleQuadParticle.FacingCameraMode.LOOKAT_XYZ || mode == SingleQuadParticle.FacingCameraMode.LOOKAT_Y) {
                         var access=(QuadAccess)single;
                         access.host$bounds(quad);
+                        if (!rules.draws(quad.age)) continue;
                         quad.sizing=rules.size();
                         quad.lighting=rules.light();
                         if (!sink.prepare(quad)) continue;

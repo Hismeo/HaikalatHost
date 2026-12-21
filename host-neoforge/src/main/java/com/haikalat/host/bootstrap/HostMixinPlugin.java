@@ -14,6 +14,7 @@ public final class HostMixinPlugin implements IMixinConfigPlugin {
     private static final String FRAME_MIXINS = ".mixin.frame.";
     private static final String STAGE_GUARD = ".PlatformStageMixin";
     private boolean enabled;
+    private boolean jetpack;
     private boolean geckoWorld;
     private Set<String> otherTargets = Set.of();
 
@@ -26,6 +27,8 @@ public final class HostMixinPlugin implements IMixinConfigPlugin {
             LogUtils.getLogger().info("HaikalatHost leaves world rendering to {}", replacement);
             return;
         }
+        jetpack = mods.getMods().stream().anyMatch(mod -> mod.getModId().equals("mekanism")
+                && mod.getVersion().toString().equals("10.7.20"));
         geckoWorld = mods.getMods().stream().anyMatch(mod -> mod.getModId().equals("geckolib")
                 && mod.getVersion().toString().equals("4.9.4"));
         enabled = true;
@@ -33,8 +36,13 @@ public final class HostMixinPlugin implements IMixinConfigPlugin {
 
     @Override public String getRefMapperConfig() { return null; }
     @Override public boolean shouldApplyMixin(String target, String mixin) {
+        if (jetpackGuard(mixin)) return enabled && jetpack;
         return enabled && (HostOptions.FULL_FRAME || !mixin.contains(FRAME_MIXINS))
                 && (!mixin.endsWith(STAGE_GUARD) || PlatformStageGuard.enabled());
+    }
+
+    private static boolean jetpackGuard(String mixin) {
+        return mixin.endsWith(".JetpackGuardMixin") || mixin.endsWith(".JetpackBaseGuardMixin");
     }
 
     @Override public void acceptTargets(Set<String> own, Set<String> other) {
@@ -46,6 +54,8 @@ public final class HostMixinPlugin implements IMixinConfigPlugin {
     }
 
     @Override public void postApply(String name, ClassNode node, String mixin, IMixinInfo info) {
+        if (mixin.endsWith(".QuadAccessMixin")) ParticleGuard.verify(node, otherTargets);
+        if (jetpackGuard(mixin)) JetpackGuard.inspect(node, otherTargets);
         if (mixin.endsWith(".LevelRendererMixin")) WorldRendererGuard.checkInjections(node);
         if (mixin.endsWith(".GuiGraphicsMixin")) GuiGuard.install(node, otherTargets);
         else if (mixin.contains(FRAME_MIXINS)) FrameGuard.install(node);
