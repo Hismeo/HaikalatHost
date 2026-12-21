@@ -108,7 +108,7 @@ public final class WorldRenderer implements WorldLayout.View, AutoCloseable {
                 reordered = collect.select(frame);
             }
             case BUILD -> {
-                collect.sections(frame, reordered);
+                reordered = collect.sections(frame, reordered);
                 terrain.finishUpload(frame, reordered);
             }
             case SOLID -> layer(Layer.SOLID,Slot.MAIN,Stage.SOLID);

@@ -53,8 +53,8 @@ final class WorldCollector {
     void prepare(FrameInput frame) { terrain.collector().prepare(frame, sources.sections(), frustum); }
     void refreshColumns(FrameInput frame) { terrain.collector().refreshColumns(frame, sources.sections()); }
     boolean select(FrameInput frame) { return terrain.collector().select(frame, frustum); }
-    void sections(FrameInput frame, boolean reordered) {
-        terrain.collector().capture(frame, sources.sections(), reordered);
+    boolean sections(FrameInput frame, boolean reordered) {
+        return terrain.collector().capture(frame, sources.sections(), reordered, frustum);
     }
 
     boolean entities(FrameInput frame, Fog fog, boolean dark) {

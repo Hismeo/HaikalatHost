@@ -22,6 +22,7 @@ public final class TerrainCollector {
     private final SectionChanges.Sink apply = this::apply;
     private SectionChanges incoming = new SectionChanges(), reading = new SectionChanges();
     private SectionInput capture;
+    private boolean unloadedDuringCapture, needsAdmission;
 
     TerrainCollector(SectionStore store, VisibleSections visible, BuildScheduler scheduler, Counters counters) {
         this.store = store;
@@ -44,7 +45,10 @@ public final class TerrainCollector {
                 store.loaded(x, z);
                 scheduler.loaded(x, z);
             }
-            case UNLOAD -> store.unload(x, z);
+            case UNLOAD -> {
+                if (capture != null) unloadedDuringCapture = true;
+                store.unload(x, z);
+            }
             case DIRTY, URGENT -> {
                 var section = store.find(x, y, z);
                 if (section != null) scheduler.dirty(section, kind == URGENT);
@@ -83,14 +87,21 @@ public final class TerrainCollector {
         return visible.update(store, frame, frustum);
     }
 
-    public void capture(FrameInput frame, SectionInput source, boolean reordered) {
+    public boolean capture(FrameInput frame, SectionInput source, boolean reordered, Frustum frustum) {
         lights.reset();
+        unloadedDuringCapture = false;
         capture = source;
         try {
             scheduler.update(frame, source, reordered);
         } finally {
             capture = null;
         }
+        // A synchronous unload retires its mesh immediately. Drop the old draw
+        // rows after the callback scope, before sorting or publishing entities.
+        // Newly exposed rows join the next normal scheduling opportunity.
+        boolean changed = unloadedDuringCapture && visible.update(store,frame,frustum);
+        needsAdmission = changed && visible.nextDirty(0) >= 0;
+        return changed || reordered;
     }
 
     public void debug(OverlayInput.SectionSink sink) {
@@ -100,6 +111,8 @@ public final class TerrainCollector {
         }
     }
 
-    boolean pending() { return incoming.pending() || reading.pending() || capture != null || !visible.current(store); }
+    boolean pending() {
+        return incoming.pending() || reading.pending() || capture != null || needsAdmission || !visible.current(store);
+    }
     boolean removed(int x, int z) { return incoming.removed(x, z) || reading.removed(x, z); }
 }
