@@ -4,7 +4,7 @@ Minecraft 1.21.1 客户端 · Java 21 · NeoForge 21.1.x · OpenGL 4.6 · Haikal
 
 Host 在客户端渲染线程调度清屏、世界、双手、后处理、界面到换帧。独立的 `host-renderer` 定义顺序和绘制策略。`host-neoforge` 分开收集游戏数据、执行外部绘制与派发事件。Core 提供渲染图、命令、分配器与 GPU 同步。
 
-接管后自动使用两页 CPU 帧数据。当帧采集、当帧绘制，模组回调仍同步执行。`experimental.doubleBuffer` 单独控制 GPU 上传槽。
+接管后自动使用两页 CPU 帧数据。当帧采集、当帧绘制，模组回调仍同步执行。默认在 GPU 上过滤确定背向的地形面，并合并无需立即对外可见的世界绘制。刚性模型默认启用 GPU 实例化，复用已上传的几何，每帧只提交部件姿态、颜色、光照和绘制参数。无法确定朝向的面保持原样，未知监听器执行前先提交待绘内容。`experimental.doubleBuffer` 单独控制 GPU 上传槽。
 
 ## 启动
 
@@ -13,6 +13,8 @@ Host 在客户端渲染线程调度清屏、世界、双手、后处理、界面
 3. 在启动器的 JVM 参数中加入 `-Dhaikalathost.optimized=true`，重启后进入世界。日志中的 `HaikalatHost owns the client frame` 表示整帧接管，`HaikalatHost owns renderLevel` 表示世界接管。去掉参数并重启即可恢复原版渲染入口。
 
 默认关闭接管。与 Sodium 同装时，Host 让 Sodium 继续绘制。关键入口被改写或缺少所需 GL 能力时也会跳过接管。当前只支持单个活动世界视图，递归视图会被跳过。
+
+GeckoLib 4.9.4 的世界渲染首尾回调已适配。Host 会保留实体计数和世界渲染状态，只有两个回调与其余方法的指纹检查都通过时才接管。已用 Fantasy Armor 1.3.1 的普通与发光盔甲验证。
 
 | 可选 JVM 参数 | 作用 |
 | --- | --- |
@@ -23,17 +25,19 @@ Host 在客户端渲染线程调度清屏、世界、双手、后处理、界面
 | `-Dhaikalathost.workers=8` | 设定构建线程数，支持 1 至 32。默认按可用处理器数自动选择 |
 | `-Dhaikalathost.traceFrames=5` | 记录少量帧的提交点与动态槽使用，可设 0 到 32 |
 | `-Dhaikalathost.gpuCull=true` | GPU 视锥剔除候选区段 |
-| `-Dhaikalathost.experimental.deferredWorld=true` | 在必须对外可见前合并可延后的命令 |
+| `-Dhaikalathost.experimental.deferredWorld=false` | 关闭世界绘制的延迟提交，恢复逐批提交 |
+| `-Dhaikalathost.platformStageGuards=false` | 关闭对两个 NeoForge 内建调试监听器的识别，恢复保守的阶段交权 |
+| `-Dhaikalathost.nvidiaSyncDebug=false` | 关闭 Windows NVIDIA 的提交适配。默认在接管世界的非调试上下文中启用同步调试消息，保持原有回调和输出开关，退出时恢复 |
 | `-Dhaikalathost.experimental.doubleBuffer=true` | 动态几何与实例使用两个独立的映射槽 |
 | `-Dhaikalathost.experimental.streamAhead=true` | 双缓冲启用时允许复用未写入的空闲范围，最多有三帧围栏在途 |
-| `-Dhaikalathost.experimental.gpuFaces=true` | GPU 为前三个地形层过滤可确定背向的面 |
-| `-Dhaikalathost.experimental.gpuModels=true` | 缓存刚性模型，向 GPU 发送部件姿态与绘制参数 |
+| `-Dhaikalathost.experimental.gpuFaces=false` | 关闭默认的背面过滤，减少索引显存占用。过滤仅作用于 Solid、Cutout Mipped 和 Cutout |
+| `-Dhaikalathost.experimental.gpuModels=false` | 关闭默认的刚性模型 GPU 实例化，恢复 CPU 顶点变换 |
 | `-Dhaikalathost.experimental.terrainStaging=true` | 固定地形层用两块映射区上传，繁忙时从临时缓冲复制。默认跟随双缓冲，可显式设为 `false` 关闭 |
 | `-Dhaikalathost.experimental.gpuParticles=true` | 标准粒子逐实例上传，在 GPU 展开四个顶点 |
 | `-Dhaikalathost.experimental.gpuWeather=true` | 雨雪按列上传，GPU 生成四边形 |
 | `-Dhaikalathost.experimental.compactTerrain=true` | 尝试压缩固定层顶点，保留原始位置精度 |
 
-上述实验路径和 GPU 剔除均默认关闭。可选 ASM 服务独立放在 `build/optional/`，需要显式安装并指定目标类。只用主包即可运行 Host。
+GPU 视锥剔除、动态上传双缓冲和顶点压缩仍需显式开启。可选 ASM 服务独立放在 `build/optional/`，需要显式安装并指定目标类。只用主包即可运行 Host。
 
 ## 构建与开发
 
@@ -99,3 +103,7 @@ ModDev 客户端用 `-Phaikalathost.*` 转交参数，不会写入发布包。�
 
 - [HKLBenchmark 预设](test/hkl-benchmark/java) 覆盖视角旋转、行走、连续区段更新、六面连通、区段构建、补边及模型姿态。
 - [客户端测试脚本](test/live-benchmark/run.py) 用独立游戏进程核对事件、颜色、深度、区段就绪和帧时。
+
+普通实机跑分默认保留 `manifest.json` 和 `summary.csv`。看到 `SNAPSHOT_READY` 后可继续编辑下一版，结果对应清单中的 JAR 哈希。每个工作区同时只运行一组实机测试。离线比较或导出需要 `--keep-evidence`，画面验收、JFR 和交互窗口自动保留原始记录。仅预生成世界时使用 `--prepare-world`。
+
+一次性实验用 [temporary_work()](test/live-benchmark/workspace.py) 包住运行和比对步骤，结果另存。用 `python -B test/live-benchmark/workspace.py --check` 检查异常退出后的残留。追加 `--match <报告目录> <变体名> <JAR>` 可核对新报告中的成功样本和最终包。HKL 双包对照保留哈希与统计，退出时删除该次运行的两个临时包。
