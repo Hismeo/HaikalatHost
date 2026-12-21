@@ -21,7 +21,70 @@ def metadata = layout.buildDirectory.dir('distribution-files')
 def coreName = "haikalat-${core.version}.jar"
 def gitFiles = [file('.gitignore'), file('.gitattributes')]
 
+// Restrict the existing source patterns to tracked paths. An extracted project
+// carries the same selection so it can be repacked without Git.
+def portableSources = {
+    def manifest = file('SOURCE-FILES')
+    def sources = [:]
+    def select = { String prefix, File dir, Closure patterns ->
+        def tree = fileTree(dir, patterns)
+        Set allowed
+        if (new File(dir, '.git').exists()) {
+            def paths = providers.exec {
+                workingDir dir
+                commandLine 'git', 'ls-files', '--cached', '-z'
+            }.standardOutput.asText.get()
+            allowed = paths.tokenize('\u0000').toSet()
+        } else if (manifest.isFile()) {
+            allowed = manifest.readLines('UTF-8').findAll { it.startsWith(prefix) }
+                    .collect { it.substring(prefix.length()) }.toSet()
+        }
+        // A missing index and manifest must not turn a source export into a working-tree copy.
+        tree.exclude { item -> !item.directory && !allowed?.contains(item.relativePath.pathString) }
+        sources[prefix] = tree
+    }
+    select('', projectDir) {
+        exclude 'test/**/*.md', '**/__pycache__/**', '**/*.pyc', '**/*.class'
+        include 'gradlew', 'gradlew.bat', 'gradle.properties', 'settings.gradle', 'build.gradle',
+                'gradle/*.gradle', 'gradle/*.allowlist', 'gradle/wrapper/gradle-wrapper.*',
+                'README.md', 'host-*/build.gradle', 'host-*/src/**',
+                'test/architecture/**', 'test/fixtures/**', 'test/hkl-benchmark/**',
+                'test/live-benchmark/*.java', 'test/live-benchmark/*.py',
+                'test/live-benchmark/diagnostics/*.java', 'test/live-benchmark/diagnostics/*.py'
+    }
+    select('vendor/Haikalat/', core.source) {
+        include 'LICENSE', 'build.gradle', 'settings.gradle', 'gradle.lockfile',
+                'gradlew', 'gradlew.bat', 'gradle/*.gradle', 'gradle/wrapper/gradle-wrapper.*',
+                'src/main/java/**/*.java', 'src/main/resources/**', 'src/shaderGenerator/java/**/*.java',
+                'config/*.tsv', 'docs/licenses/*.tsv', 'docs/licenses/*.md',
+                'docs/architecture/public-api/*.allowlist',
+                // The engine's jar task runs vfxAssetGuard on these ten demo inputs.
+                'src/demo/resources/vfx/**/*.png'
+    }
+    if (hasFrameApi) select('vendor/HKLBenchmark/', apiRoot) {
+        include 'src/main/java/com/haikalat/benchmark/api/*.java'
+    }
+    sources
+}.memoize()
+
 def prepare = tasks.register('prepareDistribution') {
+    def sources = portableSources()
+    // An excluded resource can still be inside a JAR. An excluded build script
+    // can also work locally while making the extracted project unusable.
+    def scripts = ['build.gradle', 'settings.gradle', 'gradlew', 'gradlew.bat',
+                   'gradle/*.gradle', 'gradle/wrapper/gradle-wrapper.jar', 'gradle/wrapper/gradle-wrapper.properties']
+    def buildInputs = files(fileTree(projectDir) {
+        include scripts
+        include 'gradle.properties', 'gradle/*.allowlist', 'host-*/build.gradle', 'test/architecture/*.gradle',
+                'host-*/src/main/**', 'host-*/src/asmAdapter/**'
+    }, fileTree(core.source) {
+        include scripts
+        include 'gradle.lockfile', 'src/main/java/**/*.java', 'src/main/resources/**', 'src/shaderGenerator/java/**/*.java',
+                'config/*.tsv', 'docs/licenses/*.tsv', 'docs/architecture/public-api/*.allowlist', 'src/demo/resources/vfx/**/*.png'
+    })
+    if (hasFrameApi) buildInputs.from(fileTree(apiRoot) { include 'src/main/java/com/haikalat/benchmark/api/*.java' })
+    inputs.files(buildInputs).withPathSensitivity(PathSensitivity.RELATIVE)
+    inputs.files(sources.values()).withPathSensitivity(PathSensitivity.RELATIVE)
     inputs.file(modJar)
     inputs.file(asmJar)
     inputs.file(core.jar)
@@ -32,7 +95,21 @@ def prepare = tasks.register('prepareDistribution') {
     inputs.files(gitFiles)
     outputs.dir(metadata)
     doLast {
+        def missing = buildInputs.files - sources.values().collectMany { it.files }
+        if (missing) throw new GradleException("Build inputs missing from Git or SOURCE-FILES: ${missing.take(5)}")
         def target = metadata.get().asFile
+        def names = []
+        sources.each { prefix, tree ->
+            tree.visit { item -> if (!item.directory) names.add(prefix + item.relativePath.pathString) }
+        }
+        def required = ['README.md', 'vendor/Haikalat/LICENSE', 'vendor/Haikalat/build.gradle',
+                        'vendor/Haikalat/src/main/java/', 'vendor/Haikalat/src/demo/resources/vfx/',
+                        'vendor/Haikalat/docs/licenses/assets.tsv', 'vendor/Haikalat/docs/architecture/public-api/api.allowlist']
+        required.each { path ->
+            if (!(path.endsWith('/') ? names.any { it.startsWith(path) } : names.contains(path)))
+                throw new GradleException("Missing distribution input: $path")
+        }
+        new File(target, 'SOURCE-FILES').setText(names.sort().join('\n') + '\n', 'UTF-8')
         // Gradle filters Git dotfiles from file trees. Restore their names in the archive.
         gitFiles.each { new File(target, it.name.substring(1)).bytes = it.bytes }
         File mod = modJar.get().asFile
@@ -56,51 +133,26 @@ tasks.register('portableProject', Zip) {
     reproducibleFileOrder = true
     includeEmptyDirs = false
     duplicatesStrategy = DuplicatesStrategy.FAIL
+    def sources = portableSources()
     def root = "HaikalatHost-${project.version}"
-    def required = [file('REPORT.md'), file('README.md'), new File(core.source, 'LICENSE'),
-                    new File(core.source, 'build.gradle'), new File(core.source, 'src/main/java'),
-                    new File(core.source, 'src/demo/resources/vfx'), new File(core.source, 'docs/licenses/assets.tsv'),
-                    new File(core.source, 'docs/architecture/public-api/api.allowlist')]
-    doFirst {
-        required.each { if (!it.exists()) throw new GradleException("Missing distribution input: $it") }
-    }
     into(root) {
         from(metadata) {
-            include 'SHA256SUMS', 'gitignore', 'gitattributes'
+            include 'SHA256SUMS', 'SOURCE-FILES', 'gitignore', 'gitattributes'
             rename { name -> name.startsWith('git') ? '.' + name : name }
         }
         into('mods') { from(modJar) }
         into('optional') { from(asmJar) }
-        from(projectDir) {
-            // Local planning notes and generated caches are outside the portable source tree.
-            exclude 'docs/astra-world-pipeline.md', '**/__pycache__/**', '**/*.pyc', '**/*.class'
-            include 'gradlew', 'gradlew.bat', 'gradle.properties', 'settings.gradle', 'build.gradle',
-                    'gradle/*.gradle', 'gradle/*.allowlist', 'gradle/wrapper/gradle-wrapper.*',
-                    'README.md', 'REPORT.md',
-                    'AGENTS.md', 'host-*/build.gradle', 'host-*/src/**',
-                    'test/architecture/**', 'test/fixtures/**', 'test/reference/**', 'test/hkl-benchmark/**',
-                    'docs/*.md', 'docs/measurements/**/*.csv', 'docs/measurements/**/README.md',
-                    'test/live-benchmark/*.java', 'test/live-benchmark/*.py', 'test/live-benchmark/*.md',
-                    'test/live-benchmark/diagnostics/*.java', 'test/live-benchmark/diagnostics/*.py'
-        }
+        from(sources[''])
         into('vendor') {
             from(core.jar) { rename { coreName } }
             // Include the engine's corresponding main sources, build scripts, licenses and API classifications.
             into('Haikalat') {
-                from(core.source) {
-                    include 'LICENSE', 'build.gradle', 'settings.gradle', 'gradle.lockfile',
-                            'gradlew', 'gradlew.bat', 'gradle/*.gradle', 'gradle/wrapper/gradle-wrapper.*',
-                            'src/main/java/**/*.java', 'src/main/resources/**', 'src/shaderGenerator/java/**/*.java',
-                            'config/*.tsv', 'docs/licenses/*.tsv', 'docs/licenses/*.md',
-                            'docs/architecture/public-api/*.allowlist',
-                            // The engine's jar task runs vfxAssetGuard on these ten demo inputs.
-                            'src/demo/resources/vfx/**/*.png'
-                }
+                from(sources['vendor/Haikalat/'])
             }
             if (hasFrameApi) {
                 into('HKLBenchmark') {
                     from(frameApi)
-                    from(apiRoot) { include 'src/main/java/com/haikalat/benchmark/api/*.java' }
+                    from(sources['vendor/HKLBenchmark/'])
                 }
             }
         }

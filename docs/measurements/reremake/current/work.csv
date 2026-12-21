@@ -1,5 +1,0 @@
-series,case,phase,frames,cpu_ns,allocated_bytes,callbacks,handoffs,submissions
-travelPool,01-prior,traverse,13503,19656250000,1016851904,135030,83463,96966
-travelPool,01-latest,traverse,13614,19531250000,908476920,136140,83750,97364
-travelPool,02-latest,traverse,13373,19234375000,903764656,133730,82744,96117
-travelPool,02-prior,traverse,13309,19468750000,1026580592,133090,82820,96129

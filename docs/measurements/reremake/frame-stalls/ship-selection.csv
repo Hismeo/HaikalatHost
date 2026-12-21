@@ -1,5 +1,0 @@
-series,cycle,bucket,core_mhz_min,core_mhz_max,memory_match,order,selected,display_cpu,display_onepass
-shipflight,01,unmatched,1815.0,1942.0,True,cpu onepass,0,on,on dim off
-shipflight,02,unmatched,1807.0,1942.0,True,onepass cpu,0,on,off on
-shipflight,03,boost,1942.0,1942.0,True,cpu onepass,1,on,on
-shipflight,04,boost,1942.0,1942.0,True,onepass cpu,1,on,on

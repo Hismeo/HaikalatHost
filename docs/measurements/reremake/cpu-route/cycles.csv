@@ -1,7 +1,0 @@
-series,cycle,bucket,core_mhz_min,core_mhz_max,mem_6000,order
-route,01,boost,1935.0,1950.0,True,cpu previous sodium
-route,02,unmatched,780.0,1950.0,True,sodium previous cpu
-sections,01,unmatched,780.0,1935.0,False,previous cpu
-sections,02,780,780.0,780.0,True,cpu previous
-steady,01,780,780.0,780.0,True,previous sodium cpu
-steady,02,780,780.0,780.0,True,cpu sodium previous

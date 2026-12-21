@@ -4,9 +4,7 @@ Minecraft 1.21.1 客户端 · Java 21 · NeoForge 21.1.x · OpenGL 4.6 · Haikal
 
 Host 在客户端渲染线程调度清屏、世界、双手、后处理、界面到换帧。独立的 `host-renderer` 定义顺序和绘制策略。`host-neoforge` 分开收集游戏数据、执行外部绘制与派发事件。Core 提供渲染图、命令、分配器与 GPU 同步。
 
-接管后自动使用[两页 CPU 帧数据](docs/client-frame.md#cpu-双缓冲)。当帧采集、当帧绘制，模组回调仍同步执行。`experimental.doubleBuffer` 单独控制 GPU 上传槽。
-
-[架构与边界](docs/architecture.md) · [整帧流程图](docs/client-frame.md) · [世界流程图](docs/world-passes.md) · [延迟提交与 GPU 绘制](docs/streaming.md) · [迁移清单](docs/migration.md) · [性能](docs/performance.md) · [画面验证](docs/verification.md) · [可选 ASM](docs/asm-adapter.md)
+接管后自动使用两页 CPU 帧数据。当帧采集、当帧绘制，模组回调仍同步执行。`experimental.doubleBuffer` 单独控制 GPU 上传槽。
 
 ## 启动
 
@@ -14,7 +12,7 @@ Host 在客户端渲染线程调度清屏、世界、双手、后处理、界面
 2. 从 `build/libs/` 或发行包的 `mods/` 取 `haikalathost-1.0-alpha-mc1.21.1-neoforge.jar`，放到客户端 `mods/`。移除同实例的旧版 Host。主包已含 renderer 和 Core。请勿把 `vendor/`、测试夹具或单独的 renderer JAR 放进游戏。
 3. 在启动器的 JVM 参数中加入 `-Dhaikalathost.optimized=true`，重启后进入世界。日志中的 `HaikalatHost owns the client frame` 表示整帧接管，`HaikalatHost owns renderLevel` 表示世界接管。去掉参数并重启即可恢复原版渲染入口。
 
-默认关闭接管。与 Sodium 同装时，Host 让 Sodium 继续绘制。关键入口被改写或缺少所需 GL 能力时也会跳过接管。当前只支持单个活动世界视图，递归视图会被跳过。请先查看[扩展与限制](docs/architecture.md#扩展与限制)。
+默认关闭接管。与 Sodium 同装时，Host 让 Sodium 继续绘制。关键入口被改写或缺少所需 GL 能力时也会跳过接管。当前只支持单个活动世界视图，递归视图会被跳过。
 
 | 可选 JVM 参数 | 作用 |
 | --- | --- |
@@ -35,19 +33,7 @@ Host 在客户端渲染线程调度清屏、世界、双手、后处理、界面
 | `-Dhaikalathost.experimental.gpuWeather=true` | 雨雪按列上传，GPU 生成四边形 |
 | `-Dhaikalathost.experimental.compactTerrain=true` | 尝试压缩固定层顶点，保留原始位置精度 |
 
-上述实验路径和 GPU 剔除均默认关闭。[数据流与限制](docs/streaming.md)说明每个开关的适用范围。
-
-可选 ASM 服务独立放在 `build/optional/`，需要[显式安装并指定目标类](docs/asm-adapter.md)。只用主包即可运行 Host。
-
-### 复现实测配置
-
-报告里的 `host` 只打开接管。`fast` 也只安装主包，使用下面整行 JVM 参数。去掉四个 `experimental` 参数即可回到 `host`。
-
-```text
--Dhaikalathost.optimized=true -Dhaikalathost.experimental.deferredWorld=true -Dhaikalathost.experimental.doubleBuffer=true -Dhaikalathost.experimental.gpuFaces=true -Dhaikalathost.experimental.gpuModels=true
-```
-
-`full` 在 `fast` 上加装[可选 ASM 库](docs/asm-adapter.md#如何启用)，并指定两个平台调试监听器。三组配置都保留未知监听器的同步交权。另测的 `gpuCull`、`compactTerrain` 和 `streamAhead` 不包含在这三组里。
+上述实验路径和 GPU 剔除均默认关闭。可选 ASM 服务独立放在 `build/optional/`，需要显式安装并指定目标类。只用主包即可运行 Host。
 
 ## 构建与开发
 
@@ -70,14 +56,16 @@ Host 在客户端渲染线程调度清屏、世界、双手、后处理、界面
 .\gradlew.bat runClient "-Phaikalathost.optimized=true"
 ```
 
-第一条命令生成并校验模组 JAR，默认构建不会启动客户端。第二条命令可选，用于启动开发客户端。要重新生成完整 ZIP，运行 `.\gradlew.bat portableProject`，结果保存在 `build/distributions/`。包内 `SHA256SUMS` 记录随附的各 JAR 的摘要。
+第一条命令生成并校验模组 JAR，默认构建不会启动客户端。第二条命令可选，用于启动开发客户端。要重新生成完整 ZIP，运行 `.\gradlew.bat portableProject`，结果保存在 `build/distributions/`。包内 `SHA256SUMS` 记录随附的各 JAR 的摘要，`SOURCE-FILES` 列出源码和构建文件。
+
+Git 仓库只打包已跟踪且符合打包规则的路径，内容取自当前工作区。无 Git 的解压项目沿用包内 `SOURCE-FILES`。请保留这份清单。打包会排除清单外的文档。如果清单漏掉构建脚本、生产源码或资源，打包会列出问题文件并停止。请将需要交付的文件纳入版本管理，把本地临时文件移出生产目录。
 
 如果需要独立重建随包的 Core，可从解压后的项目根目录执行下列命令。构建使用固定源码的修订号，两个构建脚本各自管理 Gradle 版本。重建结果位于 `vendor/Haikalat/build/libs/`，不会覆盖随包的薄 JAR。
 
 ```powershell
 $oldSha = $env:GITHUB_SHA
 try {
-  $env:GITHUB_SHA = 'a86a5bce524dba2d5c9d5596f0bdacba0bc14933'
+  $env:GITHUB_SHA = '13d3d1234723f8fd01d692fdefdd01a07a57e65f'
   .\vendor\Haikalat\gradlew.bat -p vendor\Haikalat jar
   if ($LASTEXITCODE) { throw 'Core build failed' }
 } finally {
@@ -87,12 +75,11 @@ try {
 
 ### 从 Git 源码构建
 
-仅检出 Host 时，默认使用同级 `learnopengl`（Haikalat v0.29.2）目录。HKLBenchmark 用于离线微基准和实机探针，正常构建无需安装。下面的步骤在 Host 根目录执行，已有正确版本的 Core 源码时跳过克隆。
+仅检出 Host 时，默认使用同级 `learnopengl` 目录。请先备好 [Core 锁定修订](gradle/haikalat.gradle) 的源码，或使用随包的 Core。原始 `v0.29.2` 标签缺少 `RenderGraph.withoutGpuTiming`。Host 的世界和合成图使用该入口，把 GPU 计时留给外层整帧查询。HKLBenchmark 用于离线微基准和实机探针，正常构建无需安装。下面的步骤在 Host 根目录执行。
 
 ```powershell
-git clone --branch v0.29.2 --depth 1 https://github.com/KLjiana/haikalat.git ..\learnopengl
 $revision = git -C ..\learnopengl rev-parse HEAD
-if ($revision -ne 'a86a5bce524dba2d5c9d5596f0bdacba0bc14933') { throw 'Unexpected Core revision' }
+if ($revision -ne '13d3d1234723f8fd01d692fdefdd01a07a57e65f') { throw 'Unexpected Core revision' }
 $oldSha = $env:GITHUB_SHA
 try {
   $env:GITHUB_SHA = $revision
@@ -110,8 +97,5 @@ ModDev 客户端用 `-Phaikalathost.*` 转交参数，不会写入发布包。�
 
 ## 回归
 
-[本轮画面与接管验证](docs/verification.md) · [帧时、区段加载及配对结果](docs/performance.md)
-
-- [HKLBenchmark](test/hkl-benchmark/README.md) 覆盖视角旋转、行走、连续区段更新、六面连通、区段构建及模型姿态。结果按每批输入计时。
-- [真实客户端](test/live-benchmark/README.md) 用独立游戏进程核对事件、颜色、深度、区段就绪和帧时。
-- [remake 基线](test/reference/README.md) 记录对照版本和输入来源。[历史报告](REPORT.md) 保留此前实验。
+- [HKLBenchmark 预设](test/hkl-benchmark/java) 覆盖视角旋转、行走、连续区段更新、六面连通、区段构建、补边及模型姿态。
+- [客户端测试脚本](test/live-benchmark/run.py) 用独立游戏进程核对事件、颜色、深度、区段就绪和帧时。

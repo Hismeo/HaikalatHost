@@ -1,5 +1,0 @@
-profile,build,identical_readbacks,same_solid_indices,scheduled,empty_inline,early_drains,air,enclosed,scans,auth_key_timeouts,graph_active,graph_revisits,columns,waiting,outside,repeated,extra_geometry_calls,scope_checks,foreign_compiler
-core,0d197dc819e7,36,4,2532,731,129,1794912,4709160,2531,0,true,2,1371,0,193888,678388,0,2,0
-virtual,0d197dc819e7,36,4,2493,658,12,1707380,4678966,2493,1,true,4,15476,0,201890,670393,0,2,0
-air_model,0d197dc819e7,36,4,2552,778,85,1826361,4433318,2541,1,true,4,1392,0,195436,679287,3,0,0
-foreign,0d197dc819e7,36,4,3579,1879,172,0,0,0,0,false,0,1860,0,,,0,0,1

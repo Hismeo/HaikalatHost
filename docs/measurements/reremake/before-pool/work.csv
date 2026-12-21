@@ -1,5 +1,0 @@
-series,case,phase,frames,cpu_ns,allocated_bytes,callbacks,handoffs,submissions
-travelQuick,01-prior,traverse,13343,19546875000,1029069256,133430,83042,96385
-travelQuick,01-latest,traverse,13354,19671875000,919725120,133540,82544,95898
-travelQuick,02-latest,traverse,13340,19265625000,901644160,133400,82347,95687
-travelQuick,02-prior,traverse,13255,19531250000,1017651584,132550,81605,94860

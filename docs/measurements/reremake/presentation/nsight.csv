@@ -1,6 +1,0 @@
-frame,frame_ms,render_ms,level_ms,swap_ms,api,api_ms,api_gpu_overlap_ms,longest_gpu_group_ms,gpu_group_first_call,first_correlation,last_correlation,jfr_top,jfr_hits,jfr_samples
-885,125.5831,124.5842,124.3937,0.1046,glBindFramebuffer,108.5432,0.0316,10.2582,glClear,177465,177466,GL30C.glBindFramebuffer:-1,8,12
-1259,111.6922,110.7228,110.439,0.1596,glClear,0.6745,0.0,104.4824,glClear,217979,217980,FileDispatcherImpl.pread0:-1,9,10
-4306,101.3604,3.8289,3.6727,96.4402,SwapBuffers,96.4177,0.6833,1.7751,glCopyNamedBufferSubData,605799,605802,JNI.invokePV:-1,8,9
-4689,93.2458,3.3742,3.1502,0.1139,glClear,89.3926,0.0,0.8795,glMultiDrawElementsIndirect,659230,659231,GL11C.glClear:-1,8,8
-5907,72.0975,1.0745,0.7793,0.6361,glClear,69.99,0.0,0.6758,glMultiDrawElementsIndirect,801071,801078,GL11C.glClear:-1,6,6

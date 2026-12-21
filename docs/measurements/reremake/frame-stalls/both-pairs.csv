@@ -1,3 +1,0 @@
-series,baseline,candidate,cycles,change,forward,reverse,noise,outcome
-recheck,cpu,onepass,8,5.7052,-1.524,11.9811,9.1363,INCONCLUSIVE
-recheck,previous,onepass,8,3.6128,6.8033,1.3215,9.1363,INCONCLUSIVE

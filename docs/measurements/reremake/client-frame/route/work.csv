@@ -1,5 +1,0 @@
-series,case,phase,frames,cpu_ns,allocated_bytes,callbacks,handoffs,submissions
-present,01-base,traverse,4732,19343750000,704426736,47320,29254,33986
-present,01-full,traverse,4796,19562500000,710971160,47960,29623,34419
-present,02-full,traverse,4751,19531250000,704601880,47510,29370,34121
-present,02-base,traverse,5203,21406250000,727242952,52030,32087,37290

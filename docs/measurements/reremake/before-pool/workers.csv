@@ -1,9 +1,0 @@
-series,case,leg,workers,allocated_bytes,cpu_ns
-travelQuick,01-prior,1,8,93822208,3750000000
-travelQuick,01-prior,2,8,25439840,609375000
-travelQuick,01-latest,1,8,125129760,2859375000
-travelQuick,01-latest,2,8,25994504,437500000
-travelQuick,02-latest,1,8,116876624,2656250000
-travelQuick,02-latest,2,8,24061680,406250000
-travelQuick,02-prior,1,8,91399776,4250000000
-travelQuick,02-prior,2,8,25790536,546875000

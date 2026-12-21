@@ -17,8 +17,13 @@ out
 build
 .gradle
 
-# Local experiment notes, measurements and standalone prototypes
-/docs/phase[0-9]*/
+# Local notes, reports and test instructions
+/docs/
+/REPORT.md
+/AGENTS.md
+/test/**/*.md
+
+# Standalone prototypes
 /test/phase[0-9]*/
 /test/adapter/
 /test/virtual-vbo/
@@ -37,8 +42,8 @@ run-data
 /vendor/
 /mods/
 /SHA256SUMS
+/SOURCE-FILES
 __pycache__/
 *.pyc
 
 repo
-docs/astra-world-pipeline.md

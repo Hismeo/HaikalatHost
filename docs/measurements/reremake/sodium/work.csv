@@ -1,7 +1,0 @@
-series,case,phase,frames,cpu_ns,allocated_bytes,callbacks,handoffs,submissions
-sodiumRoute-0b4837a,01-fast,traverse,8855,19187500000,802211776,88550,54921,63776
-sodiumRoute-0b4837a,01-host,traverse,7646,19828125000,784350744,76460,45876,55272
-sodiumRoute-0b4837a,01-sodium,traverse,9127,10171875000,960488120,,,
-sodiumRoute-0b4837a,02-sodium,traverse,9370,9593750000,967027120,,,
-sodiumRoute-0b4837a,02-host,traverse,5285,15718750000,730111016,52850,31710,37870
-sodiumRoute-0b4837a,02-fast,traverse,6751,17687500000,753860384,67510,41424,48175
