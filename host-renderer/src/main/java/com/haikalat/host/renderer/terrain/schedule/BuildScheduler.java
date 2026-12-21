@@ -17,10 +17,14 @@ import com.haikalat.host.renderer.terrain.visibility.VisibleSections;
 import com.kaleblangley.haikalat.gpu.transfer.UploadBudget;
 
 import it.unimi.dsi.fastutil.objects.ObjectLinkedOpenHashSet;
+import java.util.ArrayList;
+import java.util.HashSet;
 import java.util.concurrent.ConcurrentLinkedQueue;
 import java.util.concurrent.PriorityBlockingQueue;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.ThreadPoolExecutor;
+import static com.haikalat.host.renderer.terrain.lifecycle.TerrainFailures.append;
+import static com.haikalat.host.renderer.terrain.lifecycle.TerrainFailures.rethrow;
 
 /** The owner thread captures inputs and publishes the GPU result. Workers return immutable CPU meshes. */
 public final class BuildScheduler implements AutoCloseable {
@@ -38,6 +42,8 @@ public final class BuildScheduler implements AutoCloseable {
     private final Result[] batch = new Result[128];
     private final long[] uploadStart = new long[batch.length];
     private final TerrainArena.Slice[] slices = new TerrainArena.Slice[128];
+    private final boolean[] installed = new boolean[batch.length];
+    private boolean publishing;
     private final ConcurrentLinkedQueue<Result> results = new ConcurrentLinkedQueue<>();
     private final ConcurrentLinkedQueue<Result> edits = new ConcurrentLinkedQueue<>();
     private final ReadySections queue = new ReadySections();
@@ -57,6 +63,7 @@ public final class BuildScheduler implements AutoCloseable {
     private long transferNanos;
     private UploadBudget budget;
     private int uploaded;
+    private int consecutiveEdits;
     private long uploadedBytes;
     private Section.Arrival arriving;
     private long retry, sequence;
@@ -138,14 +145,24 @@ public final class BuildScheduler implements AutoCloseable {
     }
 
     private void offer(Section s) {
-        if (!s.alive || !s.dirty || s.inFlight != 0 || s.row < 0) return;
+        if (!s.alive || !s.dirty || s.inFlight != 0 || s.row < 0 || closed) return;
         if (s.markedAt == 0) s.markedAt = System.nanoTime();
         queue.add(s);
+    }
+
+    private Throwable requeue(Section s, Throwable failure) {
+        try {
+            offer(s);
+            return failure;
+        } catch (RuntimeException | Error cleanup) {
+            return append(failure,cleanup);
+        }
     }
 
     /** Publish completed connectivity before selecting this view. Newly opened
      * passages can then enqueue their first visible sections without another frame. */
     public void beginFrame(FrameInput f) {
+        if (publishing) throw new IllegalStateException("Nested terrain publication");
         budget=null;
         uploaded=0;
         uploadedBytes=transferNanos=0;
@@ -201,6 +218,9 @@ public final class BuildScheduler implements AutoCloseable {
                 || uploadedBytes >= planned.maxBytes() || !results.isEmpty() || !edits.isEmpty();
         int remaining = window.captureLimit(workers,planned,bytesPerMesh,saturated,queue.readyHoles());
         long deadline = System.nanoTime() + 1_000_000L;
+        HashSet<Section> retried = null;
+        ArrayList<Section> deferred = null;
+        Throwable first = null;
         source.beginCapture();
         try {
             int inspected = 0;
@@ -216,73 +236,103 @@ public final class BuildScheduler implements AutoCloseable {
                 inspected++;
                 Section s = queue.poll();
                 if (!s.alive || s.row < 0 || !s.dirty || s.inFlight != 0) continue;
-                if (source.finishAir(s.x,s.y,s.z)) {
-                    s.clearBorder();
-                    store.publish(s,SectionMesh.EMPTY,null);
-                    counters.emptySections++;
-                    counters.earlyAir++;
-                    continue;
-                }
-                boolean lit = source.lightReady(s.x,s.y,s.z);
-                // Reuse normal neighbor notifications. Only a distant first build
-                // can wait here. Edits and already complete inputs go straight through.
-                boolean partial = source instanceof BorderInput;
-                long edge = partial && !s.compiled && !s.urgent ? window.edgeDeadline(s.markedAt) : 0;
-                int missing = lit && (!partial || edge != 0) ? missingColumns(source,s,f,partial) : 0;
-                if (!lit || missing != 0) {
-                    long now = System.nanoTime();
-                    if (missing != 0 && edge != 0 && (retry == 0 || retry - now <= 0 || edge - retry < 0))
-                        retry = edge;
-                    s.blocked(now, missing);
-                    waiting.add(s);
-                    continue;
-                }
-                long ticket = s.inFlight = s.revision;
-                // Additional geometry acquisition can call a mod and mark this very section again.
-                SectionInput.Snapshot snapshot;
-                long captureStart = System.nanoTime();
+                long ticket = 0;
+                boolean open;
+                int absent;
+                BorderMesh previous;
                 try {
-                    snapshot = source.capture(s.x,s.y,s.z);
+                    boolean air = source.finishAir(s.x,s.y,s.z);
+                    if (closed || !s.alive || !air && !readyToCapture(source,s,f)) continue;
+                    ticket = s.inFlight = s.revision;
+                    long captureStart = System.nanoTime();
+                    var snapshot = air ? null : source.capture(s.x,s.y,s.z);
+                    if (snapshot == null && capturing(s,ticket)) {
+                        boolean affected = store.affectsTraversal(s,SectionMesh.OPEN);
+                        if (capturing(s,ticket)) {
+                            var old = store.install(s,SectionMesh.EMPTY,null,affected);
+                            s.clearBorder();
+                            s.captureAt = 0;
+                            counters.emptySections++;
+                            if (air) counters.earlyAir++;
+                            store.afterInstall(s,old);
+                            continue;
+                        }
+                    }
+                    open = !s.compiled && s.connectivity!=SectionMesh.OPEN && capturing(s,ticket)
+                            && source.openAtCapture(s.x,s.y,s.z,SectionMesh.FLOOD_THRESHOLD);
+                    absent = snapshot instanceof BorderInput.View view && capturing(s,ticket) ? view.missingColumns() : 0;
+                    if (!capturing(s,ticket)) {
+                        if (s.inFlight == ticket) s.inFlight = 0;
+                        if (closed) break;
+                        // A synchronous hook can dirty its own snapshot. Allow one immediate
+                        // retry per section, then let the rest of the queue make progress.
+                        if (retried == null) retried = new HashSet<>();
+                        if (retried.add(s)) offer(s);
+                        else {
+                            if (deferred == null) deferred = new ArrayList<>();
+                            deferred.add(s);
+                        }
+                        continue;
+                    }
+                    // A newly unloaded column requires a full build. Keep the old repair
+                    // footprint intact until the executor accepts its replacement.
+                    previous = s.border;
+                    if (previous != null && (absent & ~previous.missing) != 0) previous = null;
+                    int changes = previous == null ? 0 : s.borderChanges | (previous.missing & ~absent);
+                    pool.execute(new Job(this,s,ticket,captureStart,System.nanoTime(),snapshot,previous,changes,
+                            absent == 0 ? null : new BorderMesh(absent),
+                            sequence,ReadySections.rank(sequence,workers,s.priority),s.urgent));
                 } catch (RuntimeException | Error failure) {
-                    s.inFlight = 0;
-                    offer(s);
+                    if (ticket != 0 && s.inFlight == ticket) s.inFlight = 0;
+                    requeue(s,failure);
                     throw failure;
                 }
-                if (!s.current(ticket)) {
-                    s.inFlight = 0;
-                    offer(s);
-                    continue;
-                }
-                if (snapshot == null) {
-                    s.clearBorder();
-                    store.publish(s,SectionMesh.EMPTY,null);
-                    counters.emptySections++;
-                    continue;
-                }
-                if (!s.compiled && s.connectivity!=SectionMesh.OPEN
-                        && source.openAtCapture(s.x,s.y,s.z,SectionMesh.FLOOD_THRESHOLD)) {
-                    store.connectivity(s,SectionMesh.OPEN);
-                    counters.earlyConnectivity++;
-                }
+                // Workers can finish immediately, but only this thread consumes results.
                 inFlight++;
                 admissions--;
                 remaining--;
-                long order=sequence++;
+                sequence++;
                 if (refilled) counters.extraAdmissions++;
-                int absent = snapshot instanceof BorderInput.View view ? view.missingColumns() : 0;
-                // A newly unloaded column invalidates the saved footprint. Do a fresh capture's
-                // full build in that case, never splice ranges from a different neighborhood.
-                if (s.border != null && (absent & ~s.border.missing) != 0) s.clearBorder();
-                int changes = s.border == null ? 0 : s.borderChanges | (s.border.missing & ~absent);
+                s.border = previous;
                 s.awaitingColumns = absent;
                 s.borderChanges = 0;
-                pool.execute(new Job(this,s,ticket,captureStart,System.nanoTime(),snapshot,s.border,changes,
-                        absent == 0 ? null : new BorderMesh(absent),
-                        order,ReadySections.rank(order,workers,s.priority),s.urgent));
+                if (open) {
+                    store.connectivity(s,SectionMesh.OPEN);
+                    counters.earlyConnectivity++;
+                }
             }
-        } finally {
-            source.endCapture();
+        } catch (RuntimeException | Error failure) {
+            first = failure;
         }
+        try {
+            source.endCapture();
+        } catch (RuntimeException | Error cleanup) {
+            first = append(first,cleanup);
+        }
+        if (deferred != null) for (Section s : deferred) first = requeue(s,first);
+        rethrow(first);
+    }
+
+    // A capture hook may close the world, unload the column, or dirty this section.
+    private boolean capturing(Section s,long ticket) {
+        return !closed && s.current(ticket);
+    }
+
+    private boolean readyToCapture(SectionInput source,Section s,FrameInput f) {
+        boolean lit = source.lightReady(s.x,s.y,s.z);
+        // Only a distant first build can wait for neighbors. Edits and complete
+        // inputs go straight through.
+        boolean partial = source instanceof BorderInput;
+        long edge = partial && !s.compiled && !s.urgent ? window.edgeDeadline(s.markedAt) : 0;
+        int missing = lit && (!partial || edge != 0) ? missingColumns(source,s,f,partial) : 0;
+        if (closed || !s.alive) return false;
+        if (lit && missing == 0) return true;
+        long now = System.nanoTime();
+        if (missing != 0 && edge != 0 && (retry == 0 || retry - now <= 0 || edge - retry < 0))
+            retry = edge;
+        s.blocked(now, missing);
+        waiting.add(s);
+        return false;
     }
 
     private static boolean near(Section s, FrameInput frame) {
@@ -344,46 +394,62 @@ public final class BuildScheduler implements AutoCloseable {
     }
 
     private void publish(FrameInput f, boolean editsOnly) {
-        if (transferNanos >= UPLOAD_NS || edits.isEmpty() && (editsOnly || results.isEmpty())) return;
+        if (publishing) throw new IllegalStateException("Nested terrain publication");
+        if (closed || transferNanos >= UPLOAD_NS || edits.isEmpty() && (editsOnly || results.isEmpty())) return;
         var budget = uploadBudget();
         if (uploaded>=budget.maxRequests() || uploadedBytes>=budget.maxBytes()) return;
-        int done = 0, published = 0;
-        long bytes = 0, start = System.nanoTime();
+        publishing = true;
         try {
-            while (uploaded+done < budget.maxRequests()) {
+            publishBatch(f,editsOnly,budget);
+        } finally {
+            publishing = false;
+        }
+    }
+
+    private static int uploadSize(Result result) {
+        return result.mesh == null || result.mesh.unchanged() ? 0 : result.mesh.bytes();
+    }
+
+    private void publishBatch(FrameInput f, boolean editsOnly, UploadBudget budget) {
+        int done = 0;
+        long bytes = 0, start = System.nanoTime();
+        boolean flushed = false;
+        Throwable failure = null;
+        try {
+            while (!closed && uploaded+done < budget.maxRequests()) {
                 // Only the owner removes entries. Keep the chosen queue through
                 // the budget check even if a worker finishes another edit.
-                var completed = editsOnly || !edits.isEmpty() ? edits : results;
+                boolean editReady = editsOnly || !edits.isEmpty();
+                boolean competing = !editsOnly && editReady && !results.isEmpty();
+                var completed = editReady && (!competing || consecutiveEdits < ReadySections.BURST) ? edits : results;
                 Result result = completed.peek();
                 if (result == null) break;
-                int size = result.mesh == null || result.mesh.unchanged() ? 0 : result.mesh.bytes();
-                // The first valid result may exceed the byte budget. Otherwise one
-                // unusually large mod mesh could permanently block the queue.
-                if (uploaded+done!=0 && (uploadedBytes+bytes+size>budget.maxBytes()
-                        || transferNanos+System.nanoTime()-start>=UPLOAD_NS)) break;
+                int size = uploadSize(result);
+                if (uploaded+done!=0) {
+                    if (transferNanos+System.nanoTime()-start>=UPLOAD_NS) break;
+                    long left = budget.maxBytes()-uploadedBytes-bytes;
+                    if (size>left) {
+                        if (editsOnly) break;
+                        // Only a frame's first result may exceed its byte budget.
+                        // Preserve that turn and use any space left for the other head.
+                        if (completed==results) {
+                            competing = true;
+                            consecutiveEdits = ReadySections.BURST;
+                        }
+                        completed = completed==results ? edits : results;
+                        result = completed.peek();
+                        if (result==null) break;
+                        size = uploadSize(result);
+                        if (size>left) break;
+                    }
+                }
                 completed.remove();
+                if (!editsOnly) consecutiveEdits = completed==edits && competing
+                        ? Math.min(ReadySections.BURST,consecutiveEdits+1) : 0;
                 inFlight--;
                 Section s = result.section;
-                if (!s.current(result.ticket) || result.mesh == null) {
-                    exchange.release(result.mesh);
-                    boolean active = s.current(result.ticket);
-                    if (s.inFlight == result.ticket) s.inFlight = 0;
-                    offer(s);
-                    counters.discarded++;
-                    if (active && result.error != null) {
-                        throw new IllegalStateException("Mesh build failed at "+s.x+","+s.y+","+s.z, result.error);
-                    }
-                    continue;
-                }
-                if (result.mesh.unchanged()) {
-                    // Consume the ticket and its new dependencies without replacing the
-                    // live slice, sort order, first-draw time or indirect table rows.
-                    account(result,System.nanoTime());
-                    s.finishBuild();
-                    visible.dirtyChanged(s);
-                    s.border = result.next;
-                    if (s.borderChanges != 0) invalidate(s,false);
-                    exchange.release(result.mesh);
+                if (!s.current(result.ticket) || result.mesh == null || result.mesh.unchanged()) {
+                    finishWithoutUpload(result);
                     continue;
                 }
                 bytes += size;
@@ -394,61 +460,128 @@ public final class BuildScheduler implements AutoCloseable {
                         (float)(f.y() - s.y*16),(float)(f.z() - s.z*16));
             }
             if (done == 0) return;
-            arena.flush();
-            // Only expose ranges once all merged transfers completed successfully.
-            for (; published < done; published++) {
-                var result = batch[published];
-                if (result.section.current(result.ticket)) {
-                    account(result, uploadStart[published]);
-                    Section s = result.section;
-                    boolean patch = s.border != null;
-                    long first = s.readyAt;
-                    store.publish(s, result.mesh, slices[published]);
-                    // A correction is not another first submission. Preserve an initial mesh
-                    // still waiting for its first visible frame.
-                    if (patch) s.readyAt = s.mesh == null ? 0 : first;
-                    else s.captureAt = result.captureStart;
-                    s.border = result.next;
-                    if (s.borderChanges != 0) invalidate(s,false);
-                    if (counters.frameStart!=0 && result.captureStart>=counters.frameStart) counters.sameFrameMeshes++;
-                } else {
-                    retry(result, slices[published]);
-                }
+            if (!closed) {
+                arena.flush();
+                flushed = true;
+                for (int i=0; i<done; i++) install(i);
             }
-        } finally {
-            // Neither staging bytes nor tickets can survive a failed transfer.
-            if (published < done) arena.discardPending();
-            for (int i=0; i<done; i++) {
-                if (i>=published) retry(batch[i],slices[i]);
-                slices[i]=null;
-                long transferred = exchange.release(batch[i].mesh);
-                if (i < published) counters.handoffBytes += transferred;
-                batch[i]=null;
+        } catch (RuntimeException | Error error) {
+            failure = error;
+        }
+        if (!flushed && done != 0) {
+            try {
+                arena.discardPending();
+            } catch (RuntimeException | Error error) {
+                failure = append(failure,error);
             }
         }
-        if (done > 0) {
+        for (int i=0; i<done; i++) {
+            failure = settle(batch[i],slices[i],installed[i],flushed,failure);
+            installed[i] = false;
+            slices[i] = null;
+            batch[i] = null;
+        }
+        if (flushed) {
+            // Charge every flushed range, even if a callback invalidated its ticket.
             long cost = System.nanoTime()-start;
             uploaded+=done;
             uploadedBytes+=bytes;
             transferNanos+=cost;
-            // One driver stall shouldn't throttle the next several dozen frames.
             uploadNs += (Math.min(cost/(double)done, UPLOAD_NS/4.0) - uploadNs)*.125;
             counters.uploadBatch.add(cost);
             counters.uploads += done;
             counters.bytes += bytes;
         }
+        rethrow(failure);
     }
 
-    private void retry(Result result, TerrainArena.Slice slice) {
-        var section = result.section;
-        if (section.inFlight == result.ticket) {
-            section.inFlight = 0;
-            // A failed transfer did not publish the replacement. Repair from the live version again.
-            if (section.border != null) section.borderChanges |= section.border.missing;
+    private void install(int index) {
+        Result result = batch[index];
+        Section s = result.section;
+        if (!capturing(s,result.ticket)) return;
+        boolean affected = store.affectsTraversal(s,result.mesh.connectivity());
+        if (!capturing(s,result.ticket)) return;
+
+        account(result,uploadStart[index]);
+        boolean patch = s.border != null;
+        long first = s.readyAt;
+        var old = store.install(s,result.mesh,slices[index],affected);
+        installed[index] = true;
+        // Callbacks must observe the final dependencies and first-draw metadata.
+        // In particular, a callback's dirty() must be able to clear the new border.
+        if (patch) s.readyAt = s.mesh == null ? 0 : first;
+        else s.captureAt = result.captureStart;
+        s.border = result.next;
+        if (counters.frameStart!=0 && result.captureStart>=counters.frameStart) counters.sameFrameMeshes++;
+        Throwable failure = null;
+        try {
+            store.afterInstall(s,old);
+        } catch (RuntimeException | Error error) {
+            failure = error;
         }
-        offer(section);
-        counters.discarded++;
-        arena.retire(slice);
+        if (!closed && s.borderChanges != 0) {
+            try {
+                invalidate(s,false);
+            } catch (RuntimeException | Error error) {
+                failure = append(failure,error);
+            }
+        }
+        rethrow(failure);
+    }
+
+    private void finishWithoutUpload(Result result) {
+        Section s = result.section;
+        boolean accepted = false;
+        Throwable failure = null;
+        try {
+            if (s.current(result.ticket)) {
+                if (result.error != null)
+                    throw new IllegalStateException("Mesh build failed at "+s.x+","+s.y+","+s.z, result.error);
+                if (result.mesh != null) {
+                    // Keep the live slice, sort order, first-draw time and table rows.
+                    account(result,System.nanoTime());
+                    s.finishBuild();
+                    s.border = result.next;
+                    accepted = true;
+                    visible.dirtyChanged(s);
+                    if (s.borderChanges != 0) invalidate(s,false);
+                }
+            }
+        } catch (RuntimeException | Error error) {
+            failure = error;
+        }
+        rethrow(settle(result,null,accepted,false,failure));
+    }
+
+    /** Release each ownership independently. A failed retire may already have
+     * transferred the range; never submit the same range for retirement twice. */
+    private Throwable settle(Result result, TerrainArena.Slice slice, boolean accepted, boolean flushed,
+                             Throwable failure) {
+        if (!accepted) {
+            counters.discarded++;
+            Section s = result.section;
+            if (s.inFlight == result.ticket) {
+                s.inFlight = 0;
+                // A failed repair must start again from the live border.
+                s.awaitingColumns = s.border == null ? 0 : s.border.missing;
+                s.borderChanges |= s.awaitingColumns;
+            }
+            failure = requeue(s,failure);
+            if (slice != null && slice != s.mesh) {
+                try {
+                    arena.retire(slice);
+                } catch (RuntimeException | Error error) {
+                    failure = append(failure,error);
+                }
+            }
+        }
+        try {
+            long transferred = exchange.release(result.mesh);
+            if (flushed) counters.handoffBytes += transferred;
+        } catch (RuntimeException | Error error) {
+            failure = append(failure,error);
+        }
+        return failure;
     }
 
     private void account(Result result, long uploadStart) {
@@ -496,20 +629,43 @@ public final class BuildScheduler implements AutoCloseable {
     public int idleWorkers() { return workers-pool.getActiveCount(); }
     public int pending() { return queue.size() + waiting.size(); }
     /** An empty executor does not imply visible sections waiting for light or columns are ready. */
-    public boolean drained() { return inFlight == 0 && queue.isEmpty() && waiting.isEmpty(); }
+    public boolean drained() { return !publishing && inFlight == 0 && queue.isEmpty() && waiting.isEmpty(); }
 
     @Override public void close() {
         closed = true;
-        pool.shutdownNow();
-        try {
-            if (!pool.awaitTermination(10, TimeUnit.SECONDS)) throw new IllegalStateException("Timed out retiring mesh workers");
-        } catch (InterruptedException e) {
-            Thread.currentThread().interrupt();
-            throw new IllegalStateException("Interrupted releasing mesh workers",e);
+        // Jobs returned by shutdownNow never ran. Every other job posts one
+        // result, even on cancellation. A detached upload batch settles itself.
+        for (Runnable task : pool.shutdownNow()) {
+            Job job = (Job)task;
+            if (job.section.inFlight == job.ticket) job.section.inFlight = 0;
+            inFlight--;
         }
         queue.clear();
         waiting.clear();
-        results.clear();
-        edits.clear();
+        Throwable failure = null;
+        long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(10);
+        boolean interrupted = false;
+        while (!pool.isTerminated()) {
+            try {
+                if (!pool.awaitTermination(deadline-System.nanoTime(),TimeUnit.NANOSECONDS)) {
+                    failure = append(failure,new IllegalStateException("Timed out retiring mesh workers"));
+                    break;
+                }
+            } catch (InterruptedException e) {
+                interrupted = true;
+                failure = append(failure,new IllegalStateException("Interrupted releasing mesh workers",e));
+            }
+        }
+        if (interrupted) Thread.currentThread().interrupt();
+        failure = discardCompleted(results,failure);
+        rethrow(discardCompleted(edits,failure));
+    }
+
+    private Throwable discardCompleted(ConcurrentLinkedQueue<Result> completed, Throwable failure) {
+        for (Result result; (result=completed.poll())!=null;) {
+            inFlight--;
+            failure = settle(result,null,false,false,failure);
+        }
+        return failure;
     }
 }

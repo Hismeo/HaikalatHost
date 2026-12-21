@@ -9,6 +9,8 @@ import it.unimi.dsi.fastutil.longs.LongOpenHashSet;
 import it.unimi.dsi.fastutil.objects.ObjectLinkedOpenHashSet;
 import java.util.function.Consumer;
 import java.util.function.LongConsumer;
+import static com.haikalat.host.renderer.terrain.lifecycle.TerrainFailures.append;
+import static com.haikalat.host.renderer.terrain.lifecycle.TerrainFailures.rethrow;
 
 /** Columns are keyed by world coordinates. Reloaded coordinates never reuse an old ticket. */
 public final class SectionStore {
@@ -111,6 +113,7 @@ public final class SectionStore {
         int count = Math.multiplyExact(side, side);
         if (spare.length != count) spare = new Section[count][];
         used = 0;
+        Throwable failure = null;
         for (int i = 0; i < columns.length; i++) {
             var entries = columns[i];
             if (entries == null) continue;
@@ -118,7 +121,7 @@ public final class SectionStore {
             var base = entries[0];
             int ix = base.x - originX, iz = base.z - originZ;
             if (ix < 0 || ix >= side || iz < 0 || iz >= side || !source.loaded(base.x,base.z)) {
-                remove(entries);
+                failure = remove(entries,failure);
             } else {
                 spare[iz * side + ix] = entries;
                 used++;
@@ -133,6 +136,7 @@ public final class SectionStore {
             }
         }
         changes++;
+        rethrow(failure);
         return true;
     }
 
@@ -170,26 +174,46 @@ public final class SectionStore {
             columnChanged(x,z);
             columns[slot] = null;
             used--;
-            remove(entries);
             changes++;
+            rethrow(remove(entries,null));
         }
     }
 
-    private void remove(Section[] entries) {
+    private Throwable remove(Section[] entries, Throwable failure) {
         entries[0].flags.remove();
         for (Section s : entries) {
             if (s.local.length != 0 || s.global.length != 0) queries.entitiesChanged();
             if (s.global.length != 0) globals.remove(s);
-            if (s.mesh != null) retire.accept(s.mesh);
+            Slice mesh = s.mesh;
             s.invalidate();
+            if (mesh != null) failure = retire(mesh,failure);
+        }
+        return failure;
+    }
+
+    private Throwable retire(Slice mesh, Throwable failure) {
+        try {
+            retire.accept(mesh);
+            return failure;
+        } catch (RuntimeException | Error cleanup) {
+            return append(failure,cleanup);
         }
     }
 
     /** Connectivity may become known sooner than the first GPU allocation.
      * It never implies that a section can be drawn or queried as compiled. */
     public void connectivity(Section section,long mask) {
+        connectivity(section,mask,affectsTraversal(section,mask));
+    }
+
+    /** Run the traversal callback before changing ownership or retiring the live mesh.
+     * A scheduler must recheck its ticket after this call. */
+    public boolean affectsTraversal(Section section,long mask) {
+        return section.connectivity!=mask && (traversal == null || traversal.exitsChanged(section,mask));
+    }
+
+    private void connectivity(Section section,long mask,boolean affected) {
         if (section.connectivity==mask) return;
-        boolean affected = traversal == null || traversal.exitsChanged(section, mask);
         section.connectivity=mask;
         // Readiness still requires the next view to acknowledge each connectivity change.
         if (affected) {
@@ -200,11 +224,18 @@ public final class SectionStore {
     }
 
     public void publish(Section section, SectionMesh result, Slice slice) {
+        boolean affected = affectsTraversal(section,result.connectivity());
+        Slice previous = install(section,result,slice,affected);
+        afterInstall(section,previous);
+    }
+
+    /** No callbacks. Returning transfers the new slice to this section and the old
+     * one to the caller, which must pass it to afterInstall exactly once. */
+    public Slice install(Section section, SectionMesh result, Slice slice, boolean affected) {
+        Slice previous = section.mesh;
         if (section.local.length != 0 || section.global.length != 0
                 || result.local().length != 0 || result.global().length != 0) queries.entitiesChanged();
-        if (section.mesh != null) retire.accept(section.mesh);
-        connectivity(section,result.connectivity());
-        section.mesh = slice;
+        connectivity(section,result.connectivity(),affected);
         section.local = result.local();
         section.global = result.global();
         if (section.global.length != 0) globals.add(section);
@@ -214,7 +245,19 @@ public final class SectionStore {
         section.finishBuild();
         section.publication = ++publication;
         section.readyAt = slice == null ? 0 : section.markedAt;
-        if (section.row >= 0 && traversal != null) traversal.published(section);
+        section.mesh = slice;
+        return previous == slice ? null : previous;
+    }
+
+    public void afterInstall(Section section, Slice previous) {
+        Throwable failure = null;
+        try {
+            if (section.row >= 0 && traversal != null) traversal.published(section);
+        } catch (RuntimeException | Error notification) {
+            failure = notification;
+        }
+        if (previous != null) failure = retire(previous,failure);
+        rethrow(failure);
     }
 
     public void globalEntities(LongConsumer consumer) {
@@ -223,9 +266,12 @@ public final class SectionStore {
 
     public void clear() {
         traversal = null;
+        Throwable failure = null;
         for (int i = 0; i < columns.length; i++) {
-            if (columns[i] != null) remove(columns[i]);
+            var entries = columns[i];
+            if (entries == null) continue;
             columns[i] = null;
+            failure = remove(entries,failure);
         }
         used = 0;
         arrivals.clear();
@@ -233,5 +279,6 @@ public final class SectionStore {
         update = true;
         firstChangedDepth = 0;
         changes++;
+        rethrow(failure);
     }
 }

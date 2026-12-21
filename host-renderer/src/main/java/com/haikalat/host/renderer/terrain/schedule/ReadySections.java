@@ -9,9 +9,11 @@ import java.util.BitSet;
  * the changed suffix. The turn survives reorders and one-job admission windows. */
 final class ReadySections {
     private static final int PLAYER=-3, HOLE=-2, REBUILD=-1;
+    // At most three priority turns while the other side is also waiting.
+    static final int BURST = 3;
     private final Lane player = new Lane(), holes = new Lane(), rebuild = new Lane(), ordinary = new Lane();
     private Section[] owners = new Section[256];
-    private int consecutiveHoles;
+    private int consecutivePlayers, consecutiveHoles, consecutiveRebuilds;
     private int size;
 
     static int priority(Section s) {
@@ -76,23 +78,32 @@ final class ReadySections {
 
     Section poll() {
         if (size == 0) return null;
-        Lane chosen = player;
-        if (chosen.first < 0) {
-            Lane regular = rebuild.first >= 0 ? rebuild : ordinary;
-            // A new column can unblock a whole strip that has already waited a tick.
-            // Serve at most three such rows per rebuild, alternating for small queues.
-            int limit = holes.count >= 4 ? 3 : 1;
-            if (holes.first < 0 || (regular.first >= 0 && consecutiveHoles >= limit)) {
-                consecutiveHoles = 0;
-                chosen = regular;
-            } else {
-                consecutiveHoles = Math.min(3, consecutiveHoles + 1);
-                chosen = holes;
-            }
-        }
-        Section section = owners[chosen.first];
+        Section section = owners[choose().first];
         remove(section);
         return section;
+    }
+
+    // Keep each turn independent. A player burst must not erase a first
+    // mesh's turn against rebuilds, even when only one row fits per frame.
+    private Lane choose() {
+        if (player.first >= 0 && (size == player.count || consecutivePlayers < BURST)) {
+            consecutivePlayers = size == player.count ? 0 : consecutivePlayers + 1;
+            return player;
+        }
+        consecutivePlayers = 0;
+        // A column can unblock a whole strip. Alternate for smaller waves.
+        int limit = holes.count >= 4 ? BURST : 1;
+        if (holes.first >= 0 && (consecutiveHoles < limit || rebuild.first < 0 && ordinary.first < 0)) {
+            consecutiveHoles = Math.min(BURST,consecutiveHoles + 1);
+            return holes;
+        }
+        consecutiveHoles = 0;
+        if (rebuild.first >= 0 && (ordinary.first < 0 || consecutiveRebuilds < BURST)) {
+            consecutiveRebuilds = ordinary.first < 0 ? 0 : consecutiveRebuilds + 1;
+            return rebuild;
+        }
+        consecutiveRebuilds = 0;
+        return ordinary;
     }
 
     int size() { return size; }
