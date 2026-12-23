@@ -36,6 +36,7 @@ public final class SharedBuffers {
     public boolean empty(Batch batch) {
         if (buffers.getClass()!=RenderBuffers.class) return false;
         var source=buffers.bufferSource();
+        //TODO 别人继承怎么办呢
         if (source.getClass()!=MultiBufferSource.BufferSource.class) return false;
         if (batch!=Batch.BLOCK_ENTITIES && source.lastSharedType!=null) return false;
         boolean none=source.startedBuilders.isEmpty();
@@ -43,6 +44,7 @@ public final class SharedBuffers {
             case ENTITIES -> none || !started(source,Types.ENTITY);
             case BLOCK_ENTITIES -> {
                 var outline=buffers.outlineBufferSource();
+                //TODO 这么直接比较的吗大哥
                 yield outline.getClass()==OutlineBufferSource.class && idle(outline.outlineBufferSource)
                         && (none || !started(source,Types.BLOCK));
             }

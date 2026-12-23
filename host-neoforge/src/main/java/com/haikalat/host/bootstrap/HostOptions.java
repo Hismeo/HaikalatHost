@@ -3,6 +3,7 @@ package com.haikalat.host.bootstrap;
 import java.util.List;
 import java.util.function.Predicate;
 
+//TODO CONFIG
 public final class HostOptions {
     private static final List<String> RENDERERS = List.of("sodium", "embeddium", "rubidium", "iris", "oculus", "vulkanmod");
 

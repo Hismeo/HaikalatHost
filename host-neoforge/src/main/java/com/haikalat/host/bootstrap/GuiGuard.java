@@ -6,7 +6,11 @@ import java.util.Set;
 
 import static com.haikalat.host.bootstrap.MethodFingerprint.fingerprint;
 
-/** Optional UI acceleration. An unrecognized operation does not disable frame ownership. */
+/**
+ * Optional UI acceleration. An unrecognized operation does not disable frame ownership.<br>
+ * TODO
+ * @see FrameGuard
+ */
 public final class GuiGuard {
     private static volatile boolean text, tiles;
 

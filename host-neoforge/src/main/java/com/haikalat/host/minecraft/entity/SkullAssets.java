@@ -19,6 +19,7 @@ import java.util.EnumMap;
 
 /** Only built-in layers are converted. An extension registered by CreateSkullModels
  * keeps its own renderer and never causes a second registration event. */
+//TODO 没必要拿出啊
 final class SkullAssets {
     private final Minecraft game;
     private final TextureKeys textures;

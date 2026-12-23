@@ -46,7 +46,7 @@ public final class LiveProbe {
     private static final int GPU_STRIDE = 8;
     private static final long DEADLINE = Long.getLong("hostperf.deadline", 300L) * SECOND;
     private static final long DURATION = Long.getLong("hostperf.duration", 20L) * SECOND;
-    private static final int DISTANCE = Integer.getInteger("hostperf.distance", 16);
+    private static final int DISTANCE = Integer.getInteger("hostperf.distance", 32);
     private static final int WIDTH = Integer.getInteger("hostperf.width", 1280);
     private static final int HEIGHT = Integer.getInteger("hostperf.height", 720);
     private static final GraphicsStatus GRAPHICS = GraphicsStatus.valueOf(System.getProperty("hostperf.graphics", "FANCY"));

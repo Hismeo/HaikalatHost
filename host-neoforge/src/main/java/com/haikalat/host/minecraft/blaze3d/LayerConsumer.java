@@ -41,6 +41,6 @@ public final class LayerConsumer {
         @Override public VertexConsumer setUv(float u, float v) { this.u=u; this.v=v; return this; }
         @Override public VertexConsumer setUv1(int u, int v) { return this; }
         @Override public VertexConsumer setUv2(int u, int v) { light=u | v<<16; return this; }
-        @Override public VertexConsumer setNormal(float x, float y, float z) { return this; }
+        @Override public VertexConsumer setNormal(float x, float y, float z) { return this; } //TODO ?法线给你吃了？
     }
 }

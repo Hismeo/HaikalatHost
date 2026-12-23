@@ -87,8 +87,17 @@ class TestWorkspace(unittest.TestCase):
         self.assertEqual(b'second', source.read_bytes())
         return results
 
+    def test_distance_override_preserves_legacy_comparisons(self):
+        results = self.simulate('--distance', '16')
+        options = json.loads((results / 'manifest.json').read_text(encoding='utf8'))['options'].splitlines()
+        self.assertIn('renderDistance:16', options)
+        self.assertIn('simulationDistance:16', options)
+
     def test_default_snapshot_retains_only_the_report(self):
         results = self.simulate()
+        options = json.loads((results / 'manifest.json').read_text(encoding='utf8'))['options'].splitlines()
+        self.assertIn('renderDistance:32', options)
+        self.assertIn('simulationDistance:32', options)
         self.assertEqual({'manifest.json', 'summary.csv'}, {p.name for p in results.iterdir()})
         self.assertFalse(list(workspace.WORK.iterdir()))
         jar = self.root / 'candidate.jar'

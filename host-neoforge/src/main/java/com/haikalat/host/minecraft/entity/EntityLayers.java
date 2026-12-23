@@ -133,6 +133,7 @@ final class EntityLayers {
         }
     }
 
+    //TODO 重复实现问题
     private boolean builtIn(RenderLayer layer,LivingEntity e,EntityModel parent,State state,Motion m,Layers sink) {
         if (state.rig==Rig.GOLEM && e instanceof IronGolem golem && parent instanceof IronGolemModel<?> body) {
             if (layer.getClass()==IronGolemCrackinessLayer.class) {

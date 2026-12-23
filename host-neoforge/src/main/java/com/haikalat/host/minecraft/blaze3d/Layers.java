@@ -3,6 +3,7 @@ package com.haikalat.host.minecraft.blaze3d;
 import com.haikalat.host.renderer.api.asset.Layer;
 import net.minecraft.client.renderer.RenderType;
 
+//TODO rendertypes to many
 public final class Layers {
     public static Layer of(RenderType type) {
         if (type == RenderType.solid()) return Layer.SOLID;

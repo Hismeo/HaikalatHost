@@ -9,6 +9,7 @@ import net.minecraft.client.gui.font.glyphs.BakedGlyph;
 import net.minecraft.client.gui.font.glyphs.EmptyGlyph;
 import net.minecraft.client.renderer.RenderType;
 
+//TODO BETTER? Custom implementation with Haikalat Core.
 /** FontSet.getGlyph may allocate a texture and upload pixels. Resolve it only during playback. */
 final class GlyphAtlas {
     private GlyphAtlas() {}

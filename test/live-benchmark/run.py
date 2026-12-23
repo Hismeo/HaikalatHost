@@ -787,7 +787,8 @@ def main():
     parser.add_argument('--neo-version', default='21.1.267', help='Installed production NeoForge runtime')
     parser.add_argument('--width', type=int, default=1280)
     parser.add_argument('--height', type=int, default=720)
-    parser.add_argument('--distance', type=int, default=16)
+    parser.add_argument('--distance', type=int, default=32,
+                        help='Render and simulation distance in chunks (2-32, default: %(default)s)')
     parser.add_argument('--graphics', choices=['FAST', 'FANCY', 'FABULOUS'], default='FANCY')
     parser.add_argument('--quiet-frame', action='store_true', help='Compare a complete world frame with the stage listener unregistered at each checkpoint')
     parser.add_argument('--switch-graphics', action='store_true', help='Cycle Fancy, Fabulous, Fast and Fancy at the four readback checkpoints')

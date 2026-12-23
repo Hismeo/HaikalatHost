@@ -8,6 +8,7 @@ public interface StageHooks {
         SKY, SOLID, CUTOUT_MIPPED, CUTOUT, ENTITIES, BLOCK_ENTITIES, TRANSLUCENT, TRIPWIRE, PARTICLES, WEATHER
     }
     enum Dimension { SKY, CLOUDS, WEATHER }
+    //TODO 你的枚举定义来源是什么 很奇怪
     enum Batch { ENTITIES, BLOCK_ENTITIES, OVERLAYS, TRANSLUCENT, TAIL }
 
     void event(Stage stage, ExternalDraw access);

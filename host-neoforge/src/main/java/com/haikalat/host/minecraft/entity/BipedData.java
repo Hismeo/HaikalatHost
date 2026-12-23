@@ -20,6 +20,7 @@ import net.minecraft.world.item.CrossbowItem;
 import net.minecraft.world.item.Items;
 
 /** Read the model after RenderLivingEvent.Pre, since a listener may change an arm pose. */
+//TODO SOOO FUCKING
 final class BipedData {
     static void read(LivingEntity entity, EntityModel<?> model, Class<?> renderer, State s) {
         if (s.rig != Rig.PLAYER && s.rig != Rig.SKELETON && s.rig != Rig.ZOMBIE && s.rig != Rig.ENDERMAN) return;

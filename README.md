@@ -104,6 +104,8 @@ ModDev 客户端用 `-Phaikalathost.*` 转交参数，不会写入发布包。�
 - [HKLBenchmark 预设](test/hkl-benchmark/java) 覆盖视角旋转、行走、连续区段更新、六面连通、区段构建、补边及模型姿态。
 - [客户端测试脚本](test/live-benchmark/run.py) 用独立游戏进程核对事件、颜色、深度、区段就绪和帧时。
 
+实机测试默认将渲染距离和模拟距离都设为 32 区块。复测旧数据时用 `--distance 16` 等参数匹配原始设置，不同视距的结果分开比较。
+
 普通实机跑分默认保留 `manifest.json` 和 `summary.csv`。看到 `SNAPSHOT_READY` 后可继续编辑下一版，结果对应清单中的 JAR 哈希。每个工作区同时只运行一组实机测试。离线比较或导出需要 `--keep-evidence`，画面验收、JFR 和交互窗口自动保留原始记录。仅预生成世界时使用 `--prepare-world`。
 
 一次性实验用 [temporary_work()](test/live-benchmark/workspace.py) 包住运行和比对步骤，结果另存。用 `python -B test/live-benchmark/workspace.py --check` 检查异常退出后的残留。追加 `--match <报告目录> <变体名> <JAR>` 可核对新报告中的成功样本和最终包。HKL 双包对照保留哈希与统计，退出时删除该次运行的两个临时包。

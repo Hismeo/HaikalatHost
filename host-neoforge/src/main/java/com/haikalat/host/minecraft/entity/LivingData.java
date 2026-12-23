@@ -28,6 +28,7 @@ import net.minecraft.world.entity.player.PlayerModelPart;
 import net.minecraft.world.item.CrossbowItem;
 import net.neoforged.neoforge.client.extensions.common.IClientItemExtensions;
 
+//TODO 重复实现问题
 final class LivingData {
     static void read(LivingEntity e, LivingEntityRenderer<?,?> renderer, State s) {
         var access=(LivingAccess)renderer;

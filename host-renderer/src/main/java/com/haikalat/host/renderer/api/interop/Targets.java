@@ -4,7 +4,9 @@ import com.haikalat.host.renderer.api.asset.GlyphRun;
 
 public interface Targets {
     /** Resolve a logical resource key on the graphics owner. Zero means no texture. */
+    //TODO 为什么fbo这存这些东西 fku
     default int texture(int key) { return key; }
+    //TODO 为什么fbo这存这些东西 fku
     default GlyphRun.Glyph glyph(int key) { throw new IllegalStateException("No font atlas"); }
 
     Target find(Target.Slot slot);

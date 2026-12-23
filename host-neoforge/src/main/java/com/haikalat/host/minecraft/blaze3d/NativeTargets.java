@@ -16,12 +16,15 @@ import static org.lwjgl.opengl.GL46C.*;
 /** Leases are keyed by owner, generation, extent and both physical attachments. */
 public final class NativeTargets implements Targets {
     private final Minecraft game;
+
+    //TODO 为什么fbo这存这些东西 fku
     private final TextureKeys textures;
     private final GlyphKeys glyphs = new GlyphKeys();
     private int lightmap;
+
     private final LevelRenderer renderer;
     private final RenderTarget[] owners=new RenderTarget[Slot.values().length];
-    private final Target[] leases=new Target[owners.length];
+    private final Target[] leases=new Target[owners.length]; //TODO RenderTarget → Target → PresentationTarget??? 翻译大王 这项目能跑也是牛逼
     private long version;
 
     public NativeTargets(Minecraft game, LevelRenderer renderer, TextureKeys textures) {
@@ -97,6 +100,7 @@ public final class NativeTargets implements Targets {
         if (glGetInteger(GL_DRAW_FRAMEBUFFER_BINDING)!=fbo) bind(slot);
     }
 
+    //TODO 依旧想到什么加什么
     @Override public boolean separateTransparency() { return ((HostLevel)renderer).host$separate(); }
     @Override public boolean outlines() { return renderer.shouldShowEntityOutlines(); }
 }

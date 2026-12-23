@@ -39,6 +39,7 @@ import org.joml.Matrix4fc;
 import java.time.LocalDate;
 import java.util.HashMap;
 
+//TODO 重复实现问题
 public final class BlockInput implements BlockEntityBatch {
     private final Minecraft game;
     private final TextureKeys textures;
@@ -88,6 +89,7 @@ public final class BlockInput implements BlockEntityBatch {
         this.outlines=outlines;
     }
 
+    //TODO 。。。。
     @Override public boolean lookup(long key, boolean global, State s) {
         var pos=BlockPos.of(key);
         current=level.getBlockEntity(pos);
@@ -109,6 +111,7 @@ public final class BlockInput implements BlockEntityBatch {
 
     /** Resolve before sampling light, materials or animation. A renderer subclass can
      * change its visibility rules as well as its draw, even for a familiar block. */
+    //TODO 太绝对
     private Kind kind(State s, BlockState state, Class<?> type) {
         if (type==ChestRenderer.class && current instanceof LidBlockEntity
                 && state.getBlock() instanceof AbstractChestBlock<?>) return Kind.CHEST;

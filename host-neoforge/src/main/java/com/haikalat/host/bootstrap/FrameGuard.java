@@ -13,6 +13,7 @@ import static com.haikalat.host.bootstrap.MethodFingerprint.fingerprint;
 import static org.objectweb.asm.Opcodes.*;
 
 /** Audited 1.21.1 / NeoForge 21.1.215 and 21.1.267. A single decision precedes any frame work. */
+//TODO 都这么暴力的模组你还上守卫 hyw 给你其他模组报个警崩溃一下就不错了 还守卫
 public final class FrameGuard {
     private static final int CLIENT = 1, GAME = 2, HAND = 4, GUI = 8, LAYERS = 16, BLIT = 32;
     private static final int REQUIRED = CLIENT | GAME | HAND | GUI | LAYERS | BLIT;

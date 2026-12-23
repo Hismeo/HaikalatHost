@@ -7,6 +7,7 @@ import com.haikalat.host.renderer.api.asset.Sprite;
 import org.joml.Matrix4fc;
 
 public interface BlockEntityBatch {
+    //TODO 这就定死吗 有多少方块实体啊 啊大哥你知道模组里有多少方块实体吗
     enum Kind { CHEST, SIGN, BEACON, BED, BELL, SHULKER_BOX, ENCHANTING_TABLE, LECTERN, DECORATED_POT, BANNER, CAMPFIRE, CONDUIT, SKULL, EMPTY, EXTENSION }
 
     final class Book {

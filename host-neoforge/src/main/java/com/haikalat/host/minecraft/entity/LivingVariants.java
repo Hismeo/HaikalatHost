@@ -20,6 +20,7 @@ import net.minecraft.world.phys.AABB;
 
 /** Gather the small set of per-renderer inputs that are independent of a model's
  * joint layout. A borrowed animation can still use Host's full body transform. */
+//TODO 重复实现问题
 final class LivingVariants {
     static boolean supports(LivingEntity e,LivingEntityRenderer<?,?> renderer) {
         // Preserve renderers that select multiple models or draw a second world-space object.

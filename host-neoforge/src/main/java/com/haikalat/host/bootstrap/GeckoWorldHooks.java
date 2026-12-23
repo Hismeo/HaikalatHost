@@ -16,6 +16,7 @@ import static org.objectweb.asm.Opcodes.*;
  * Generated handler names vary with the installed mixins. Match the actual calls,
  * then check every other instruction against the stock world fingerprint. The
  * original method remains unchanged for the compatibility renderer. */
+//TODO 说过的问题 我们应该有更通用的解决办法 比如说做一个fakelevelrender我觉得可能会多占用点内存之外没什么问题
 final class GeckoWorldHooks {
     private static final String ORIGIN="software.bernie.geckolib.mixin.client.LevelRendererMixin";
     private static final String CALLBACK="Lorg/spongepowered/asm/mixin/injection/callback/CallbackInfo;";

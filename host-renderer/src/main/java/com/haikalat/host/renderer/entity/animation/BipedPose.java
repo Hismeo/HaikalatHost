@@ -11,6 +11,7 @@ import static com.haikalat.host.renderer.scene.GameAngles.cos;
 import static com.haikalat.host.renderer.scene.GameAngles.sin;
 
 /** Resolve named joints in model space before armor, item and clothing layers read them. */
+//TODO  你的兼容性脑子是被吃了吗 asm doit 这才是asm该用的地方而且 给他框起来而不是用asm写什么狗屎守卫
 final class BipedPose {
     private static final float PI = (float)Math.PI, RAD = (float)(Math.PI/180);
     private static final float HALF_PI = PI / 2;

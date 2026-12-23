@@ -27,8 +27,10 @@ public final class HostMixinPlugin implements IMixinConfigPlugin {
             LogUtils.getLogger().info("HaikalatHost leaves world rendering to {}", replacement);
             return;
         }
+        //TODO WHY THE FUCKING TEST CODE HERE!!!!!
         jetpack = mods.getMods().stream().anyMatch(mod -> mod.getModId().equals("mekanism")
                 && mod.getVersion().toString().equals("10.7.20"));
+        //TODO
         geckoWorld = mods.getMods().stream().anyMatch(mod -> mod.getModId().equals("geckolib")
                 && mod.getVersion().toString().equals("4.9.4"));
         enabled = true;
@@ -41,6 +43,7 @@ public final class HostMixinPlugin implements IMixinConfigPlugin {
                 && (!mixin.endsWith(STAGE_GUARD) || PlatformStageGuard.enabled());
     }
 
+    //FUCK YOU
     private static boolean jetpackGuard(String mixin) {
         return mixin.endsWith(".JetpackGuardMixin") || mixin.endsWith(".JetpackBaseGuardMixin");
     }
